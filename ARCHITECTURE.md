@@ -1,0 +1,303 @@
+# Dictatia — Architecture
+
+**Status:** Proposed baseline · **Version:** 0.1 · **Last updated:** 2026-10-09  
+**Audience:** maintainers, contributors and AI coding agents  
+**Related:** `README.md`, `SPECS.md`, `AGENTS.md`, `contracts/openapi/dictatia-v1.yaml`
+
+> **Design intent:** An API-first, secure, testable, self-hostable CRM focused on customer visits and voice-assisted capture. Build a **modular monolith** with Clean Architecture dependency rules, pragmatic SOLID, and the smallest operational footprint that meets current requirements.
+
+## 1. Architecture principles
+
+1. **API first, contract first.** Design and review the OpenAPI 3.1 contract before endpoint implementation. The PWA and external clients use the same secured API; no browser-to-database shortcuts.
+2. **Modular monolith.** Deploy one backend application initially; separate business capabilities by module, not by distributed infrastructure.
+3. **Clean Architecture.** Business rules do not depend on HTTP, EF Core, database vendors, storage or AI SDKs. Dependency direction points inward.
+4. **Pragmatic SOLID.** Introduce interfaces for meaningful external boundaries and proven variation; do not wrap every class in an interface or introduce generic repositories by default.
+5. **Secure by design.** Enforce authentication, object-level authorization, least privilege, bounded inputs, privacy controls and safe AI workflows.
+6. **AI assists; people approve.** AI-generated interpretations are untrusted drafts. Only explicit user confirmation persists suggested business changes.
+7. **Test each vertical slice.** Ship behavior, authorization checks, failure-path tests, documentation and migrations together.
+8. **Operational simplicity.** Docker Compose first; no Kubernetes, microservices, service bus or distributed cache for the MVP.
+
+## 2. Scope and evolution
+
+| Area | MVP | V1 | V2 |
+|---|---|---|---|
+| CRM | Customers, contacts, visits, calls, commitments | Improved workflows and reminders | Intelligent commercial insights |
+| AI | Dictation/upload, transcription, structured draft, confirmation | Visit preparation | Semantic memory, RAG, evolution and opportunity detection |
+| UI | Responsive React PWA | Enhanced mobile recording and offline strategy evaluation | Advanced assistant UX |
+| API | Versioned REST, OpenAPI, scoped personal tokens | Webhooks and calendar connectors | Third-party OAuth/OIDC if justified |
+| Hosting | Single-instance Docker Compose | Optional dedicated worker | Scale components only when measured |
+
+Out of scope for MVP: multi-tenant SaaS, offline bidirectional sync, custom identity provider, event bus, GraphQL, native mobile app, autonomous AI writes, and Kubernetes deployment.
+
+## 3. System context
+
+```mermaid
+flowchart LR
+  U[User] --> PWA[React PWA]
+  E[External integrations] --> API[ASP.NET Core API /api/v1]
+  PWA --> API
+  API --> PG[(PostgreSQL)]
+  API --> FS[(Private audio storage)]
+  API --> JOB[Persistent AI jobs]
+  JOB --> AI[AI provider adapters]
+  AI --> EXT[External AI APIs or local services]
+  API --> MAP[Map tiles/geocoding provider]
+```
+
+The browser calls the API for all business operations. Mapping libraries may request public map tiles directly, subject to provider policies; customer data must not be disclosed to geocoding providers without an explicit privacy decision. Integrations never access the database directly.
+
+## 4. Technology decisions
+
+| Concern | Initial choice | Rationale |
+|---|---|---|
+| Backend | ASP.NET Core 10 | Modern .NET, built-in security and observability |
+| Frontend | React + TypeScript + Vite | Mobile-first PWA and broad ecosystem |
+| Data | PostgreSQL + EF Core/Npgsql | Reliable relational persistence and migrations |
+| Vector search | pgvector **when V2 requires it** | Avoid extra database; no premature embedding pipeline |
+| Maps | Leaflet + OpenStreetMap-compatible tiles | Portable map UI; respect tile usage limits |
+| Calendar | Internal calendar UI | External sync deferred to V1 |
+| Audio | Private mounted filesystem | Minimal deployment; abstract storage only when needed |
+| Background jobs | PostgreSQL-backed job state + hosted worker | Durable recovery without a broker |
+| AI | Replaceable STT and LLM adapters | BYOK and optional local processing |
+| Deployment | Docker Compose | Self-hosting with minimal operational burden |
+| API contract | OpenAPI 3.1 | Stable machine-readable integration surface |
+
+Avoid binding business entities to EF Core types, HTTP request DTOs or provider-specific AI response objects.
+
+## 5. Logical modules and ownership
+
+| Module | Owns | May call |
+|---|---|---|
+| Identity | Accounts, sessions, personal API tokens | Shared security primitives |
+| Customers | Customer profiles and addresses | None for core rules |
+| Contacts | Contacts and customer association | Customers public application contracts |
+| Activities | Planned/completed visits and calls, timeline | Customers, Contacts contracts |
+| Commitments | Actions and completion state | Activities contracts |
+| Recordings | Audio metadata, storage lifecycle | Activities contracts |
+| AI Processing | Jobs, transcripts, extraction drafts, provider adapters | Recordings and Activities contracts |
+| Calendar/Maps | Read models and scheduling views | Activities and Customers contracts |
+
+**Module rules:**
+
+- Each module owns its tables, migrations and business invariants. Other modules must not query or update those tables directly through another module's `DbContext`.
+- Prefer in-process application contracts (commands/queries or narrow services) for cross-module use; direct domain-object references across modules are forbidden.
+- Cross-module workflows may be coordinated in the application layer. Use one local transaction where feasible; otherwise model explicit intermediate states and retries.
+- No distributed events infrastructure in MVP. Introduce durable outbox/webhooks only when V1 integration requirements warrant it.
+- Keep read projections simple. Avoid cross-module SQL joins in business logic; add a documented read model if performance demands it.
+
+## 6. Clean Architecture inside each module
+
+```text
+Module/
+  Domain/             Entities, value objects, invariants, domain events only if needed
+  Application/        Use cases, ports for external dependencies, validation
+  Infrastructure/     EF mappings, persistence, providers, file adapters
+  Api/                Endpoint registration, request/response mapping
+```
+
+Dependency direction:
+
+```text
+Api ----------> Application ----------> Domain
+Infrastructure --> Application --------> Domain
+Composition root wires interfaces to implementations
+```
+
+- Domain has no dependency on EF Core, ASP.NET Core, HTTP, provider SDKs or frontend code.
+- Application owns use-case orchestration and abstractions for outbound dependencies.
+- Infrastructure implements persistence, file and AI adapters.
+- API translates transport DTOs and authorization context into use-case calls; it does not contain business decisions.
+- An application service may use EF Core directly **only** when the agreed module boundaries and testability remain intact; avoid creating repository wrappers solely for stylistic purity. If strict dependency isolation is needed, expose narrow ports rather than leaking EF types inward.
+
+### Proposed repository structure
+
+```text
+dictatia/
+  README.md
+  SPECS.md
+  ARCHITECTURE.md
+  AGENTS.md
+  contracts/
+    openapi/dictatia-v1.yaml
+  src/
+    backend/
+      Dictatia.Api/                  # Host, composition root, middleware
+      Dictatia.Modules/              # Module folders; one project initially
+      Dictatia.Infrastructure/       # Shared technical adapters if truly shared
+    frontend/                        # React PWA
+  tests/
+    Dictatia.UnitTests/
+    Dictatia.IntegrationTests/
+    Dictatia.ContractTests/
+  deploy/
+    compose.yaml
+  .github/workflows/
+  .agents/skills/
+```
+
+**Project-count rule:** Start with a small number of .NET projects. Split a module into separate assemblies only when actual coupling, independent release needs or enforcement justify it. Folder boundaries plus architecture tests can be sufficient initially.
+
+## 7. API-first contract
+
+**Source of truth:** `contracts/openapi/dictatia-v1.yaml`. Keep generated runtime OpenAPI aligned with it through automated checks.
+
+- Base path: `/api/v1`.
+- Resources: `/customers`, `/contacts`, `/activities`, `/commitments`, `/recordings`, `/ai-jobs`, `/visit-drafts` (final paths defined by OpenAPI, not this illustration).
+- Use stable opaque identifiers; never rely on sequential IDs for authorization.
+- UTC ISO 8601 timestamps on the wire; client displays user timezone. Relative AI dates use activity date + explicit locale/timezone.
+- List responses support documented pagination, stable ordering and allowlisted filters/sorts. Set bounded page sizes.
+- Errors use `application/problem+json` (RFC 9457) with stable codes, field errors and correlation ID; no internal stack traces.
+- POST creation returns `201 Created` + `Location`; long-running processing returns `202 Accepted` + job location.
+- `Idempotency-Key` on retry-sensitive operations; scope keys to authenticated principal, operation and request fingerprint, with bounded retention.
+- Use ETag/If-Match or a version field where concurrent edits could lose changes.
+- Maintain backwards compatibility within v1. Document deprecations and migration paths; introduce `/api/v2` for breaking changes.
+- Publish machine-readable schema and integration examples. Swagger UI exposure in production is configurable; the schema remains distributable.
+
+### Authentication and authorization
+
+- Browser: secure server-managed session or equivalent proven authentication mechanism; prefer HttpOnly, Secure and SameSite cookies with CSRF protection for state-changing requests.
+- External integrations: user-created scoped personal API tokens, displayed once, stored as hashes, revocable and expiring; use `Authorization: Bearer` over HTTPS.
+- Check both **permission** and **resource ownership** on every endpoint and every object access (including nested resources, downloads and AI jobs).
+- Token-management endpoints require stronger authenticated user context; avoid allowing API tokens to mint further tokens by default.
+- Rate limit by principal and endpoint class, cap request sizes and enforce per-user quotas for expensive AI operations.
+- Restrict CORS to explicit origins; CORS is not an authorization mechanism.
+
+### Future integrations
+
+V1 may introduce signed webhooks with event IDs, retry policy, delivery logs and an outbox. Calendar sync must define directionality, deduplication, timezone handling and conflict resolution. OAuth 2.0/OIDC for third-party applications is a V2 decision; do not build an authorization server prematurely.
+
+## 8. Voice and AI processing
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant A as API
+  participant S as Private storage
+  participant W as Worker
+  participant M as STT/LLM
+  C->>A: Upload recording (authenticated)
+  A->>A: Validate limits, ownership and media
+  A->>S: Store private audio
+  A-->>C: 201 recordingId
+  C->>A: POST /ai-jobs (recordingId)
+  A->>A: Persist QUEUED job
+  A-->>C: 202 + Location
+  W->>A: Claim durable job
+  W->>S: Read recording
+  W->>M: Transcribe then extract structured draft
+  M-->>W: Transcript + structured candidate
+  W->>A: Validate schema, persist draft and status
+  C->>A: GET job / GET draft
+  A-->>C: Draft with source evidence
+  C->>A: Confirm edited draft
+  A->>A: Authorize, validate, transactionally persist visit/commitments
+  A-->>C: Saved activity
+```
+
+### AI boundaries
+
+- `ITranscriptionService` and `IVisitExtractionService` are meaningful provider interfaces; avoid a single universal `IAIProvider` abstraction that hides incompatible capabilities.
+- Model output is **untrusted input**: schema-validate, limit lengths, normalize enums, verify referenced customer/contact IDs against authorized data, and treat quoted speech as data rather than instructions.
+- Do not auto-create commitments, opportunities or follow-up visits before explicit confirmation. Record uncertainty and source excerpts; never fabricate missing information.
+- Track provider/model, prompt version, schema version, processing time and non-sensitive diagnostics. Do not log raw recordings, secrets or full transcripts by default.
+- Store job states `QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED`; track attempts, lease/heartbeat, retryability and safe deduplication.
+- Handle process crashes, provider timeouts, retries and user cancellation; ensure retries do not duplicate business entities.
+- Preserve manual entry if AI services are unavailable.
+- For RAG (V2), apply ownership filtering **before** retrieval results reach the model; return links/citations to original activities. SQL remains authoritative for exact dates, counts and statuses.
+
+## 9. Data architecture
+
+- PostgreSQL is the source of truth. Start with one database and module-specific schemas or clear table ownership; avoid separate databases per module.
+- Use EF Core migrations committed to source control; test forward migrations and backup/restore.
+- Each business record has an owner/user identifier; enforce ownership in application queries and authorization. Consider database row-level security later only as defense in depth, not a replacement.
+- Store files outside the web root with generated storage keys, strict access control and authenticated download endpoints. Keep audio metadata in PostgreSQL.
+- Separate original transcription, AI-generated draft, user edits and confirmed business records; keep enough provenance for traceability without retaining unnecessary sensitive content.
+- Implement retention/deletion workflows covering audio, transcript, embeddings, backups and provider-side retention disclosures.
+- Introduce pgvector and embedding versioning only with V2 semantic-search requirements. Index ownership and retrieval filters.
+
+## 10. Security and privacy baseline
+
+Security review uses OWASP Top 10 for web risks, OWASP API Security Top 10 for APIs, and relevant OWASP LLM guidance for prompt injection and unsafe output handling. These are design checklists, **not** claims of certification.
+
+| Threat | Baseline control |
+|---|---|
+| Broken access control / BOLA | Server-side authorization and ownership checks on every resource |
+| Injection | Parameterized EF queries, validated inputs, safe prompt boundaries |
+| Authentication failures | Proven identity components, secure cookies/tokens, rate limits |
+| Sensitive data exposure | HTTPS, private storage, secrets outside repo, safe logs |
+| SSRF | Do not fetch arbitrary user URLs; allowlist any future remote imports |
+| Unsafe uploads | Media sniffing, size/duration caps, decoding limits, isolated processing |
+| AI prompt injection | Treat transcripts as untrusted, no direct tool execution or writes |
+| Excessive consumption | Upload limits, concurrency limits, quotas, timeouts, cancellation |
+| Supply-chain issues | Lockfiles, dependency scanning, image scanning, pinned releases |
+
+For recordings of real people, provide recording notices and consent/legal-basis workflows appropriate to deployment jurisdiction; data protection obligations are a product requirement, not something an LLM provider solves.
+
+## 11. Testing and quality gates
+
+**Unit tests:** domain invariants, date normalization, draft validation, commitment rules, provider-independent use cases.
+
+**Integration tests:** PostgreSQL with disposable test instance, EF migrations, real HTTP endpoints, authenticated file access, job persistence and retry recovery.
+
+**Contract tests:** compare OpenAPI with implemented endpoints; verify schemas, status codes, pagination, errors, backward compatibility and example payloads.
+
+**Security tests:** unauthenticated access, cross-user IDs, scoped-token restrictions, CSRF (cookie auth), invalid uploads, oversized payloads, prompt-injection samples and secrets in logs.
+
+**Frontend tests:** essential forms, draft review/confirmation, error and loading states, mobile viewport; E2E for the primary visit flow.
+
+CI minimum: format/lint, build, unit tests, integration/contract tests, dependency/security scans and migration validation. Do not assert a test passed unless it ran. Keep flaky external-model calls out of default CI; use deterministic fakes and a separate opt-in provider smoke test.
+
+## 12. Deployment and operations
+
+```text
+Reverse proxy / HTTPS
+        |
+     React PWA
+        |
+   ASP.NET Core API ---- PostgreSQL (persistent volume)
+        |   |
+        |   +---- Durable AI job state
+        +-------- Private audio volume
+        |
+        +-------- Optional hosted worker (same codebase)
+        +-------- External AI API / local AI endpoint
+```
+
+- Compose deployment includes API, frontend/static hosting, PostgreSQL and persistent volumes. Worker can run in the API process initially if leases/recovery are implemented; split into a separate process when long jobs or load justify it.
+- Configure all secrets through environment/secret mounts, never commit `.env` or provider keys. Protect backups and restore procedures.
+- Provide `/health/live` and `/health/ready` without exposing sensitive internals. Use structured logs, correlation IDs and basic metrics for API latency, job queues, provider errors and cost.
+- Set reverse-proxy body limits, HTTPS, secure headers and network isolation. Do not expose PostgreSQL or private storage publicly.
+- Document upgrade steps, database migrations, backup/restore and provider configuration.
+- Kubernetes manifests are not part of MVP; evaluate only against measured deployment requirements.
+
+## 13. Decision records (ADRs)
+
+Record meaningful trade-offs in `docs/adr/NNNN-title.md` using: **Context → Decision → Alternatives → Consequences → Revisit trigger**.
+
+Initial decisions:
+
+| ID | Decision | Revisit when |
+|---|---|---|
+| ADR-0001 | Modular monolith | Independent deployment becomes necessary |
+| ADR-0002 | REST + OpenAPI 3.1 | Concrete integration demands another protocol |
+| ADR-0003 | PostgreSQL as sole primary database | Proven scale/operational constraints |
+| ADR-0004 | PWA first | Native background recording becomes essential |
+| ADR-0005 | BYOK + replaceable AI adapters | Provider requirements materially change |
+| ADR-0006 | Docker Compose first | HA or orchestrated deployment is justified |
+| ADR-0007 | Human confirmation for AI changes | Explicit product and risk review permits exceptions |
+
+## 14. Definition of done for every feature
+
+- [ ] Scope and acceptance criteria agree with `SPECS.md` phase.
+- [ ] OpenAPI contract updated **before** endpoint implementation (if API-facing).
+- [ ] Domain invariants and module ownership respected.
+- [ ] Authorization and privacy implications reviewed.
+- [ ] Success, validation, failure and cross-user access paths tested.
+- [ ] UI uses documented API; no hidden privileged endpoint.
+- [ ] Database migration and rollback/restore impact considered.
+- [ ] Logs/metrics added where operationally useful, without leaking personal data.
+- [ ] Documentation and examples updated; no speculative infrastructure added.
+
+## 15. First vertical slice
+
+Implement **customer → activity → dictated note/upload → durable AI job → transcript and structured draft → user review → confirmed visit**. Include API token access and a contract test for the same flow. This slice should validate architecture, security, storage, AI provider boundaries and deployment before expanding the CRM.

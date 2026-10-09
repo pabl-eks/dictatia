@@ -1,0 +1,3 @@
+interface:
+  display_name: "Security by Design"
+  short_description: "Review and implement security controls for Dictatia features, APIs, uploads, au"

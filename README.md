@@ -1,0 +1,75 @@
+# Project Codename: Dictatia
+
+> **A CRM that remembers for you.** Open-source, voice-first customer visit management with privacy-conscious AI.
+
+**Status:** specification / pre-MVP. **Name:** provisional pending trademark, domain and repository checks. No production implementation is included yet.
+
+## Why
+Traditional CRMs require manual data entry after every customer interaction. Dictatia aims to capture a visit in seconds: dictate or upload audio, review a structured AI-generated summary, and save reliable follow-ups and customer context.
+
+## Core principles
+- **Voice-first, not voice-only:** manual entry always remains possible.
+- **Human in control:** AI suggests; users approve before CRM changes.
+- **Evidence-backed memory:** retain source references and distinguish facts from inferences.
+- **Privacy-first and self-hostable:** explicit provider selection, configurable retention and deletion.
+- **API-first by contract:** all product capabilities are accessible through a documented, versioned, secure public-facing API; the web UI consumes the same API as external clients.
+- **Pragmatic engineering:** modular monolith, Clean Architecture boundaries, SOLID where useful, tests with each change; no premature microservices.
+
+## Roadmap
+| Phase | Scope |
+| --- | --- |
+| **MVP** | Authentication, customers/contacts, visits/calls, manual activity entry, dictated notes and uploaded audio, transcription, structured visit extraction and approval, commitments, internal calendar, customer/visit map, Docker Compose deployment. |
+| **V1** | In-app recording, robust asynchronous processing, tasks/reminders, calendar export/sync integrations, AI pre-visit briefing, improved audio retention controls. |
+| **V2** | Hybrid SQL/vector customer memory with cited answers, change-over-time insights, opportunity suggestions, daily assistant, route optimization, optional offline/mobile improvements. |
+
+See [SPECS.md](SPECS.md) for detailed requirements, acceptance criteria and phase boundaries.
+
+## Intended stack
+- **Frontend:** React, TypeScript, Vite, responsive PWA; Leaflet/OpenStreetMap and a calendar UI.
+- **Backend:** ASP.NET Core (.NET 10), REST/OpenAPI 3.1, contract-first API design, modular monolith.
+- **Data:** PostgreSQL; pgvector only when V2 semantic retrieval is implemented.
+- **AI:** pluggable transcription and LLM providers; initial cloud API adapter and optional local adapter (Ollama / faster-whisper).
+- **Deployment:** Docker Compose, no Kubernetes requirement.
+
+## Example workflow
+1. Select an existing customer or choose one after transcription.
+2. Dictate a post-visit note or upload a supported audio file.
+3. Receive transcript, summary, contacts, needs and proposed commitments.
+4. Correct any extraction mistakes and explicitly approve.
+5. Save the visit and view it on the customer timeline, calendar and map.
+
+## Repository layout (target)
+```text
+apps/web/                    React PWA
+src/Api/                     HTTP composition root
+src/Modules/                 Domain modules and their boundaries
+src/Shared/                  Minimal shared contracts
+src/Infrastructure/          Cross-cutting infrastructure
+src/Worker/                  Optional durable audio processor
+ tests/                      Unit, integration, architecture and e2e tests
+ .agents/skills/             Development agent skills
+ docker-compose.yml          Self-hosted deployment (planned)
+```
+
+## Getting started
+This repository currently contains **project specifications and development skills**, not runnable software. Implement the MVP incrementally following `SPECS.md`. A future release will document configuration through `.env.example` and startup with `docker compose up -d`.
+
+## AI and privacy
+Audio and transcripts can contain personal and commercially sensitive data. Cloud AI calls must be opt-in, documented and scoped to the selected provider. Never put credentials or raw transcripts in logs. Provide review, export, deletion and retention controls. Recording laws and GDPR obligations must be assessed by the deployer.
+
+## Contributing
+Before implementing a feature, read `SPECS.md` and `AGENTS.md`. Each pull request should include acceptance criteria, relevant tests, a security impact check and an explanation of any new dependency. Prefer focused, reviewable changes.
+
+## License
+**Proposed:** Apache-2.0. A LICENSE file must be added before public release; until then, do not describe the repository as already licensed under Apache-2.0.
+
+## API-first integration strategy
+Dictatia is **API-first**, not merely an application that happens to expose endpoints. All core workflows (customers, contacts, activities, visits, commitments, AI drafts and confirmation) must be usable by external clients without the web interface.
+
+- Maintain an authoritative, reviewed **OpenAPI 3.1** contract under `contracts/openapi/`; generate and verify server/client artifacts against it.
+- Publish stable, documented REST endpoints under `/api/v1`, with consistent pagination, filtering, errors (RFC 9457 Problem Details), UTC timestamps and explicit authorization.
+- Provide machine-readable examples and a minimal integration guide. The PWA must use the same endpoints and permissions as third-party clients.
+- Keep integrations optional: MVP supports secure personal API tokens (scoped, revocable, hashed at rest) in addition to interactive login. V1 introduces outbound webhooks and integration-oriented reliability.
+- Never expose AI provider credentials, private recordings or other users' data through integration APIs.
+
+See `SPECS.md` for phase-specific API deliverables and compatibility rules.

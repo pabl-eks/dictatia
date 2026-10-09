@@ -1,0 +1,206 @@
+# Dictatia — Product & Technical Specification
+
+**Status:** draft v0.1 · **Audience:** contributors and coding agents · **Language:** English for code/API, Spanish or English UI via i18n.
+
+## 1. Goal and scope
+Build a small, self-hostable, mobile-first CRM that makes recording customer visits fast, accurate and searchable. Optimize for an individual user first, with per-user ownership and authorization from day one. A multi-tenant SaaS, pipeline-heavy CRM and autonomous sales agent are **out of scope**.
+
+### Non-negotiable principles
+1. AI output is untrusted and never writes business entities without user confirmation.
+2. User-owned data, least privilege, no secrets in source control or logs.
+3. A modular monolith with explicit dependency direction and no cross-module database shortcuts.
+4. No abstraction without a demonstrated second implementation or an external boundary.
+5. Deliver each vertical slice with automated tests and documentation updates.
+6. API-first: the OpenAPI contract is reviewed before implementation; web and external integrations use the same secured API.
+
+## 1.1 API-first contract and integration rules (mandatory)
+- **Contract-first:** define or update `contracts/openapi/dictatia-v1.yaml` (OpenAPI 3.1) before changing endpoints; review examples, error responses, authorization and backwards compatibility. Keep runtime-generated OpenAPI aligned using CI contract checks.
+- **API as product surface:** every core operation available in the UI must have an equivalent documented API workflow; no UI-only business logic or direct browser-to-database access.
+- **Versioning:** use `/api/v1` and an explicit deprecation policy. Preserve existing request/response compatibility within v1; breaking changes require `/api/v2` or a documented migration.
+- **Resource conventions:** stable opaque IDs; consistent ISO 8601 UTC instants; pagination with stable ordering; validated filtering and sort allowlists; explicit null/optional semantics.
+- **Errors:** RFC 9457 `application/problem+json`, stable machine-readable error codes, validation field details and correlation IDs; no stack traces or sensitive content.
+- **Security:** authorization on every endpoint and object; user-scoped API tokens with least-privilege scopes, expiration, revocation and hashed storage. Do not put tokens in URLs. Apply rate limits, payload size limits, audit logs and CORS allowlists.
+- **Write safety:** support `Idempotency-Key` for retryable creation/confirmation operations, with scoped deduplication and expiry; use optimistic concurrency (ETag/If-Match or explicit row version) for edits where lost updates matter.
+- **AI:** transcription/extraction are asynchronous jobs where needed: `POST` creates job (`202 Accepted`, `Location`), `GET` polls status; confirmation is a separate authenticated action. Do not expose internal prompts or provider keys.
+- **Integration friendliness:** predictable status codes, `Location` on create, API examples, curl walkthrough and machine-readable schema. Avoid premature GraphQL, SDK proliferation or event buses.
+
+## 2. Users and workflows
+- **Owner:** signs in, manages customers and contacts, schedules and records activities, reviews AI suggestions, manages AI provider credentials, exports/deletes their data.
+- **Post-visit flow:** select customer → dictate/upload audio → transcribe → extract structured draft → review/edit → confirm → persist visit and proposed commitments.
+- **Manual fallback:** every AI-generated field can be entered/edited manually; provider outage must not prevent manual recording.
+- **Timeline:** view past and future interactions per customer; filter by date/type; locate geocoded customers and visits on map.
+
+## 3. MVP — acceptance-ready scope
+### M0. Public API foundation (MVP)
+- Check in and validate the OpenAPI 3.1 v1 contract for customers, contacts, activities, commitments, recording uploads, AI jobs and draft confirmation.
+- Implement `/api/v1` REST endpoints used by the PWA, including documented pagination/filtering, Problem Details, input validation and authorization.
+- Support scoped personal API tokens for integrations: creation through authenticated settings, show token only once, store only a hash, revoke/expire; protect token management and audit usage.
+- Contract tests ensure runtime responses match OpenAPI; publish a Swagger UI or equivalent in a controlled configuration.
+- Document at least one end-to-end external integration example using an API token.
+
+### M1. Authentication and ownership
+- Single-user-first registration/bootstrap; authenticated API routes; no public anonymous customer data.
+- Every customer, contact, activity, recording and commitment belongs to an owner; server-side ownership checks for reads, updates and deletes (including ID-based endpoints).
+- Session and credential handling follow platform security recommendations; HTTPS for non-local deployments.
+
+### M2. Customers and contacts
+- CRUD, list, search and pagination for customers and their contacts.
+- Customer fields: ID, owner ID, name, optional external code, address, city, postal code, country, optional latitude/longitude, notes, timestamps.
+- Contact fields: ID, owner ID, customer ID, name, role, email, phone, timestamps.
+- Duplicate customer name is a warning, not a hard unique constraint. Validate email formats, input lengths and coordinates.
+
+### M3. Activities, visits and commitments
+- Activity types: VISIT, CALL; status: PLANNED, COMPLETED, CANCELLED; start/end UTC timestamps with timezone-aware UI.
+- Link activity to customer and zero/more contacts. Store summary, freeform notes and optional location.
+- Commitments: description, responsible party (USER/CUSTOMER/OTHER), optional due date, status (OPEN/DONE/CANCELLED), originating activity ID.
+- Show customer timeline; allow manually editing AI-derived fields after save with audit metadata.
+
+### M4. Dictation, audio upload and AI processing
+- Record a **short note** via supported browser media capture while app remains foregrounded; support manual transcript text input if capture is unsupported.
+- Upload MP3, WAV or M4A subject to configurable size/duration limits; validate extension, actual media type and decoded media constraints server-side.
+- API handles transcription and structured extraction through provider interfaces. Default to a configured external provider; optional local providers must be replaceable.
+- Extraction fields: short summary, visit purpose, customer needs, products, competitor mentions, commitments with due-date candidates, suggested follow-up date and uncertainty markers.
+- Validate structured JSON against a versioned schema; resolve relative dates using explicit locale, timezone and activity date; never invent missing details.
+- Return a **draft** with transcript, source excerpts and proposed changes. Persist business changes only on explicit confirmation.
+- Processing failure is visible and retryable; no silent partial records. Long jobs must not block the HTTP request indefinitely.
+- Track provider/model, prompt/schema versions, job status, errors sanitized for logs and user correction outcomes.
+
+### M5. Map and calendar
+- Map customers with valid coordinates, cluster if necessary; allow filtering visits by date and opening the activity/customer card.
+- Missing coordinates must not prevent customer creation; provide manual location correction.
+- Calendar has month/week/day or equivalent, shows past/future activities, permits creating/updating planned visits and uses local timezone correctly.
+- External calendar sync is **not** required in MVP.
+
+### M6. Deployment and operability
+- Documented Docker Compose installation with API, web and PostgreSQL; worker is optional until background processing demands a separate process.
+- Persistent volumes for DB and audio; health endpoint, database migrations, config examples, backup/restore guidance.
+- Local development via documented commands; no production secrets in examples.
+
+### MVP release acceptance
+- A user can create a customer, dictate or upload a visit note, correct the extracted fields and save a complete activity.
+- All activities appear in customer timeline and calendar; geocoded activities/customers appear on map.
+- Cross-user ID access is denied by automated integration tests.
+- Failure of AI provider leaves manual CRUD operational.
+- CI runs unit, integration, architecture-boundary and frontend smoke tests; critical security checks pass.
+- End-to-end demo uses fictional customer data and no live personal data.
+
+## 4. V1 — practical productivity
+- **Longer in-app recordings:** start/pause/stop, permission UX, upload progress, interruption recovery where platform permits; document iOS/PWA limitations and consent reminders.
+- **Durable jobs:** persistent job state, bounded retries with backoff, idempotent processing, cancellation and retention cleanup; separate Worker only when justified.
+- **Task management:** due dates, filters, reminders and confirmed completion; detect untracked commitments but never mark them completed automatically.
+- **Calendar interoperability:** first ICS export/import or subscription, then optionally Google/Microsoft OAuth sync with conflict handling; native device calendar access only through suitable platform adapters.
+- **AI visit briefing:** on-demand summary of previous interactions and open commitments, each claim linked to source activity.
+- **Privacy settings:** per-user audio retention, delete source audio while keeping approved transcript/summary, export and erase workflow.
+
+### V1 release acceptance
+- Restarting the worker does not lose an accepted audio job; retry does not create duplicate visits.
+- Calendar export uses valid timezones and stable identifiers.
+- Briefing cites original records and distinguishes facts from suggestions.
+
+## 5. V2 — customer intelligence
+- **Customer memory:** hybrid structured SQL + pgvector semantic retrieval; source-level citations, owner-filtered retrieval before prompt construction, explicit 'insufficient evidence' behavior.
+- **Change detection:** compare dated, sourced claims about customer needs, blockers, competitor status and purchasing intent; label inferred changes as hypotheses.
+- **Opportunity suggestions:** human-reviewed, evidence-backed proposals, no automatic opportunity creation.
+- **Daily recap:** outstanding commitments, unlogged planned visits and upcoming follow-ups.
+- **Route planning:** deterministic geospatial/optimization engine (e.g., OR-Tools), optional AI explanation; no LLM-generated distances.
+- **Optional offline/native:** evaluate Capacitor/mobile packaging based on actual user needs; design sync and conflict resolution before implementation.
+
+### V2 release acceptance
+- RAG answers cite only authorized source activities; tests cover cross-user retrieval leakage and prompt injection.
+- Change insights show supporting timestamps and permit dismissal/correction.
+- Route optimizer produces deterministic results for fixed inputs.
+
+## 6. Architecture
+### Stack
+- React + TypeScript + Vite PWA; ASP.NET Core .NET 10 REST/OpenAPI; EF Core + PostgreSQL.
+- Leaflet/OpenStreetMap with explicit tile-provider usage policy; calendar component chosen for license compatibility.
+- Pluggable STT, LLM and (V2) embedding providers; Ollama/faster-whisper optional adapters, not mandatory runtime dependencies.
+- Docker Compose as reference deployment; no Kubernetes, broker, distributed tracing platform or dedicated vector DB in MVP.
+
+### Dependency rule
+`API -> Application -> Domain`; `Infrastructure -> Application/Domain` through interfaces. Domain references neither EF Core, HTTP, LLM SDKs nor filesystem APIs. API composes modules; modules communicate via narrow application contracts, not by directly querying another module's tables. Keep shared code minimal.
+
+### Suggested layout
+```text
+apps/web/
+src/Api/
+src/Modules/Customers/{Domain,Application,Infrastructure}/
+src/Modules/Activities/{Domain,Application,Infrastructure}/
+src/Modules/AI/{Application,Infrastructure}/
+src/Modules/Calendar/{Application,Infrastructure}/
+src/Shared/
+src/Worker/                 # when needed
+ tests/{Unit,Integration,Architecture,E2E}/
+```
+A module may use folders rather than separate assemblies until an enforced boundary is needed. Avoid generic repositories, mediator frameworks and event buses unless justified by measured complexity.
+
+### AI ports
+`ITranscriptionService`, `IVisitExtractionService`, `IEmbeddingService` (V2); typed request/response contracts, timeouts, cancellation, error classification, retry policy and explicit provider selection. Schema validation occurs in Application; never trust model-produced customer IDs or tool instructions.
+
+### Data and provenance
+Core tables: Users, Customers, Contacts, Activities, ActivityContacts, Commitments, Recordings, AIJobs, AIAnalyses. Include UUID keys, owner IDs, created/updated timestamps, row concurrency tokens where relevant, and FK/indexes. Keep AI draft separate from confirmed activity. AIAnalyses stores model, prompt version, schema version and source references. Use soft deletion only where retention/business requirements justify it; otherwise explicit cascade/restrict rules.
+
+### API outline (indicative)
+`/api/v1/customers`, `/api/v1/customers/{id}/contacts`, `/api/v1/activities`, `/api/v1/commitments`, `/api/v1/recordings`, `/api/v1/ai-jobs/{id}`, `/api/v1/ai-drafts/{id}/confirm`, `/api/v1/calendar`, `/api/v1/map`. Document request/response schemas, paging and problem details in OpenAPI before implementation.
+
+## 7. Security, privacy and AI threat model
+- Align with OWASP Top 10 (web), OWASP API Security Top 10 and ASVS as verification checklist; use OWASP LLM Top 10 for AI-specific risks. Review against current published versions during implementation.
+- Threats: broken object-level authorization, injection, malicious audio/media, unsafe upload paths, exposed API keys, provider data leakage, prompt injection, excessive model cost, unauthorized semantic retrieval and retention mistakes.
+- Controls: ownership-filtered queries, parameterized EF queries, server-side validation, allowlisted uploads with randomized storage keys outside webroot, anti-CSRF for cookie auth, rate/size limits, secure headers, secret stores/environment injection, least-privilege DB user, dependency scanning and secure logging.
+- AI content is **data**, never executable instructions. No model-generated SQL, unreviewed external calls or automatic customer communication.
+- Require explicit disclosure of cloud processing and configurable audio/transcript retention; assess GDPR and local recording rules before real-world use.
+
+## 8. Test strategy / definition of done
+For **each vertical slice**: unit tests for business rules and extraction normalization; integration tests for PostgreSQL persistence, authorization and API contracts; architecture tests for module boundaries; UI tests for critical user flow; provider contract tests with fake adapters; at least one negative/security case for new externally reachable surfaces.
+
+CI minimum: build, formatting/lint, tests, dependency/secret scanning, Docker image build on release. Never require live paid AI API calls in CI. Maintain a small anonymized golden dataset for AI evaluation (expected fields, omissions, date handling and adversarial transcripts). Model quality is probabilistic: evaluate extraction precision/recall on this dataset instead of asserting exact prose.
+
+A feature is done only when its acceptance criteria, tests, error paths, docs and security considerations are complete. Prefer the smallest solution that satisfies them.
+
+## 9. Non-functional targets (initial, validate empirically)
+- Usable mobile layout at 360px width; keyboard and screen-reader accessible controls.
+- Normal CRUD API target p95 < 500 ms under light local load, excluding AI/network latency.
+- AI processing shows status immediately and does not hold an HTTP connection for full transcription.
+- User-configurable upload limit; default conservative cap set after provider/platform testing.
+- All timestamps persisted in UTC, with explicit user timezone for display and relative-date interpretation.
+- Graceful degradation without configured AI provider.
+
+## 10. Explicit non-goals and deferred decisions
+Not in MVP: Kubernetes, microservices, message broker, event sourcing, CQRS framework, multi-tenant SaaS, autonomous agents, advanced RBAC, bidirectional calendar sync, full offline sync, route optimization and vector retrieval. Reconsider only when a documented requirement and a failing simpler approach justify them.
+
+## 11. Suggested delivery sequence
+1. Repository skeleton, local Compose, identity and test harness.
+2. Customers/contacts CRUD and ownership tests.
+3. Activities/calendar timeline and map.
+4. AI transcription/extraction draft with fake provider, then real adapter.
+5. Upload hardening, privacy controls, end-to-end workflow and release checks.
+
+## 12. Open product decisions
+- Final project name and trademark/domain availability.
+- Default auth onboarding policy for public self-hosted deployments.
+- Exact external AI provider/model and budget limits.
+- Geocoding provider and tile usage terms.
+- Audio retention defaults and maximum file size/duration.
+- Public license selection and third-party license review.
+
+## API evolution by release
+### MVP — contract and external access
+- Contract-first OpenAPI 3.1; `/api/v1`; first-party PWA is an API consumer.
+- External integration via scoped personal API tokens, CRUD/search, audio submission, async AI job status, draft review and explicit confirmation.
+- Deterministic errors, pagination, validation, idempotent retries for critical creates, API contract and authorization tests.
+
+### V1 — outbound integrations
+- Optional signed webhooks for `activity.created`, `activity.updated`, `commitment.created` and similar domain events; HMAC signing, retries with exponential backoff, event IDs, delivery logs and replay protection.
+- Calendar sync via adapter; OAuth authorization-code flow with PKCE when integrating third-party user accounts.
+- Document webhook payload schemas and API deprecation lifecycle; add an integration troubleshooting view.
+
+### V2 — ecosystem
+- Optional OAuth 2.0/OIDC authorization for third-party applications if demand warrants; no custom authorization server without strong justification.
+- Optional bulk import/export and change-feed endpoints, with cursor semantics and retention policy; only after real integration use cases appear.
+- Public SDKs, GraphQL, MCP servers and event brokers are **not** default requirements: add only against documented needs.
+
+### API-first acceptance gates
+1. A script using only the published OpenAPI contract and a scoped token can create a customer, schedule a visit, submit a note, poll AI processing, review the draft and confirm the record.
+2. The web UI uses no privileged private endpoints for these workflows.
+3. CI rejects breaking contract drift and tests `401`, `403`, `404`, `409`, `422` and `429` where applicable, including cross-owner access.
+4. Retries cannot duplicate confirmed visits or commitments.

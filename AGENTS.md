@@ -1,0 +1,46 @@
+# Agent instructions — Dictatia
+
+Read `SPECS.md` before implementing. Treat MVP/V1/V2 boundaries as binding. Use the skills in `.agents/skills/` when relevant: `secure-by-design`, `modular-clean-architecture`, `solid-pragmatism`, `test-every-change`, `api-first-contracts`.
+
+API-first rule: update and review `contracts/openapi/dictatia-v1.yaml` before implementing an endpoint. Keep first-party and third-party clients on the same versioned API; test compatibility, authentication, object-level authorization, idempotency and documented error responses. Do not introduce UI-only business operations.
+
+For every task: (1) state the smallest vertical slice and acceptance criteria; (2) identify security/privacy impact; (3) implement with explicit module boundaries; (4) add automated tests including failure paths; (5) run relevant checks; (6) report results and remaining risks. Do not claim tests passed unless executed.
+
+Never commit credentials, real recordings, personal data or `.env`. Never let LLM output directly mutate persisted CRM data. Avoid new frameworks, queues, services, abstractions or projects without a demonstrated requirement. Keep documentation in sync with decisions.
+
+
+## Project Documentation and Architectural Governance
+
+Before proposing, designing, implementing or refactoring functionality, consult `ARCHITECTURE.md` (technical decisions and boundaries), `SPECS.md` (requirements, acceptance criteria and phase), and `README.md` (product context). Consult applicable skills in `.agents/skills/`.
+
+### Mandatory rules
+
+- Follow API First, modular monolith, Clean Architecture dependency direction, pragmatic SOLID, Security by Design, automated testing and simplicity.
+- Do not implement V1/V2 features during MVP unless explicitly requested.
+- Update and review `contracts/openapi/dictatia-v1.yaml` before API endpoint implementation; use the same secured API for first-party and third-party clients.
+- Preserve module boundaries and object-level authorization. Never persist AI-proposed changes without user confirmation.
+- Avoid speculative frameworks, layers, services, patterns or abstractions.
+
+### Architectural changes
+
+When a requested change conflicts with an established architectural decision: identify the conflict, explain why the existing approach is insufficient, propose the smallest viable alternative, assess impacts on API/security/tests/deployment, and request approval before deviating. Once approved, update `ARCHITECTURE.md` and add an ADR if warranted.
+
+### Documentation and precedence
+
+Keep `SPECS.md` synchronized with requirement changes, `ARCHITECTURE.md` with architectural changes, `README.md` with installation and public capability changes, and OpenAPI with contract changes. Avoid unnecessary edits.
+
+Apply instructions in this order: explicit current request (subject to security constraints), `ARCHITECTURE.md` for architecture, `SPECS.md` for functional scope, applicable skills for execution, `README.md` for context. If a conflict cannot be resolved safely, ask before proceeding.
+
+### Before implementation
+
+- [ ] Confirm scope, phase, acceptance criteria and affected modules.
+- [ ] Check architecture compliance, API contract and authorization boundaries.
+- [ ] Plan security/privacy considerations, success and failure tests.
+- [ ] Select the simplest maintainable implementation.
+
+### Before completion
+
+- [ ] Verify module and dependency boundaries and contract compatibility.
+- [ ] Run relevant tests; report actual results without inventing success.
+- [ ] Confirm no needless complexity and update affected documentation.
+- [ ] Report limitations, risks and unverified assumptions.

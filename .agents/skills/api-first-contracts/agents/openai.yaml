@@ -1,0 +1,3 @@
+interface:
+  display_name: "API First Contracts"
+  short_description: "Versioned OpenAPI contracts and integration-safe REST APIs"
