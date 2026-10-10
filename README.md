@@ -61,7 +61,8 @@ Audio and transcripts can contain personal and commercially sensitive data. Clou
 Before implementing a feature, read `SPECS.md` and `AGENTS.md`. Each pull request should include acceptance criteria, relevant tests, a security impact check and an explanation of any new dependency. Prefer focused, reviewable changes.
 
 ## License
-**Proposed:** Apache-2.0. A LICENSE file must be added before public release; until then, do not describe the repository as already licensed under Apache-2.0.
+Dictatia is licensed under the Apache License, Version 2.0.
+See the [LICENSE](LICENSE) file for the full license text.
 
 ## API-first integration strategy
 Dictatia is **API-first**, not merely an application that happens to expose endpoints. All core workflows (customers, contacts, activities, visits, commitments, AI drafts and confirmation) must be usable by external clients without the web interface.

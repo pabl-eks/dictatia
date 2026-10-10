@@ -181,7 +181,8 @@ Not in MVP: Kubernetes, microservices, message broker, event sourcing, CQRS fram
 - Exact external AI provider/model and budget limits.
 - Geocoding provider and tile usage terms.
 - Audio retention defaults and maximum file size/duration.
-- Public license selection and third-party license review.
+- Third-party dependency license compatibility review
+  (project license: Apache-2.0).
 
 ## API evolution by release
 ### MVP — contract and external access
