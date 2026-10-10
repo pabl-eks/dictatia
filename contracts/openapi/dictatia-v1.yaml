@@ -7,14 +7,16 @@ info:
     identifier: Apache-2.0
   description: |
     The authoritative, incrementally expanded Dictatia API contract.
-    MVP-001 exposes operational health endpoints only; business operations are
-    added by their approved increments.
+    MVP-002 adds the first-user bootstrap and fixed-duration browser-session
+    authentication operations while preserving the same global API conventions.
 servers:
   - url: /
     description: Current deployment
 tags:
   - name: Operations
     description: Deployment and process health
+  - name: Authentication
+    description: Instance bootstrap and browser session authentication
 paths:
   /health/live:
     get:
@@ -60,8 +62,260 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+  /api/v1/auth/bootstrap/status:
+    get:
+      operationId: getBootstrapStatus
+      tags: [Authentication]
+      summary: Check whether the first-user bootstrap is available
+      security: []
+      responses:
+        '200':
+          description: Bootstrap availability.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BootstrapStatus'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '500':
+          $ref: '#/components/responses/InternalFailure'
+  /api/v1/auth/csrf:
+    get:
+      operationId: getCsrfToken
+      tags: [Authentication]
+      summary: Obtain a CSRF token for browser state changes
+      security: []
+      responses:
+        '200':
+          description: A token to send in the X-CSRF-TOKEN header.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CsrfTokenResponse'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '500':
+          $ref: '#/components/responses/InternalFailure'
+  /api/v1/auth/bootstrap:
+    post:
+      operationId: bootstrapInstance
+      tags: [Authentication]
+      summary: Atomically create the first administrator
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BootstrapRequest'
+      responses:
+        '201':
+          description: The instance was initialized and the administrator session was created.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthenticatedUser'
+        '409':
+          $ref: '#/components/responses/InstanceAlreadyInitialized'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      tags: [Authentication]
+      summary: Start a fixed-duration browser session
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '204':
+          description: Credentials were accepted and a non-persistent session cookie was issued.
+        '401':
+          $ref: '#/components/responses/AuthenticationFailure'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      tags: [Authentication]
+      summary: Clear the current browser session cookie
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204':
+          description: The current browser cookie was cleared; logout is not a server-side ticket revocation.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+  /api/v1/auth/me:
+    get:
+      operationId: getCurrentUser
+      tags: [Authentication]
+      summary: Return the current user after active-membership revalidation
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: The authenticated active member.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthenticatedUser'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 components:
+  parameters:
+    CsrfHeader:
+      name: X-CSRF-TOKEN
+      in: header
+      required: true
+      description: Token returned by GET /api/v1/auth/csrf.
+      schema:
+        type: string
+        minLength: 1
+  responses:
+    Unauthorized:
+      description: Authentication is required or the active membership is not valid.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    AuthenticationFailure:
+      description: Credentials were not accepted. The response is intentionally generic.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    InstanceAlreadyInitialized:
+      description: The singleton instance has already been initialized.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ValidationProblem:
+      description: The request failed validation.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    RateLimited:
+      description: A bounded, resettable quota was exceeded.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    CsrfFailure:
+      description: The CSRF token is missing, invalid or expired.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    InternalFailure:
+      description: An unexpected failure was handled without exposing implementation details.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: dictatia.session
   schemas:
+    BootstrapStatus:
+      type: object
+      additionalProperties: false
+      required: [available]
+      properties:
+        available:
+          type: boolean
+    CsrfTokenResponse:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token:
+          type: string
+          minLength: 1
+    BootstrapRequest:
+      type: object
+      additionalProperties: false
+      required: [email, displayName, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 120
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+    AuthenticatedUser:
+      type: object
+      additionalProperties: false
+      required: [id, email, displayName, role]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        displayName:
+          type: string
+        role:
+          type: string
+          enum: [ADMIN, MEMBER]
     HealthResponse:
       type: object
       additionalProperties: false

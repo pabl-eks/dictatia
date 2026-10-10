@@ -2,7 +2,7 @@
 
 > **A CRM that remembers for you.** Open-source, voice-first customer visit management with privacy-conscious AI.
 
-**Status:** MVP-001 runnable foundation. **Name:** provisional pending trademark, domain and repository checks.
+**Status:** MVP-002 identity bootstrap and browser sessions completed. **Name:** provisional pending trademark, domain and repository checks.
 
 ## Why
 Traditional CRMs require manual data entry after every customer interaction. Dictatia aims to capture a visit in seconds: dictate or upload audio, review a structured AI-generated summary, and save reliable follow-ups and customer context in a shared team workspace.
@@ -59,7 +59,9 @@ For a local stack, copy `.env.example` to `.env`, replace the development databa
 docker compose -f deploy/compose.yaml up --build
 ```
 
-The frontend is available at `http://localhost:5173`; API liveness, readiness and the generated development contract are available at `/health/live`, `/health/ready` and `/openapi/v1.json`. The MVP-001 shell only reports infrastructure readiness; identity and CRM operations arrive in later approved increments.
+The frontend is available at `http://localhost:5173`; API liveness, readiness and the generated development contract are available at `/health/live`, `/health/ready` and `/openapi/v1.json`. On a fresh database the frontend exposes the one-time administrator bootstrap; after initialization it exposes browser login and the authenticated workspace shell. State-changing browser requests obtain a token from `/api/v1/auth/csrf` and send it in `X-CSRF-TOKEN`. Bootstrap is permanently closed after the singleton instance is initialized.
+
+The MVP Compose stack applies EF Core migrations automatically for its single API instance and persists ASP.NET Core Data Protection keys in the `dictatia-data-protection-keys` volume. For a production deployment, place the stack behind HTTPS and protect the database and key volumes.
 
 To run checks without Compose:
 

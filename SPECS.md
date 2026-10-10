@@ -182,7 +182,6 @@ Not in MVP: Kubernetes, microservices, message broker, event sourcing, CQRS fram
 
 ## 12. Open product decisions
 - Final project name and trademark/domain availability.
-- Exact browser authentication implementation; recommended default is ASP.NET Core Identity primitives with secure cookie sessions and CSRF protection.
 - Exact external AI provider/model and budget limits.
 - Geocoding provider and tile usage terms.
 - Audio retention defaults and maximum file size/duration.

@@ -109,6 +109,8 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         Assert.Contains("Dictatia API", body, StringComparison.Ordinal);
         Assert.Contains("/health/live", body, StringComparison.Ordinal);
         Assert.Contains("/health/ready", body, StringComparison.Ordinal);
+        Assert.Contains("/api/v1/auth/bootstrap", body, StringComparison.Ordinal);
+        Assert.Contains("/api/v1/auth/csrf", body, StringComparison.Ordinal);
         Assert.DoesNotContain("/api/v1/customers", body, StringComparison.Ordinal);
     }
 
@@ -119,7 +121,8 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
             builder.ConfigureAppConfiguration((_, configuration) =>
                 configuration.AddInMemoryCollection(new Dictionary<string, string?>
                 {
-                    ["ConnectionStrings:Postgres"] = connectionString
+                    ["ConnectionStrings:Postgres"] = connectionString,
+                    ["Database:ApplyMigrations"] = "false"
                 }));
         });
 

@@ -22,9 +22,13 @@ services:
       dockerfile: src/backend/Dictatia.Api/Dockerfile
     environment:
       ASPNETCORE_ENVIRONMENT: Development
-      ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=dictatia;Username=dictatia;Password=${DICTATIA_DB_PASSWORD:-dictatia-dev-password}
+      ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=dictatia;Username=dictatia;Password=${DICTATIA_DB_PASSWORD:-dictatia-dev-password};GSS Encryption Mode=Disable
+      Database__ApplyMigrations: "true"
+      DataProtection__KeyDirectory: /var/lib/dictatia/keys
     ports:
       - "8080:8080"
+    volumes:
+      - dictatia-data-protection-keys:/var/lib/dictatia/keys
     depends_on:
       postgres:
         condition: service_healthy
@@ -42,3 +46,4 @@ services:
 
 volumes:
   dictatia-postgres-data:
+  dictatia-data-protection-keys:
