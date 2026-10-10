@@ -168,7 +168,7 @@ public static class AuthEndpoints
             return await ProblemAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
         }
 
-        var identity = await authenticationService.GetActiveIdentityAsync(userId, cancellationToken);
+        var identity = await authenticationService.GetActiveIdentityAsync(userId, principal, cancellationToken);
         return identity is null
             ? await ProblemAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized")
             : Results.Ok(ToResponse(identity.User, identity.Role));

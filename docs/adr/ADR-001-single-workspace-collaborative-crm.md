@@ -14,7 +14,7 @@ The earlier per-user ownership model would have coupled record visibility to cre
 Each self-hosted deployment contains exactly one shared CRM workspace.
 
 - The first successful bootstrap creates the singleton instance and first user atomically; that user receives the Owner/Admin role and public registration closes.
-- Additional users join through Admin-issued, time-limited, single-use invitations shared out of band.
+- Additional users join through Admin-created invitations and the email OTP registration flow defined by [ADR-002](ADR-002-email-otp-invitation-registration.md).
 - MVP roles are Owner/Admin and Member. Active Members may view, create and update shared CRM records. Hard deletion, user administration and instance settings are Owner/Admin-only.
 - Customers and contacts belong to the shared workspace, not exclusively to their creators.
 - Creation, modification, responsibility, assignment, visibility and authorization are distinct concepts. Relevant records retain creator, modifier, responsible and confirming-user attribution.
@@ -30,7 +30,7 @@ Benefits:
 
 - Shared commercial knowledge is available to the team from the MVP.
 - Attribution and responsibility remain auditable without becoming access-control shortcuts.
-- Invitations and two roles provide secure onboarding without SMTP or a permission framework.
+- Invitations and two roles provide secure onboarding without a permission framework; SMTP is a configurable deployment dependency for OTP delivery.
 - Future shared activities, delegation and notifications can build on memberships and attribution.
 
 Costs and limitations:

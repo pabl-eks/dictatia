@@ -1,0 +1,79 @@
+namespace Dictatia.Api.Identity.Domain;
+
+public sealed class Invitation
+{
+    private Invitation()
+    {
+    }
+
+    public Invitation(
+        string emailAddress,
+        string normalizedEmail,
+        Guid createdByUserId,
+        DateTime createdAtUtc,
+        DateTime expiresAtUtc,
+        string idempotencyKey,
+        string requestFingerprint)
+    {
+        Id = Guid.NewGuid();
+        EmailAddress = emailAddress;
+        NormalizedEmail = normalizedEmail;
+        CreatedByUserId = createdByUserId;
+        CreatedAtUtc = DateTime.SpecifyKind(createdAtUtc, DateTimeKind.Utc);
+        ExpiresAtUtc = DateTime.SpecifyKind(expiresAtUtc, DateTimeKind.Utc);
+        IdempotencyKey = idempotencyKey;
+        RequestFingerprint = requestFingerprint;
+    }
+
+    public Guid Id { get; private set; }
+    public string EmailAddress { get; private set; } = string.Empty;
+    public string NormalizedEmail { get; private set; } = string.Empty;
+    public Guid CreatedByUserId { get; private set; }
+    public DateTime CreatedAtUtc { get; private set; }
+    public DateTime ExpiresAtUtc { get; private set; }
+    public DateTime? RevokedAtUtc { get; private set; }
+    public DateTime? ConsumedAtUtc { get; private set; }
+    public DateTime? ClosedAtUtc { get; private set; }
+    public string IdempotencyKey { get; private set; } = string.Empty;
+    public string RequestFingerprint { get; private set; } = string.Empty;
+    public Guid ConcurrencyToken { get; private set; } = Guid.NewGuid();
+
+    public bool IsOpen(DateTime nowUtc) =>
+        RevokedAtUtc is null &&
+        ConsumedAtUtc is null &&
+        ClosedAtUtc is null &&
+        ExpiresAtUtc > nowUtc;
+
+    public bool IsExpired(DateTime nowUtc) => ExpiresAtUtc <= nowUtc;
+
+    public void CloseIfExpired(DateTime nowUtc)
+    {
+        if (IsExpired(nowUtc) && ClosedAtUtc is null)
+        {
+            ClosedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+            ConcurrencyToken = Guid.NewGuid();
+        }
+    }
+
+    public void Revoke(DateTime nowUtc)
+    {
+        if (ConsumedAtUtc is not null)
+        {
+            throw new InvalidOperationException("A consumed invitation cannot be revoked.");
+        }
+
+        RevokedAtUtc ??= DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        ConcurrencyToken = Guid.NewGuid();
+    }
+
+    public void Consume(DateTime nowUtc)
+    {
+        if (!IsOpen(nowUtc))
+        {
+            throw new InvalidOperationException("Only an open invitation can be consumed.");
+        }
+
+        ConsumedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        ConcurrencyToken = Guid.NewGuid();
+    }
+}

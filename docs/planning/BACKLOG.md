@@ -17,12 +17,12 @@ Only one next increment should normally be `READY`. Completing one increment doe
 
 The authoritative OpenAPI contract is expanded incrementally. **Approved decision:** add only operations implemented by the current approved increment while preserving the global API conventions, versioning, security, error, pagination, idempotency and concurrency rules.
 
-- Identity targets: `/api/v1/auth/bootstrap/status`, `/api/v1/auth/csrf`, `/api/v1/auth/bootstrap`, `/api/v1/auth/login`, `/api/v1/auth/logout`, `/api/v1/auth/me`, `/api/v1/admin/invitations`, `/api/v1/auth/invitations/accept`, `/api/v1/admin/users` and `/api/v1/api-tokens`.
+- Identity targets: `/api/v1/auth/bootstrap/status`, `/api/v1/auth/csrf`, `/api/v1/auth/bootstrap`, `/api/v1/auth/login`, `/api/v1/auth/logout`, `/api/v1/auth/me`, `/api/v1/admin/invitations`, `/api/v1/admin/invitations/{invitationId}/revoke`, `/api/v1/auth/invitations/otp/request`, `/api/v1/auth/invitations/accept`, `/api/v1/admin/users`, `/api/v1/admin/users/{userId}` and `/api/v1/api-tokens`.
 - CRM targets: `/api/v1/customers`, customer contacts, `/activities`, timeline queries and `/commitments`.
 - Voice/AI targets: `/api/v1/recordings`, `/ai-jobs`, `/ai-drafts/{id}` and `/ai-drafts/{id}/confirm`.
 - Read-model targets: `/api/v1/calendar` and `/api/v1/map`.
 - Every operation documents membership, role and token-scope requirements, bounds, status codes, RFC 9457 errors, pagination/order where relevant, idempotency and concurrency.
-- Core identity data is Instance, User, Membership, Invitation and PersonalApiToken. Shared business records carry creator/modifier/responsible/confirming-user attribution as appropriate, but no universal OwnerUserId or WorkspaceId.
+- Core identity data is Instance, User, Membership, Invitation, OtpChallenge and PersonalApiToken. Shared business records carry creator/modifier/responsible/confirming-user attribution as appropriate, but no universal OwnerUserId or WorkspaceId.
 - Personal tokens preserve actor identity and never bootstrap, invite, administer users or mint tokens.
 
 ## P0 and MVP
@@ -86,16 +86,34 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 - **Readiness note:** Definition of Ready was satisfied, implementation was authorized explicitly, and human review approved the implementation and reported checks. MVP-003 remains `PLANNED` until separately authorized.
 - **Commit:** `feat(identity): add secure instance bootstrap`
 
-### MVP-003 — One-time member invitations
+### MVP-003 — Administrative invitations and email OTP registration
 
-- **Status:** PLANNED
-- **Value:** Admins can add collaborators without SMTP.
-- **Scope:** Admin user list, invitation creation, single-use acceptance and user activation/deactivation UI/API.
-- **Excludes:** Email delivery, teams and granular roles.
-- **Data/security/tests:** Store token hashes, expiry and consumption time; Admin-only issuance; redact tokens. Test Member denial, expiry, replay, deactivation and concurrent acceptance.
-- **Acceptance/demo:** An Admin shares a link out of band; another browser accepts it once and signs in.
+- **Status:** DONE
+- **Value:** Admins can add collaborators through a self-hosted, auditable email-verification flow without personalized invitation links or bearer tokens in URLs.
+- **Scope:** Admin user list, invitation creation/revocation, configurable invitation lifetime, OTP request and delivery, transactional registration, active `MEMBER` membership creation, user activation/deactivation UI/API and the minimal MailKit-backed `IEmailSender` adapter.
+- **Excludes:** Personalized invitation URLs, invitation secrets in URLs, teams, granular roles, delivery receipts, automatic retry workers, outbox infrastructure and advanced session-management UI.
+- **Configuration:** `InvitationOptions.LifetimeDays` defaults to `30` and accepts `1..365`. `EmailVerificationOptions.CodeLifetimeMinutes` defaults to `15` and accepts `1..60`. `EmailVerificationOptions.MaxAttempts` defaults to `5` and accepts `1..10`. OTP requests require a 60-second minimum interval per normalized email in addition to bounded IP/email rate limits. Docker Compose maps these options from environment variables or secret-mounted deployment configuration.
+- **Data/security:** Invitations and OTP challenges are separate lifecycle records. Store only a protected HMAC digest for the OTP; never log or return the clear code. Derive lifecycle state from UTC timestamps, counters and closure markers, retain audit rows, enforce one open invitation per normalized email and one active OTP per invitation, and use transactional locking for state changes. SMTP errors fail closed for the affected challenge and are recoverable through a later request without revealing invitation state.
+- **Authorization/session rules:** Invitation and user administration are `ADMIN`-only and require active membership. Browser writes require CSRF protection. Protected requests revalidate membership; deactivation and reactivation rotate the Identity security stamp and invalidate older sessions.
+- **Acceptance criteria:**
+  - **AC-01 — Admin invitation creation:** Given an active `ADMIN`, when a valid normalized email is submitted, then exactly one pending invitation is created with an expiration based on the configured lifetime and no OTP or secret is returned.
+  - **AC-02 — Duplicate and existing-user protection:** Given an existing user or a pending invitation for the normalized email, when an Admin submits it, then the API returns the documented conflict and creates no duplicate. Expired or revoked invitations do not prevent a new invitation.
+  - **AC-03 — Configuration validation:** Given `InvitationOptions` or `EmailVerificationOptions`, when the application starts with a value outside its documented range, then startup fails safely without logging secret values; valid Docker Compose environment values are bound to the typed options.
+  - **AC-04 — OTP generation and storage:** Given a valid pending invitation, when an eligible OTP request is processed, then a six-digit cryptographically generated code is sent through `IEmailSender`, only its protected HMAC digest is persisted, and no code appears in logs or API responses.
+  - **AC-05 — OTP timing and replacement:** Given an invitation with an OTP, when the configured 15-minute lifetime elapses or a new request is accepted, then the old OTP cannot be verified; a new request is allowed only after the 60-second per-email interval and applicable rate limits.
+  - **AC-06 — Attempt limit:** Given an OTP challenge, when five verification attempts fail, then the challenge cannot be used again; requesting a later OTP creates a new challenge subject to the same limits.
+  - **AC-07 — SMTP failure recovery:** Given an SMTP-disabled, rejected or timed-out send, when an OTP request is processed, then the public response remains generic, the affected challenge is not verifiable, bounded failure metadata is retained without provider details, and a later eligible request can recover without a permanent lockout.
+  - **AC-08 — Public anti-enumeration behavior:** Given an unknown, expired, revoked, consumed or existing-user email, when OTP is requested or registration is attempted, then the public response does not reveal which state applies; validation, CSRF and bounded rate-limit errors remain documented.
+  - **AC-09 — Transactional registration:** Given a valid invitation and OTP, when the user submits the code, display name and password, then user creation, active `MEMBER` membership creation, OTP consumption and invitation consumption commit together; any failure rolls back all four changes.
+  - **AC-10 — Concurrent registration:** Given two concurrent valid submissions for the same invitation and OTP, when both reach the API, then at most one creates a user and membership and the other receives the documented generic failure without partial writes.
+  - **AC-11 — Administrative revocation:** Given an active `ADMIN`, when an invitation is revoked, then subsequent OTP requests and registration attempts fail generically; Members and inactive users cannot revoke invitations.
+  - **AC-12 — Administrative session protection:** Given a user membership is deactivated or reactivated, when an older session is reused, then the Identity security stamp rotation and active-membership policy invalidate the older ticket and prevent access until the user authenticates again.
+  - **AC-13 — Mail content and transport:** Given a successful SMTP send, then the multipart HTML/text message contains only the generic application URL, the OTP and its expiry, uses escaped content, and contains no credentials, internal errors or personalized bearer token.
+  - **AC-14 — Contract compatibility:** Given the authoritative OpenAPI document, when contract tests inspect the new operations, then request schemas, CSRF requirements, authorization, idempotency, status codes and RFC 9457 errors match the documented behavior and no personalized-token operation exists.
+- **Manual demonstration:** In a fictional Compose deployment, an Admin creates an invitation, the user requests an OTP from the normal URL, receives it through a configured local SMTP test server, completes registration, signs in as `MEMBER`, and cannot access Admin operations. Repeat with an expired invitation, a revoked invitation, a fifth failed OTP attempt, an SMTP failure and a concurrent submission.
 - **Dependencies:** MVP-002.
-- **Commit:** `feat(identity): add one-time member invitations`
+- **Readiness note:** Implementation is complete, the reported automated, contract, frontend, security, Compose and real SMTP checks are passing, and human review approved the acceptance criteria and end-to-end flow. MVP-004 remains PLANNED and no later increment is authorized.
+- **Commit:** `feat(identity): add administrative invitations with email OTP registration`
 
 ### MVP-004 — Scoped personal API tokens
 
@@ -263,3 +281,5 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 | 2026-10-10 | Implementation started after explicit approval; MVP-002 moved to IN_PROGRESS. |
 | 2026-10-10 | MVP-002 implementation and verification completed; moved to IN_REVIEW pending human acceptance. |
 | 2026-10-10 | Human review approved MVP-002 acceptance criteria and verification; moved MVP-002 to DONE. MVP-003 remains PLANNED pending separate authorization. |
+| 2026-10-10 | MVP-003 implementation and verification completed; moved MVP-003 to IN_REVIEW pending human acceptance. |
+| 2026-10-10 | Human review approved MVP-003 acceptance criteria, frontend fixes and the real SMTP end-to-end flow; moved MVP-003 to DONE. MVP-004 remains PLANNED pending separate authorization. |

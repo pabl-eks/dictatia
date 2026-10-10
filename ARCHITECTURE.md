@@ -68,7 +68,7 @@ Avoid binding business entities to EF Core types, HTTP request DTOs or provider-
 
 | Module | Owns | May call |
 |---|---|---|
-| Identity | Singleton instance, accounts, memberships, roles, invitations, sessions, personal API tokens | Shared security primitives |
+| Identity | Singleton instance, accounts, memberships, roles, administrative invitations, OTP challenges, sessions, personal API tokens and email-delivery ports | Shared security primitives |
 | Customers | Customer profiles and addresses | None for core rules |
 | Contacts | Contacts and customer association | Customers public application contracts |
 | Activities | Planned/completed visits and calls, timeline | Customers, Contacts contracts |
@@ -163,6 +163,19 @@ dictatia/
 - Token-management endpoints require stronger authenticated user context; avoid allowing API tokens to mint further tokens by default.
 - Rate limit by principal and endpoint class, cap request sizes and enforce per-user quotas for expensive AI operations.
 - Restrict CORS to explicit origins; CORS is not an authorization mechanism.
+
+### Administrative invitations and email OTP
+
+- Identity owns `Invitation` and `OtpChallenge`; no other module may query or update these tables directly.
+- An invitation is an administrative authorization for a normalized email address. It does not contain a bearer token and is not represented by a personalized URL.
+- The normal application URL starts an anonymous, CSRF-protected OTP request flow. Public responses remain generic for unknown, expired, revoked, consumed and existing-user addresses.
+- `Invitation.ExpiresAtUtc` is fixed when the invitation is created from the per-instance `InvitationOptions.LifetimeDays` value (default 30, range 1..365). Public invitation state is derived from expiration, revocation, consumption and a transactional closure marker; no periodic expiration job is required.
+- `OtpChallenge` is a separate lifecycle entity. It stores only an HMAC digest protected by a per-instance secret, expires after `EmailVerificationOptions.CodeLifetimeMinutes` (default 15), permits at most `MaxAttempts` failed verifications (default 5), and enforces a minimum request interval of 60 seconds per normalized email. Challenge state is derived from timestamps, counters and delivery markers rather than a persisted status enum.
+- Typed options are bound and validated at startup: `Invitations__LifetimeDays` (`1..365`, default `30`), `EmailVerification__CodeLifetimeMinutes` (`1..60`, default `15`), `EmailVerification__MaxAttempts` (`1..10`, default `5`) and `EmailVerification__MinimumRequestIntervalSeconds` (`1..3600`, default `60`). Compose may map these names from `DICTATIA_*` variables or secret-mounted deployment values.
+- A new OTP request supersedes the previous challenge. Partial unique indexes and a normalized-email concurrency lock ensure one open invitation per normalized email and one active OTP per invitation; expired or revoked invitations can be replaced without deleting audit rows.
+- `IEmailSender` is an application port. Infrastructure provides the MailKit SMTP adapter. The adapter accepts validated `Smtp__Enabled`, `Smtp__Host`, `Smtp__Port`, `Smtp__SecurityMode`, `Smtp__Username`, `Smtp__Password`, `Email__FromAddress`, `Email__FromName` and `PublicAppUrl` configuration and never logs credentials, OTPs or full message content. SMTP failure marks the challenge unusable with bounded delivery markers; MVP does not add an outbox or periodic retry process.
+- OTP verification, user creation, active `MEMBER` membership creation and invitation consumption execute in one PostgreSQL transaction. Concurrent submissions must produce at most one account and membership.
+- Administrative invitation and user-state operations require an active `ADMIN` membership and CSRF protection for browser writes. Membership deactivation and reactivation rotate the Identity security stamp to invalidate older sessions; active membership is revalidated on every protected request.
 
 ### Future integrations
 
@@ -280,6 +293,7 @@ Record meaningful trade-offs in `docs/adr/ADR-NNN-title.md` using: **Context →
 Accepted ADR:
 
 - [ADR-001 — Single-Workspace Collaborative CRM Model](docs/adr/ADR-001-single-workspace-collaborative-crm.md)
+- [ADR-002 — Administrative Invitations with Email OTP Registration](docs/adr/ADR-002-email-otp-invitation-registration.md)
 
 The following baseline choices are established here but do not yet have separate ADR files. Assign the next available ADR number only if a choice later needs a fuller decision record.
 

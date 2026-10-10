@@ -2,7 +2,7 @@
 
 > **A CRM that remembers for you.** Open-source, voice-first customer visit management with privacy-conscious AI.
 
-**Status:** MVP-002 identity bootstrap and browser sessions completed. **Name:** provisional pending trademark, domain and repository checks.
+**Status:** MVP-003 administrative invitations and email OTP registration implemented and under review. **Name:** provisional pending trademark, domain and repository checks.
 
 ## Why
 Traditional CRMs require manual data entry after every customer interaction. Dictatia aims to capture a visit in seconds: dictate or upload audio, review a structured AI-generated summary, and save reliable follow-ups and customer context in a shared team workspace.
@@ -59,7 +59,9 @@ For a local stack, copy `.env.example` to `.env`, replace the development databa
 docker compose -f deploy/compose.yaml up --build
 ```
 
-The frontend is available at `http://localhost:5173`; API liveness, readiness and the generated development contract are available at `/health/live`, `/health/ready` and `/openapi/v1.json`. On a fresh database the frontend exposes the one-time administrator bootstrap; after initialization it exposes browser login and the authenticated workspace shell. State-changing browser requests obtain a token from `/api/v1/auth/csrf` and send it in `X-CSRF-TOKEN`. Bootstrap is permanently closed after the singleton instance is initialized.
+The frontend is available at `http://localhost:5173`; API liveness, readiness and the generated development contract are available at `/health/live`, `/health/ready` and `/openapi/v1.json`. On a fresh database the frontend exposes the one-time administrator bootstrap; after initialization it exposes browser login, administrative invitations and public email-OTP registration from the normal sign-in page. State-changing browser requests obtain a token from `/api/v1/auth/csrf` and send it in `X-CSRF-TOKEN`. Bootstrap is permanently closed after the singleton instance is initialized.
+
+Invitations require SMTP configuration in the deployment environment. The default Compose values keep email delivery disabled; set `DICTATIA_SMTP_ENABLED=true`, `DICTATIA_SMTP_HOST`, `DICTATIA_SMTP_PORT`, `DICTATIA_SMTP_SECURITY_MODE`, `DICTATIA_SMTP_USERNAME`, `DICTATIA_SMTP_PASSWORD` and `DICTATIA_EMAIL_FROM_ADDRESS` in `.env` or a secret mount before using email OTP registration. Invitation and OTP lifetime values are deployment-configurable through the `DICTATIA_INVITATION_*` and `DICTATIA_OTP_*` variables documented in `.env.example`. Do not commit `.env` or real credentials.
 
 The MVP Compose stack applies EF Core migrations automatically for its single API instance and persists ASP.NET Core Data Protection keys in the `dictatia-data-protection-keys` volume. For a production deployment, place the stack behind HTTPS and protect the database and key volumes.
 

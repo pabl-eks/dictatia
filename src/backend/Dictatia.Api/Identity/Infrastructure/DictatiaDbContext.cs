@@ -9,6 +9,8 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
 {
     public DbSet<Instance> Instances => Set<Instance>();
     public DbSet<Membership> Memberships => Set<Membership>();
+    public DbSet<Invitation> Invitations => Set<Invitation>();
+    public DbSet<OtpChallenge> OtpChallenges => Set<OtpChallenge>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -34,6 +36,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.HasKey(instance => instance.Id);
             entity.Property(instance => instance.InitializedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(instance => instance.CreatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(instance => instance.OtpHmacKeyCiphertext).HasMaxLength(4096);
         });
 
         builder.Entity<Membership>(entity =>
@@ -52,6 +55,57 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 .WithMany()
                 .HasForeignKey(membership => membership.InstanceId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<Invitation>(entity =>
+        {
+            entity.ToTable("Invitations");
+            entity.HasKey(invitation => invitation.Id);
+            entity.Property(invitation => invitation.EmailAddress).HasMaxLength(320).IsRequired();
+            entity.Property(invitation => invitation.NormalizedEmail).HasMaxLength(320).IsRequired();
+            entity.Property(invitation => invitation.CreatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(invitation => invitation.ExpiresAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(invitation => invitation.RevokedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(invitation => invitation.ConsumedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(invitation => invitation.ClosedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(invitation => invitation.IdempotencyKey).HasMaxLength(128).IsRequired();
+            entity.Property(invitation => invitation.RequestFingerprint).HasMaxLength(128).IsRequired();
+            entity.Property(invitation => invitation.ConcurrencyToken).IsConcurrencyToken();
+            entity.HasIndex(invitation => invitation.NormalizedEmail)
+                .HasDatabaseName("UX_Invitations_Open_NormalizedEmail")
+                .HasFilter("\"RevokedAtUtc\" IS NULL AND \"ConsumedAtUtc\" IS NULL AND \"ClosedAtUtc\" IS NULL")
+                .IsUnique();
+            entity.HasIndex(invitation => new { invitation.CreatedByUserId, invitation.IdempotencyKey })
+                .HasDatabaseName("UX_Invitations_Idempotency")
+                .IsUnique();
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(invitation => invitation.CreatedByUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<OtpChallenge>(entity =>
+        {
+            entity.ToTable("OtpChallenges");
+            entity.HasKey(challenge => challenge.Id);
+            entity.Property(challenge => challenge.Digest).HasMaxLength(32).IsRequired();
+            entity.Property(challenge => challenge.IssuedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(challenge => challenge.ExpiresAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(challenge => challenge.LastAttemptAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(challenge => challenge.SentAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(challenge => challenge.DeliveryFailedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(challenge => challenge.SupersededAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(challenge => challenge.ConsumedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(challenge => challenge.DeliveryFailureCode).HasMaxLength(64);
+            entity.Property(challenge => challenge.ConcurrencyToken).IsConcurrencyToken();
+            entity.HasIndex(challenge => challenge.InvitationId)
+                .HasDatabaseName("UX_OtpChallenges_ActiveInvitation")
+                .HasFilter("\"SupersededAtUtc\" IS NULL AND \"ConsumedAtUtc\" IS NULL")
+                .IsUnique();
+            entity.HasOne<Invitation>()
+                .WithMany()
+                .HasForeignKey(challenge => challenge.InvitationId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
     }
 }
