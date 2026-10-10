@@ -44,8 +44,17 @@ public sealed class InvitationCryptoService(
 
     public static byte[] ComputeDigest(byte[] key, Guid invitationId, Guid challengeId, string code)
     {
+        // Keep the invitation input stable so pending invitation challenges
+        // remain verifiable when the shared crypto component evolves.
         using var hmac = new HMACSHA256(key);
         var input = Encoding.UTF8.GetBytes($"{invitationId:N}:{challengeId:N}:{code}");
+        return hmac.ComputeHash(input);
+    }
+
+    public static byte[] ComputeRecoveryDigest(byte[] key, Guid userId, Guid challengeId, string code)
+    {
+        using var hmac = new HMACSHA256(key);
+        var input = Encoding.UTF8.GetBytes($"password-recovery:v1:{userId:N}:{challengeId:N}:{code}");
         return hmac.ComputeHash(input);
     }
 

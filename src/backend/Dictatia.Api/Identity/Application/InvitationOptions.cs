@@ -24,6 +24,32 @@ public sealed class EmailVerificationOptions
     public int MinimumRequestIntervalSeconds { get; set; } = 60;
 }
 
+public sealed class PasswordRecoveryOptions
+{
+    public const string SectionName = "PasswordRecovery";
+
+    [Range(1, 60)]
+    public int CodeLifetimeMinutes { get; set; } = 15;
+
+    [Range(1, 10)]
+    public int MaxAttempts { get; set; } = 5;
+
+    [Range(1, 3600)]
+    public int MinimumRequestIntervalSeconds { get; set; } = 60;
+
+    [Range(1, 1000)]
+    public int RequestIpLimit { get; set; } = 20;
+
+    [Range(1, 100)]
+    public int RequestEmailLimit { get; set; } = 5;
+
+    [Range(1, 1000)]
+    public int ConfirmationIpLimit { get; set; } = 60;
+
+    [Range(1, 100)]
+    public int ConfirmationEmailLimit { get; set; } = 20;
+}
+
 public sealed class SmtpOptions
 {
     public const string SectionName = "Smtp";

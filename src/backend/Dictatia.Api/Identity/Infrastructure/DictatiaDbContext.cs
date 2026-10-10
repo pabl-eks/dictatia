@@ -11,6 +11,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
     public DbSet<Membership> Memberships => Set<Membership>();
     public DbSet<Invitation> Invitations => Set<Invitation>();
     public DbSet<OtpChallenge> OtpChallenges => Set<OtpChallenge>();
+    public DbSet<PasswordRecoveryChallenge> PasswordRecoveryChallenges => Set<PasswordRecoveryChallenge>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -105,6 +106,32 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.HasOne<Invitation>()
                 .WithMany()
                 .HasForeignKey(challenge => challenge.InvitationId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<PasswordRecoveryChallenge>(entity =>
+        {
+            entity.ToTable("PasswordRecoveryChallenges");
+            entity.HasKey(challenge => challenge.Id);
+            entity.Property(challenge => challenge.NormalizedEmail).HasMaxLength(320).IsRequired();
+            entity.Property(challenge => challenge.Digest).HasMaxLength(32).IsRequired();
+            entity.Property(challenge => challenge.IssuedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(challenge => challenge.ExpiresAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(challenge => challenge.LastAttemptAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(challenge => challenge.SentAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(challenge => challenge.DeliveryFailedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(challenge => challenge.SupersededAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(challenge => challenge.ConsumedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(challenge => challenge.DeliveryFailureCode).HasMaxLength(64);
+            entity.Property(challenge => challenge.ConcurrencyToken).IsConcurrencyToken();
+            entity.HasIndex(challenge => challenge.NormalizedEmail)
+                .HasDatabaseName("UX_PasswordRecoveryChallenges_ActiveNormalizedEmail")
+                .HasFilter("\"SupersededAtUtc\" IS NULL AND \"ConsumedAtUtc\" IS NULL")
+                .IsUnique();
+            entity.HasIndex(challenge => new { challenge.NormalizedEmail, challenge.IssuedAtUtc });
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(challenge => challenge.UserId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }

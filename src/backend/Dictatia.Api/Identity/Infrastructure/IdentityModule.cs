@@ -42,6 +42,10 @@ public static class IdentityModule
             .Bind(configuration.GetSection(EmailVerificationOptions.SectionName))
             .ValidateDataAnnotations()
             .ValidateOnStart();
+        services.AddOptions<PasswordRecoveryOptions>()
+            .Bind(configuration.GetSection(PasswordRecoveryOptions.SectionName))
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
         services.AddOptions<SmtpOptions>()
             .Bind(configuration.GetSection(SmtpOptions.SectionName))
             .ValidateOnStart();
@@ -68,6 +72,7 @@ public static class IdentityModule
                 options.Cookie.SecurePolicy = cookieSecurePolicy;
                 options.ExpireTimeSpan = TimeSpan.FromHours(8);
                 options.SlidingExpiration = false;
+                options.EventsType = typeof(SecurityStampCookieEvents);
                 options.Events.OnRedirectToLogin = context =>
                 {
                     context.Response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -99,7 +104,9 @@ public static class IdentityModule
         services.AddScoped<InvitationService>();
         services.AddScoped<InvitationCryptoService>();
         services.AddScoped<OtpService>();
+        services.AddScoped<PasswordRecoveryService>();
         services.AddScoped<UserAdministrationService>();
+        services.AddScoped<SecurityStampCookieEvents>();
         services.AddScoped<IEmailSender, MailKitEmailSender>();
         services.AddScoped<DatabaseMigrationRunner>();
 

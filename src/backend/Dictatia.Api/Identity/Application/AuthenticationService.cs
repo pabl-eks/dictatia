@@ -44,8 +44,13 @@ public sealed class AuthenticationService(
         return LoginResult.Success;
     }
 
-    public async Task<AuthenticatedIdentity?> GetActiveIdentityAsync(Guid userId, ClaimsPrincipal? principal, CancellationToken cancellationToken)
+    public async Task<AuthenticatedIdentity?> GetActiveIdentityAsync(ClaimsPrincipal? principal, CancellationToken cancellationToken)
     {
+        if (!ActiveMembershipService.TryGetUserId(principal ?? new ClaimsPrincipal(), out var userId))
+        {
+            return null;
+        }
+
         var membership = await memberships.GetForUserAsync(userId, cancellationToken);
         if (membership is null)
         {
@@ -59,15 +64,16 @@ public sealed class AuthenticationService(
         }
 
         var securityStampClaim = principal?.FindFirstValue(identityOptions.Value.ClaimsIdentity.SecurityStampClaimType);
-        if (!string.IsNullOrWhiteSpace(securityStampClaim) &&
+        if (string.IsNullOrWhiteSpace(securityStampClaim) ||
+            string.IsNullOrWhiteSpace(user.SecurityStamp) ||
             !CryptographicOperations.FixedTimeEquals(
                 Encoding.UTF8.GetBytes(securityStampClaim),
-                Encoding.UTF8.GetBytes(user.SecurityStamp ?? string.Empty)))
+                Encoding.UTF8.GetBytes(user.SecurityStamp)))
         {
             return null;
         }
 
-        return user is null || string.IsNullOrWhiteSpace(user.Email)
+        return string.IsNullOrWhiteSpace(user.Email)
             ? null
             : new AuthenticatedIdentity(user, membership.Role);
     }
