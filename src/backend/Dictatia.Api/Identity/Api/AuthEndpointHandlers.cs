@@ -51,6 +51,28 @@ public static class AuthEndpoints
             .RequireAuthorization()
             .Produces<AuthenticatedUserResponse>()
             .ProducesProblem(StatusCodes.Status401Unauthorized);
+        group.MapPost("/password-recovery/request", RequestPasswordRecovery)
+            .WithName("requestPasswordRecovery")
+            .AllowAnonymous()
+            .Produces<PasswordRecoveryRequestedResponse>(StatusCodes.Status202Accepted)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status422UnprocessableEntity)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests);
+        group.MapPost("/password-recovery/confirm", ConfirmPasswordRecovery)
+            .WithName("confirmPasswordRecovery")
+            .AllowAnonymous()
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status422UnprocessableEntity)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests);
+        group.MapPost("/password/change", ChangePassword)
+            .WithName("changePassword")
+            .RequireAuthorization()
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status422UnprocessableEntity)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
         return endpoints;
     }
@@ -168,10 +190,73 @@ public static class AuthEndpoints
             return await ProblemAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
         }
 
-        var identity = await authenticationService.GetActiveIdentityAsync(userId, principal, cancellationToken);
+        var identity = await authenticationService.GetActiveIdentityAsync(principal, cancellationToken);
         return identity is null
             ? await ProblemAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized")
             : Results.Ok(ToResponse(identity.User, identity.Role));
+    }
+
+    private static async Task<IResult> RequestPasswordRecovery(
+        PasswordRecoveryRequest? request,
+        HttpContext context,
+        IAntiforgery antiforgery,
+        PasswordRecoveryService recovery,
+        CancellationToken cancellationToken)
+    {
+        if (!await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
+        if (request is null || !Validate(request)) return await ProblemAsync(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
+
+        var result = await recovery.RequestAsync(request!.Email, RemoteIp(context), cancellationToken);
+        if (result.Kind == PasswordRecoveryRequestResultKind.RateLimited)
+        {
+            return await ProblemAsync(context, StatusCodes.Status429TooManyRequests, "Too Many Requests", "rate_limited", result.RetryAfterSeconds);
+        }
+
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Accepted(value: new PasswordRecoveryRequestedResponse("If the address is eligible, recovery instructions have been sent."));
+    }
+
+    private static async Task<IResult> ConfirmPasswordRecovery(
+        PasswordRecoveryConfirmationRequest? request,
+        HttpContext context,
+        IAntiforgery antiforgery,
+        PasswordRecoveryService recovery,
+        CancellationToken cancellationToken)
+    {
+        if (!await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
+        if (request is null || !Validate(request)) return await ProblemAsync(context, StatusCodes.Status422UnprocessableEntity, "Password Recovery Unavailable", "password_recovery_unavailable");
+
+        var result = await recovery.ConfirmAsync(request!.Email, request.Code, request.NewPassword, RemoteIp(context), cancellationToken);
+        return result.Kind switch
+        {
+            PasswordRecoveryConfirmationResultKind.Success => Results.NoContent(),
+            PasswordRecoveryConfirmationResultKind.RateLimited => await ProblemAsync(context, StatusCodes.Status429TooManyRequests, "Too Many Requests", "rate_limited", result.RetryAfterSeconds),
+            _ => await ProblemAsync(context, StatusCodes.Status422UnprocessableEntity, "Password Recovery Unavailable", "password_recovery_unavailable")
+        };
+    }
+
+    private static async Task<IResult> ChangePassword(
+        ChangePasswordRequest? request,
+        ClaimsPrincipal principal,
+        HttpContext context,
+        IAntiforgery antiforgery,
+        PasswordRecoveryService recovery,
+        CancellationToken cancellationToken)
+    {
+        if (!await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
+        if (request is null || !Validate(request)) return await ProblemAsync(context, StatusCodes.Status422UnprocessableEntity, "Password Change Failed", "password_change_failed");
+        if (!ActiveMembershipService.TryGetUserId(principal, out var userId))
+        {
+            return await ProblemAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
+        }
+
+        var result = await recovery.ChangePasswordAsync(userId, request!.CurrentPassword, request.NewPassword, RemoteIp(context), cancellationToken);
+        return result.Kind switch
+        {
+            PasswordChangeResultKind.Success => Results.NoContent(),
+            PasswordChangeResultKind.RateLimited => await ProblemAsync(context, StatusCodes.Status429TooManyRequests, "Too Many Requests", "rate_limited", result.RetryAfterSeconds),
+            _ => await ProblemAsync(context, StatusCodes.Status422UnprocessableEntity, "Password Change Failed", "password_change_failed")
+        };
     }
 
     private static async Task<bool> ValidateCsrfAsync(HttpContext context, IAntiforgery antiforgery)

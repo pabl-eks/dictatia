@@ -35,6 +35,8 @@ h1 { margin: .5rem 0; font-size: clamp(2.5rem, 11vw, 4.5rem); line-height: 1; }
 .auth-form input { width: 100%; padding: .7rem .8rem; border: 1px solid #527085; border-radius: .45rem; color: #e8edf4; background: #10202b; font: inherit; }
 .auth-form input:focus { outline: 2px solid #78d5c5; outline-offset: 2px; }
 .auth-form button { align-self: flex-start; margin-top: .25rem; }
+.auth-footer { margin-top: 1.25rem; }
+.auth-links { display: flex; flex-direction: column; align-items: flex-start; gap: .65rem; }
 .status { display: flex; align-items: center; gap: .7rem; margin: 2rem 0 .5rem; font-weight: 600; }
 .status-dot { width: .75rem; height: .75rem; border-radius: 50%; background: #f1b866; }
 .status-ready .status-dot { background: #66d6a3; }
@@ -42,8 +44,19 @@ h1 { margin: .5rem 0; font-size: clamp(2.5rem, 11vw, 4.5rem); line-height: 1; }
 .status-code { color: #8ea5b4; font-size: .85rem; }
 button { margin-top: 1rem; padding: .7rem 1rem; border: 0; border-radius: .6rem; color: #102019; background: #78d5c5; font-weight: 700; cursor: pointer; }
 button:disabled { cursor: wait; opacity: .65; }
-.link-button { margin-top: .75rem; padding: 0; color: #78d5c5; background: transparent; text-decoration: underline; }
+.link-button { margin-top: 0; padding: 0; color: #78d5c5; background: transparent; text-decoration: underline; }
+.session-actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.5rem; }
+.session-actions button { margin-top: 0; }
 .admin-panel { margin-top: 2rem; border-top: 1px solid #345164; padding-top: 1rem; }
-.admin-panel h2, .admin-panel h3 { margin-bottom: .5rem; }
-.admin-panel ul { padding-left: 1.1rem; color: #c3d0d9; }
-.admin-panel li { margin: .5rem 0; }
+.admin-panel h2 { margin: 0; }
+.admin-panel h3 { margin: 1.5rem 0 .5rem; }
+.admin-list { display: grid; gap: .65rem; margin: .75rem 0 1.5rem; padding: 0; color: #c3d0d9; list-style: none; }
+.admin-list-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; min-width: 0; padding: .75rem .85rem; border: 1px solid #2d4858; border-radius: .65rem; background: #10202b88; }
+.admin-list-content { min-width: 0; flex: 1 1 12rem; overflow-wrap: anywhere; }
+.admin-list-action { flex: 0 0 auto; margin-top: 0; padding: .5rem .7rem; white-space: nowrap; }
+
+@media (max-width: 40rem) {
+  .card { padding: 2rem 1.25rem; }
+  .session-actions { flex-direction: column; align-items: stretch; }
+  .session-actions button { width: 100%; }
+}

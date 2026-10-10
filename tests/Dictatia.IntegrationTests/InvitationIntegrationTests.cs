@@ -481,9 +481,11 @@ public sealed class FakeEmailSender : IEmailSender
 {
     public ConcurrentQueue<EmailMessage> Messages { get; } = new();
     public bool FailDelivery { get; set; }
+    public bool TimeoutDelivery { get; set; }
 
     public Task SendAsync(EmailMessage message, CancellationToken cancellationToken)
     {
+        if (TimeoutDelivery) throw new EmailDeliveryException("smtp_timeout");
         if (FailDelivery) throw new EmailDeliveryException("smtp_delivery_failed");
         Messages.Enqueue(message);
         return Task.CompletedTask;

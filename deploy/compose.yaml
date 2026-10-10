@@ -29,6 +29,13 @@ services:
       EmailVerification__CodeLifetimeMinutes: ${DICTATIA_OTP_LIFETIME_MINUTES:-15}
       EmailVerification__MaxAttempts: ${DICTATIA_OTP_MAX_ATTEMPTS:-5}
       EmailVerification__MinimumRequestIntervalSeconds: ${DICTATIA_OTP_MINIMUM_INTERVAL_SECONDS:-60}
+      PasswordRecovery__CodeLifetimeMinutes: ${DICTATIA_PASSWORD_RECOVERY_CODE_LIFETIME_MINUTES:-15}
+      PasswordRecovery__MaxAttempts: ${DICTATIA_PASSWORD_RECOVERY_MAX_ATTEMPTS:-5}
+      PasswordRecovery__MinimumRequestIntervalSeconds: ${DICTATIA_PASSWORD_RECOVERY_MINIMUM_INTERVAL_SECONDS:-60}
+      PasswordRecovery__RequestIpLimit: ${DICTATIA_PASSWORD_RECOVERY_REQUEST_IP_LIMIT:-20}
+      PasswordRecovery__RequestEmailLimit: ${DICTATIA_PASSWORD_RECOVERY_REQUEST_EMAIL_LIMIT:-5}
+      PasswordRecovery__ConfirmationIpLimit: ${DICTATIA_PASSWORD_RECOVERY_CONFIRMATION_IP_LIMIT:-60}
+      PasswordRecovery__ConfirmationEmailLimit: ${DICTATIA_PASSWORD_RECOVERY_CONFIRMATION_EMAIL_LIMIT:-20}
       Smtp__Enabled: ${DICTATIA_SMTP_ENABLED:-false}
       Smtp__Host: ${DICTATIA_SMTP_HOST:-}
       Smtp__Port: ${DICTATIA_SMTP_PORT:-587}

@@ -1,6 +1,6 @@
 import { FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, useState } from 'react'
 
-type Screen = 'checking' | 'unavailable' | 'bootstrap' | 'login' | 'invite-request' | 'invite-accept' | 'authenticated'
+type Screen = 'checking' | 'unavailable' | 'bootstrap' | 'login' | 'invite-request' | 'invite-accept' | 'password-recovery-request' | 'password-recovery-confirm' | 'change-password' | 'authenticated'
 type User = { id: string; email: string; displayName: string; role: 'ADMIN' | 'MEMBER' }
 type Problem = { code?: string; title?: string }
 type Invitation = { id: string; email: string; status: string; createdAtUtc: string; expiresAtUtc: string; lastOtpDeliveryStatus?: string }
@@ -13,6 +13,7 @@ export default function App() {
   const [statusCode, setStatusCode] = useState<number | null>(null)
   const [user, setUser] = useState<User | null>(null)
   const [invitationEmail, setInvitationEmail] = useState('')
+  const [recoveryEmail, setRecoveryEmail] = useState('')
   const [invitations, setInvitations] = useState<Invitation[]>([])
   const [users, setUsers] = useState<AdminUser[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -136,6 +137,57 @@ export default function App() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
   }
 
+  const submitPasswordRecoveryRequest = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const email = String(form.get('email') ?? '')
+    setError(null); setMessage(null)
+    try {
+      const response = await postWithCsrf('/api/v1/auth/password-recovery/request', { email })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      setRecoveryEmail(email)
+      setMessage('If the address is eligible, recovery instructions have been sent.')
+      setScreen('password-recovery-confirm')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
+  }
+
+  const submitPasswordRecoveryConfirmation = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    setError(null)
+    try {
+      const response = await postWithCsrf('/api/v1/auth/password-recovery/confirm', {
+        email: form.get('email'), code: form.get('code'), newPassword: form.get('newPassword'),
+      })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      setUser(null)
+      setMessage('Your password was changed. Sign in with your new password.')
+      setScreen('login')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
+  }
+
+  const submitPasswordChange = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    setError(null)
+    if (form.get('newPassword') !== form.get('confirmNewPassword')) {
+      setError('New passwords do not match.')
+      return
+    }
+    try {
+      const response = await postWithCsrf('/api/v1/auth/password/change', {
+        currentPassword: form.get('currentPassword'), newPassword: form.get('newPassword'),
+      })
+      if (!response.ok) {
+        if (response.status === 401) { setUser(null); setScreen('login') }
+        setError(await readProblem(response)); return
+      }
+      setUser(null)
+      setMessage('Your password was changed. Sign in again.')
+      setScreen('login')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
+  }
+
   const logout = async () => {
     setError(null)
     try {
@@ -191,31 +243,43 @@ export default function App() {
   if (screen === 'checking') return <StatusCard message="Checking API readiness…" statusCode={statusCode} />
   if (screen === 'unavailable') return <StatusCard message="The API is not ready yet." statusCode={statusCode} onRetry={() => void initialize()} />
   if (screen === 'bootstrap') return <AuthForm title="Initialize Dictatia" submitLabel="Create administrator" onSubmit={submitBootstrap} fields={['displayName', 'email', 'password']} error={error} />
-  if (screen === 'login') return <AuthForm title="Sign in to Dictatia" submitLabel="Sign in" onSubmit={submitLogin} fields={['email', 'password']} error={error} footer={<button className="link-button" type="button" onClick={() => { setError(null); setScreen('invite-request') }}>Complete registration by invitation</button>} />
-  if (screen === 'invite-request') return <AuthForm title="Request invitation code" submitLabel="Send verification code" onSubmit={submitOtpRequest} fields={['email']} error={error} footer={<button className="link-button" type="button" onClick={() => { setError(null); setScreen('login') }}>Back to sign in</button>} />
+  if (screen === 'login') return <AuthForm title="Sign in to Dictatia" submitLabel="Sign in" onSubmit={submitLogin} fields={['email', 'password']} error={error} message={message} footer={<nav className="auth-links" aria-label="Account actions"><button className="link-button" type="button" onClick={() => { setError(null); setMessage(null); setScreen('password-recovery-request') }}>Forgot password</button><button className="link-button" type="button" onClick={() => { setError(null); setScreen('invite-request') }}>Complete registration by invitation</button></nav>} />
+  if (screen === 'invite-request') return <AuthForm title="Request invitation code" submitLabel="Send verification code" onSubmit={submitOtpRequest} fields={['email']} error={error} message={message} footer={<button className="link-button" type="button" onClick={() => { setError(null); setMessage(null); setScreen('login') }}>Back to sign in</button>} />
   if (screen === 'invite-accept') return <InvitationForm email={invitationEmail} onSubmit={submitInvitation} error={error} message={message} onBack={() => setScreen('invite-request')} />
+  if (screen === 'password-recovery-request') return <AuthForm title="Recover your password" submitLabel="Send recovery code" onSubmit={submitPasswordRecoveryRequest} fields={['email']} error={error} message={message} footer={<button className="link-button" type="button" onClick={() => { setError(null); setMessage(null); setScreen('login') }}>Back to sign in</button>} />
+  if (screen === 'password-recovery-confirm') return <PasswordRecoveryForm email={recoveryEmail} onSubmit={submitPasswordRecoveryConfirmation} error={error} message={message} onBack={() => setScreen('password-recovery-request')} />
 
-  return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Welcome, {user?.displayName}</h1><p className="lead">You are signed in as {user?.role}.</p>{message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}{user?.role === 'ADMIN' && <AdminPanel invitations={invitations} users={users} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onToggleUser={updateUserStatus} />}<button type="button" onClick={() => void logout()}>Sign out</button></section></main>
+  if (screen === 'change-password') return <ChangePasswordForm onSubmit={submitPasswordChange} error={error} onBack={() => setScreen('authenticated')} />
+
+  return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Welcome, {user?.displayName}</h1><p className="lead">You are signed in as {user?.role}.</p>{message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}{user?.role === 'ADMIN' && <AdminPanel invitations={invitations} users={users} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onToggleUser={updateUserStatus} />}<div className="session-actions"><button type="button" onClick={() => setScreen('change-password')}>Change password</button><button type="button" onClick={() => void logout()}>Sign out</button></div></section></main>
 }
 
 function StatusCard({ message, statusCode, onRetry }: { message: string; statusCode: number | null; onRetry?: () => void }) {
   return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Dictatia</h1><div className="status" role="status" aria-live="polite"><span className="status-dot" aria-hidden="true" />{message}</div>{statusCode !== null && <p className="status-code">HTTP {statusCode}</p>}{onRetry && <button type="button" onClick={onRetry}>Check again</button>}</section></main>
 }
 
-function AuthForm({ title, submitLabel, onSubmit, fields, error, footer }: { title: string; submitLabel: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; fields: string[]; error: string | null; footer?: ReactNode }) {
+function AuthForm({ title, submitLabel, onSubmit, fields, error, message, footer }: { title: string; submitLabel: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; fields: string[]; error: string | null; message?: string | null; footer?: ReactNode }) {
   const submitOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'Enter') return
     event.preventDefault()
     event.currentTarget.form?.requestSubmit()
   }
 
-  return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">{title}</h1><form className="auth-form" onSubmit={onSubmit}>{fields.includes('displayName') && <label>Display name<input name="displayName" required maxLength={120} autoComplete="name" /></label>}<label>Email<input name="email" type="email" required maxLength={320} autoComplete="email" /></label>{fields.includes('password') && <label>Password<input name="password" type="password" required minLength={12} maxLength={128} autoComplete="current-password" onKeyDown={submitOnEnter} /></label>}<button type="submit">{submitLabel}</button></form>{error && <p role="alert">{error}</p>}{footer}</section></main>
+  return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">{title}</h1>{message && <p role="status">{message}</p>}<form className="auth-form" onSubmit={onSubmit}>{fields.includes('displayName') && <label>Display name<input name="displayName" required maxLength={120} autoComplete="name" /></label>}<label>Email<input name="email" type="email" required maxLength={320} autoComplete="email" /></label>{fields.includes('password') && <label>Password<input name="password" type="password" required minLength={12} maxLength={128} autoComplete="current-password" onKeyDown={submitOnEnter} /></label>}<button type="submit">{submitLabel}</button></form>{error && <p role="alert">{error}</p>}{footer && <div className="auth-footer">{footer}</div>}</section></main>
 }
 
 function InvitationForm({ email, onSubmit, error, message, onBack }: { email: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; error: string | null; message: string | null; onBack: () => void }) {
   return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Complete your registration</h1>{message && <p role="status">{message}</p>}<form className="auth-form" onSubmit={onSubmit}><label>Email<input name="email" type="email" required maxLength={320} defaultValue={email} autoComplete="email" /></label><label>Verification code<input name="code" required minLength={6} maxLength={6} pattern="[0-9]{6}" inputMode="numeric" autoComplete="one-time-code" /></label><label>Display name<input name="displayName" required maxLength={120} autoComplete="name" /></label><label>Password<input name="password" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label><button type="submit">Create member account</button></form>{error && <p role="alert">{error}</p>}<button className="link-button" type="button" onClick={onBack}>Request another code</button></section></main>
 }
 
+function PasswordRecoveryForm({ email, onSubmit, error, message, onBack }: { email: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; error: string | null; message: string | null; onBack: () => void }) {
+  return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Reset your password</h1>{message && <p role="status">{message}</p>}<form className="auth-form" onSubmit={onSubmit}><label>Email<input name="email" type="email" required maxLength={320} defaultValue={email} autoComplete="email" /></label><label>Recovery code<input name="code" required minLength={6} maxLength={6} pattern="[0-9]{6}" inputMode="numeric" autoComplete="one-time-code" /></label><label>New password<input name="newPassword" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label><button type="submit">Reset password</button></form>{error && <p role="alert">{error}</p>}<button className="link-button" type="button" onClick={onBack}>Request another code</button></section></main>
+}
+
+function ChangePasswordForm({ onSubmit, error, onBack }: { onSubmit: (event: FormEvent<HTMLFormElement>) => void; error: string | null; onBack: () => void }) {
+  return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Change your password</h1><form className="auth-form" onSubmit={onSubmit}><label>Current password<input name="currentPassword" type="password" required minLength={1} maxLength={128} autoComplete="current-password" /></label><label>New password<input name="newPassword" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label><label>Retype new password<input name="confirmNewPassword" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label><button type="submit">Change password</button></form>{error && <p role="alert">{error}</p>}<button className="link-button" type="button" onClick={onBack}>Back</button></section></main>
+}
+
 function AdminPanel({ invitations, users, onCreate, onRevokeInvitation, onToggleUser }: { invitations: Invitation[]; users: AdminUser[]; onCreate: (event: FormEvent<HTMLFormElement>) => void; onRevokeInvitation: (invitation: Invitation) => void; onToggleUser: (user: AdminUser) => void }) {
-  return <div className="admin-panel"><h2>Administration</h2><form className="auth-form" onSubmit={onCreate}><label>Invite email<input name="email" type="email" required maxLength={320} autoComplete="email" /></label><button type="submit">Create invitation</button></form><h3>Invitations</h3><ul>{invitations.map(invitation => <li key={invitation.id}>{invitation.email} — {invitation.status}{invitation.status === 'PENDING' && <button type="button" onClick={() => onRevokeInvitation(invitation)}>Revoke</button>}</li>)}</ul><h3>Users</h3><ul>{users.map(member => <li key={member.id}>{member.email} — {member.role} — <button type="button" onClick={() => onToggleUser(member)}>{member.isActive ? 'Deactivate' : 'Reactivate'}</button></li>)}</ul></div>
+  return <div className="admin-panel"><h2>Administration</h2><form className="auth-form" onSubmit={onCreate}><label>Invite email<input name="email" type="email" required maxLength={320} autoComplete="email" /></label><button type="submit">Create invitation</button></form><h3>Invitations</h3><ul className="admin-list">{invitations.map(invitation => <li className="admin-list-item" key={invitation.id}><span className="admin-list-content">{invitation.email} — {invitation.status}</span>{invitation.status === 'PENDING' && <button className="admin-list-action" type="button" onClick={() => onRevokeInvitation(invitation)}>Revoke</button>}</li>)}</ul><h3>Users</h3><ul className="admin-list">{users.map(member => <li className="admin-list-item" key={member.id}><span className="admin-list-content">{member.email} — {member.role}</span><button className="admin-list-action" type="button" onClick={() => onToggleUser(member)}>{member.isActive ? 'Deactivate' : 'Reactivate'}</button></li>)}</ul></div>
 }

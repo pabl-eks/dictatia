@@ -38,6 +38,26 @@ public sealed class InvitationConfigurationTests
     }
 
     [Fact]
+    public void Password_recovery_options_use_the_approved_defaults()
+    {
+        var options = new PasswordRecoveryOptions();
+
+        Assert.Equal(15, options.CodeLifetimeMinutes);
+        Assert.Equal(5, options.MaxAttempts);
+        Assert.Equal(60, options.MinimumRequestIntervalSeconds);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(61)]
+    public void Password_recovery_code_lifetime_rejects_values_outside_the_documented_range(int lifetimeMinutes)
+    {
+        var options = new PasswordRecoveryOptions { CodeLifetimeMinutes = lifetimeMinutes };
+
+        Assert.False(Validator.TryValidateObject(options, new ValidationContext(options), new List<ValidationResult>(), validateAllProperties: true));
+    }
+
+    [Fact]
     public async Task MailKit_sender_fails_closed_when_smtp_is_disabled()
     {
         var sender = new MailKitEmailSender(

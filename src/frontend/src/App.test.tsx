@@ -42,6 +42,7 @@ describe('App', () => {
     expect(screen.getByLabelText('Email')).toBeInTheDocument()
     expect(screen.getByLabelText('Password')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Complete registration by invitation' })).toBeInTheDocument()
+    expect(screen.getByRole('navigation', { name: 'Account actions' })).toHaveClass('auth-links')
   })
 
   it('opens the invitation OTP request form from the login screen', async () => {
@@ -56,6 +57,75 @@ describe('App', () => {
     await screen.getByRole('button', { name: 'Complete registration by invitation' }).click()
     expect(screen.getByRole('heading', { name: 'Request invitation code' })).toBeInTheDocument()
     expect(screen.getByLabelText('Email')).toBeInTheDocument()
+  })
+
+  it('completes password recovery from the login screen and returns to login', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'csrf-request' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ message: 'If the address is eligible, recovery instructions have been sent.' }), { status: 202 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'csrf-confirm' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+
+    render(<App />)
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in to Dictatia' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Forgot password' }).click()
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'member@example.com' } })
+    fireEvent.submit(screen.getByRole('button', { name: 'Send recovery code' }).closest('form')!)
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Reset your password' })).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText('Recovery code'), { target: { value: '123456' } })
+    fireEvent.change(screen.getByLabelText('New password'), { target: { value: 'NewPassword123!' } })
+    fireEvent.submit(screen.getByRole('button', { name: 'Reset password' }).closest('form')!)
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in to Dictatia' })).toBeInTheDocument())
+    expect(screen.getByRole('status')).toHaveTextContent('Your password was changed')
+    expect(fetchMock.mock.calls.some(([input]) => input === '/api/v1/auth/password-recovery/request')).toBe(true)
+    expect(fetchMock.mock.calls.some(([input]) => input === '/api/v1/auth/password-recovery/confirm')).toBe(true)
+  })
+
+  it('opens the authenticated password change form and returns to login after success', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'csrf-change' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+
+    render(<App />)
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Member' })).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Change password' }).parentElement).toHaveClass('session-actions')
+    await screen.getByRole('button', { name: 'Change password' }).click()
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'Password123!' } })
+    fireEvent.change(screen.getByLabelText('New password'), { target: { value: 'NewPassword123!' } })
+    fireEvent.change(screen.getByLabelText('Retype new password'), { target: { value: 'NewPassword123!' } })
+    fireEvent.submit(screen.getByRole('button', { name: 'Change password' }).closest('form')!)
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in to Dictatia' })).toBeInTheDocument())
+    expect(screen.getByRole('status')).toHaveTextContent('Your password was changed')
+  })
+
+  it('rejects mismatched new passwords before submitting the change request', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 }))
+
+    render(<App />)
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Member' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Change password' }).click()
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'Password123!' } })
+    fireEvent.change(screen.getByLabelText('New password'), { target: { value: 'NewPassword123!' } })
+    fireEvent.change(screen.getByLabelText('Retype new password'), { target: { value: 'DifferentPassword123!' } })
+    fireEvent.submit(screen.getByRole('button', { name: 'Change password' }).closest('form')!)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('New passwords do not match.')
+    expect(fetchMock.mock.calls.some(([input]) => input === '/api/v1/auth/password/change')).toBe(false)
   })
 
   it('submits login when Enter is pressed in the password field', async () => {
@@ -125,5 +195,21 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByText('The invitation was created. The recipient can request an OTP from the normal sign-in page.')).toBeInTheDocument())
     expect(emailInput).toHaveValue('')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('keeps administrator user actions in a wrapping row', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [{ id: 'member', email: 'long-member@example.com', displayName: 'Member', role: 'MEMBER', isActive: true }] }), { status: 200 }))
+
+    render(<App />)
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Admin' })).toBeInTheDocument())
+    const action = await screen.findByRole('button', { name: 'Deactivate' })
+    expect(action).toHaveClass('admin-list-action')
+    expect(action.closest('li')).toHaveClass('admin-list-item')
   })
 })

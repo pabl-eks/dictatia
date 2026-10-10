@@ -228,7 +228,7 @@ public static class InvitationEndpoints
             return false;
         }
 
-        var identity = await authenticationService.GetActiveIdentityAsync(userId, context.User, cancellationToken);
+        var identity = await authenticationService.GetActiveIdentityAsync(context.User, cancellationToken);
         if (identity is null)
         {
             await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");

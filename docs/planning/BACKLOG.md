@@ -18,12 +18,12 @@ Only one next increment should normally be `READY`. Completing one increment doe
 The authoritative OpenAPI contract is expanded incrementally. **Approved decision:** add only operations implemented by the current approved increment while preserving the global API conventions, versioning, security, error, pagination, idempotency and concurrency rules.
 
 - Identity targets: `/api/v1/auth/bootstrap/status`, `/api/v1/auth/csrf`, `/api/v1/auth/bootstrap`, `/api/v1/auth/login`, `/api/v1/auth/logout`, `/api/v1/auth/me`, `/api/v1/admin/invitations`, `/api/v1/admin/invitations/{invitationId}/revoke`, `/api/v1/auth/invitations/otp/request`, `/api/v1/auth/invitations/accept`, `/api/v1/admin/users`, `/api/v1/admin/users/{userId}` and `/api/v1/api-tokens`.
-- `MVP-003.1` adds the approved password lifecycle operations `/api/v1/auth/password-recovery/request`, `/api/v1/auth/password-recovery/confirm` and `/api/v1/auth/password/change`. They follow the same global API conventions and are included in the contract before runtime implementation.
+- `MVP-003.1` adds the approved password lifecycle operations `/api/v1/auth/password-recovery/request`, `/api/v1/auth/password-recovery/confirm` and `/api/v1/auth/password/change`. They follow the same global API conventions and are implemented through the authoritative contract.
 - CRM targets: `/api/v1/customers`, customer contacts, `/activities`, timeline queries and `/commitments`.
 - Voice/AI targets: `/api/v1/recordings`, `/ai-jobs`, `/ai-drafts/{id}` and `/ai-drafts/{id}/confirm`.
 - Read-model targets: `/api/v1/calendar` and `/api/v1/map`.
 - Every operation documents membership, role and token-scope requirements, bounds, status codes, RFC 9457 errors, pagination/order where relevant, idempotency and concurrency.
-- Core identity data is Instance, User, Membership, Invitation, OtpChallenge and PersonalApiToken. Shared business records carry creator/modifier/responsible/confirming-user attribution as appropriate, but no universal OwnerUserId or WorkspaceId.
+- Core identity data is Instance, User, Membership, Invitation, OtpChallenge, PasswordRecoveryChallenge and PersonalApiToken. Shared business records carry creator/modifier/responsible/confirming-user attribution as appropriate, but no universal OwnerUserId or WorkspaceId.
 - Personal tokens preserve actor identity and never bootstrap, invite, administer users or mint tokens.
 
 ## P0 and MVP
@@ -118,7 +118,7 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 
 ### MVP-003.1 - Password lifecycle and account recovery
 
-- **Status:** READY
+- **Status:** IN_REVIEW
 - **Value:** Users can recover access safely when they forget a password, while administrators retain the existing membership and session controls.
 - **Scope:** Anonymous password-reset request with generic responses; six-digit OTP delivery through the existing `IEmailSender`; independent `PasswordRecoveryChallenge` persistence; one-time recovery confirmation and password replacement; authenticated change-password flow; centralized security-stamp validation; security-stamp rotation after a successful reset or password change; reset-email template in HTML and plain text.
 - **Excludes:** Multi-factor authentication, trusted devices, advanced session-management UI, account enumeration, automatic login after reset, external identity providers and a new delivery worker or outbox.
@@ -138,7 +138,7 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
   - **AC-09 - Contract and error compatibility:** Given the approved OpenAPI contract, when the recovery operations are implemented, then schemas, authorization, CSRF requirements, no-`Idempotency-Key` confirmation, status codes, RFC 9457 errors and documented rate-limit/concurrency behavior match the runtime behavior.
 - **Manual demonstration:** In a fictional deployment, request recovery for existing, inactive and unknown addresses, verify identical generic `202` responses, receive an OTP through a local SMTP test server, complete the reset from the normal application page, verify old sessions are rejected, retry the consumed code, exercise rate limits and repeat with SMTP unavailable.
 - **Dependencies:** MVP-003 DONE; recovery transport, persistence, lifetime/rate-limit, no-`Idempotency-Key` confirmation and centralized session-validation decisions approved; OpenAPI reviewed before endpoint implementation.
-- **Readiness note:** Definition of Ready is satisfied: the dependency is `DONE`, decisions are accepted in ADR-003 and `DECISIONS.md`, the contract and contract tests are updated, module ownership and security impact are documented, and the implementation/test plan is defined. Implementation remains unauthorized until a separate approval.
+- **Readiness note:** Definition of Ready was satisfied before implementation. The implementation is complete and is now `IN_REVIEW` pending human approval; no later increment is authorized.
 - **Commit:** `feat(identity): add password lifecycle and account recovery`
 
 ### MVP-004 — Scoped personal API tokens
@@ -311,3 +311,4 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 | 2026-10-10 | Human review approved MVP-003 acceptance criteria, frontend fixes and the real SMTP end-to-end flow; moved MVP-003 to DONE. MVP-004 remains PLANNED pending separate authorization. |
 | 2026-10-10 | Documented the proposed MVP-003.1 password lifecycle and account recovery extension. It remains PLANNED; no implementation or OpenAPI operations were authorized. |
 | 2026-10-10 | Approved MVP-003.1 OTP recovery decisions, centralized security-stamp validation, no-Idempotency-Key confirmation and contract-first operations; moved MVP-003.1 to READY. Runtime implementation remains unauthorized. |
+| 2026-10-10 | Implemented MVP-003.1 password recovery, authenticated password change, centralized security-stamp validation, persistence, frontend flows and tests; moved MVP-003.1 to IN_REVIEW pending human approval. |
