@@ -8,12 +8,7 @@ public sealed class OpenApiContractTests
     [Fact]
     public void Authoritative_contract_is_valid_and_contains_mvp002_authentication_operations()
     {
-        var root = FindRepositoryRoot();
-        var contractPath = Path.Combine(root, "contracts", "openapi", "dictatia-v1.yaml");
-        using var reader = new StreamReader(contractPath);
-        var yaml = new YamlStream();
-        yaml.Load(reader);
-        var document = Assert.IsType<YamlMappingNode>(yaml.Documents.Single().RootNode);
+        var document = LoadContract();
         var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
 
         Assert.Equal("3.1.0", document[new YamlScalarNode("openapi")]?.ToString());
@@ -34,6 +29,81 @@ public sealed class OpenApiContractTests
         {
             Assert.Contains(paths.Children.Keys, candidate => candidate.ToString() == path);
         }
+    }
+
+    [Fact]
+    public void Mvp003_contract_defines_admin_otp_flow_without_invitation_tokens()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var schemas = Assert.IsType<YamlMappingNode>(
+            Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")])[new YamlScalarNode("schemas")]);
+
+        foreach (var path in new[]
+                 {
+                     "/api/v1/admin/invitations",
+                     "/api/v1/admin/invitations/{invitationId}/revoke",
+                     "/api/v1/admin/users",
+                     "/api/v1/admin/users/{userId}",
+                     "/api/v1/auth/invitations/otp/request",
+                     "/api/v1/auth/invitations/accept"
+                 })
+        {
+            Assert.Contains(paths.Children.Keys, candidate => candidate.ToString() == path);
+        }
+
+        var invitationRequest = Mapping(schemas, "InvitationRegistrationRequest");
+        var invitationProperties = Mapping(invitationRequest, "properties");
+        Assert.Equal("^[0-9]{6}$", Scalar(Mapping(invitationProperties, "code"), "pattern"));
+        Assert.DoesNotContain("invitationToken", invitationProperties.Children.Keys.Select(key => key.ToString()), StringComparer.Ordinal);
+        Assert.DoesNotContain("token", invitationProperties.Children.Keys.Select(key => key.ToString()), StringComparer.OrdinalIgnoreCase);
+
+        var createInvitation = Mapping(paths, "/api/v1/admin/invitations");
+        var createOperation = Mapping(createInvitation, "post");
+        var createParameters = Sequence(createOperation, "parameters");
+        Assert.Contains(createParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/IdempotencyKey");
+        Assert.Contains(createParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CsrfHeader");
+
+        var otpRequest = Mapping(paths, "/api/v1/auth/invitations/otp/request");
+        var otpRequestOperation = Mapping(otpRequest, "post");
+        Assert.Equal("requestInvitationOtp", Scalar(otpRequestOperation, "operationId"));
+        Assert.NotNull(Scalar(Mapping(Mapping(otpRequestOperation, "responses"), "202"), "description"));
+
+        var acceptOperation = Mapping(Mapping(paths, "/api/v1/auth/invitations/accept"), "post");
+        Assert.Equal("acceptInvitationWithOtp", Scalar(acceptOperation, "operationId"));
+        var registrationSchema = Mapping(
+            Mapping(Mapping(Mapping(acceptOperation, "requestBody"), "content"), "application/json"), "schema");
+        Assert.Equal("#/components/schemas/InvitationRegistrationRequest", Scalar(registrationSchema, "$ref"));
+
+        var invitationSummary = Mapping(schemas, "InvitationSummary");
+        var summaryProperties = Mapping(invitationSummary, "properties");
+        Assert.DoesNotContain("token", summaryProperties.Children.Keys.Select(key => key.ToString()), StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static YamlMappingNode LoadContract()
+    {
+        var root = FindRepositoryRoot();
+        var contractPath = Path.Combine(root, "contracts", "openapi", "dictatia-v1.yaml");
+        using var reader = new StreamReader(contractPath);
+        var yaml = new YamlStream();
+        yaml.Load(reader);
+        return Assert.IsType<YamlMappingNode>(yaml.Documents.Single().RootNode);
+    }
+
+    private static YamlMappingNode Mapping(YamlMappingNode parent, string key)
+    {
+        return Assert.IsType<YamlMappingNode>(parent[new YamlScalarNode(key)]);
+    }
+
+    private static YamlSequenceNode Sequence(YamlMappingNode parent, string key)
+    {
+        return Assert.IsType<YamlSequenceNode>(parent[new YamlScalarNode(key)]);
+    }
+
+    private static string? Scalar(YamlMappingNode parent, string key)
+    {
+        var entry = parent.Children.FirstOrDefault(pair => pair.Key.ToString() == key);
+        return (entry.Value as YamlScalarNode)?.Value;
     }
 
     private static string FindRepositoryRoot()

@@ -34,6 +34,27 @@ public static class IdentityModule
             .AddSignInManager()
             .AddEntityFrameworkStores<DictatiaDbContext>();
 
+        services.AddOptions<InvitationOptions>()
+            .Bind(configuration.GetSection(InvitationOptions.SectionName))
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+        services.AddOptions<EmailVerificationOptions>()
+            .Bind(configuration.GetSection(EmailVerificationOptions.SectionName))
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+        services.AddOptions<SmtpOptions>()
+            .Bind(configuration.GetSection(SmtpOptions.SectionName))
+            .ValidateOnStart();
+        services.AddOptions<EmailOptions>()
+            .Bind(configuration.GetSection(EmailOptions.SectionName))
+            .ValidateOnStart();
+        services.AddOptions<PublicAppOptions>()
+            .Configure(options => options.PublicAppUrl = configuration["PublicAppUrl"] ?? "http://localhost:5173")
+            .Validate(options => Uri.TryCreate(options.PublicAppUrl, UriKind.Absolute, out _), "PublicAppUrl must be an absolute URL.")
+            .ValidateOnStart();
+        services.AddSingleton<IValidateOptions<SmtpOptions>, SmtpOptionsValidator>();
+        services.AddSingleton<IValidateOptions<EmailOptions>, EmailOptionsValidator>();
+
         var cookieSecurePolicy = environment.IsDevelopment() || environment.IsEnvironment("Testing")
             ? CookieSecurePolicy.SameAsRequest
             : CookieSecurePolicy.Always;
@@ -75,6 +96,11 @@ public static class IdentityModule
         services.AddScoped<ActiveMembershipService>();
         services.AddScoped<BootstrapService>();
         services.AddScoped<Dictatia.Api.Identity.Application.AuthenticationService>();
+        services.AddScoped<InvitationService>();
+        services.AddScoped<InvitationCryptoService>();
+        services.AddScoped<OtpService>();
+        services.AddScoped<UserAdministrationService>();
+        services.AddScoped<IEmailSender, MailKitEmailSender>();
         services.AddScoped<DatabaseMigrationRunner>();
 
         var keyDirectory = configuration["DataProtection:KeyDirectory"];

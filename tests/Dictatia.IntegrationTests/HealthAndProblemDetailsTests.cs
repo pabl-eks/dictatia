@@ -111,6 +111,9 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         Assert.Contains("/health/ready", body, StringComparison.Ordinal);
         Assert.Contains("/api/v1/auth/bootstrap", body, StringComparison.Ordinal);
         Assert.Contains("/api/v1/auth/csrf", body, StringComparison.Ordinal);
+        Assert.Contains("/api/v1/admin/invitations", body, StringComparison.Ordinal);
+        Assert.Contains("/api/v1/auth/invitations/otp/request", body, StringComparison.Ordinal);
+        Assert.Contains("/api/v1/auth/invitations/accept", body, StringComparison.Ordinal);
         Assert.DoesNotContain("/api/v1/customers", body, StringComparison.Ordinal);
     }
 

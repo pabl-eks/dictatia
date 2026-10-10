@@ -1,7 +1,11 @@
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Identity.Infrastructure;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Dictatia.Api.Identity.Application;
 
@@ -9,7 +13,8 @@ public sealed class AuthenticationService(
     DictatiaDbContext db,
     UserManager<ApplicationUser> userManager,
     SignInManager<ApplicationUser> signInManager,
-    ActiveMembershipService memberships)
+    ActiveMembershipService memberships,
+    IOptions<IdentityOptions> identityOptions)
 {
     public async Task<LoginResult> LoginAsync(string email, string password, CancellationToken cancellationToken)
     {
@@ -39,7 +44,7 @@ public sealed class AuthenticationService(
         return LoginResult.Success;
     }
 
-    public async Task<AuthenticatedIdentity?> GetActiveIdentityAsync(Guid userId, CancellationToken cancellationToken)
+    public async Task<AuthenticatedIdentity?> GetActiveIdentityAsync(Guid userId, ClaimsPrincipal? principal, CancellationToken cancellationToken)
     {
         var membership = await memberships.GetForUserAsync(userId, cancellationToken);
         if (membership is null)
@@ -48,6 +53,20 @@ public sealed class AuthenticationService(
         }
 
         var user = await userManager.FindByIdAsync(userId.ToString());
+        if (user is null || string.IsNullOrWhiteSpace(user.Email))
+        {
+            return null;
+        }
+
+        var securityStampClaim = principal?.FindFirstValue(identityOptions.Value.ClaimsIdentity.SecurityStampClaimType);
+        if (!string.IsNullOrWhiteSpace(securityStampClaim) &&
+            !CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(securityStampClaim),
+                Encoding.UTF8.GetBytes(user.SecurityStamp ?? string.Empty)))
+        {
+            return null;
+        }
+
         return user is null || string.IsNullOrWhiteSpace(user.Email)
             ? null
             : new AuthenticatedIdentity(user, membership.Role);

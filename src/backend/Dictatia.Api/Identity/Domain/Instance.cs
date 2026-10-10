@@ -7,6 +7,7 @@ public sealed class Instance
     public Guid Id { get; private set; } = SingletonId;
     public DateTime? InitializedAtUtc { get; private set; }
     public DateTime CreatedAtUtc { get; private set; } = DateTime.UtcNow;
+    public string? OtpHmacKeyCiphertext { get; private set; }
 
     public bool IsInitialized => InitializedAtUtc is not null;
 
@@ -18,5 +19,15 @@ public sealed class Instance
         }
 
         InitializedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+    }
+
+    public void SetOtpHmacKeyCiphertext(string ciphertext)
+    {
+        if (string.IsNullOrWhiteSpace(ciphertext))
+        {
+            throw new ArgumentException("A protected HMAC key is required.", nameof(ciphertext));
+        }
+
+        OtpHmacKeyCiphertext ??= ciphertext;
     }
 }

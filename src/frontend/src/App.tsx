@@ -1,14 +1,22 @@
-import { FormEvent, useCallback, useEffect, useState } from 'react'
+import { FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, useState } from 'react'
 
-type Screen = 'checking' | 'unavailable' | 'bootstrap' | 'login' | 'authenticated'
+type Screen = 'checking' | 'unavailable' | 'bootstrap' | 'login' | 'invite-request' | 'invite-accept' | 'authenticated'
 type User = { id: string; email: string; displayName: string; role: 'ADMIN' | 'MEMBER' }
 type Problem = { code?: string; title?: string }
+type Invitation = { id: string; email: string; status: string; createdAtUtc: string; expiresAtUtc: string; lastOtpDeliveryStatus?: string }
+type AdminUser = { id: string; email: string; displayName: string; role: 'ADMIN' | 'MEMBER'; isActive: boolean }
+
+const genericOtpMessage = 'If the address has a valid invitation, a verification code has been sent.'
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('checking')
   const [statusCode, setStatusCode] = useState<number | null>(null)
   const [user, setUser] = useState<User | null>(null)
+  const [invitationEmail, setInvitationEmail] = useState('')
+  const [invitations, setInvitations] = useState<Invitation[]>([])
+  const [users, setUsers] = useState<AdminUser[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [message, setMessage] = useState<string | null>(null)
 
   const initialize = useCallback(async () => {
     setScreen('checking')
@@ -16,27 +24,16 @@ export default function App() {
     try {
       const readiness = await fetch('/health/ready', { headers: { Accept: 'application/json' } })
       setStatusCode(readiness.status)
-      if (!readiness.ok) {
-        setScreen('unavailable')
-        return
-      }
+      if (!readiness.ok) { setScreen('unavailable'); return }
       const statusResponse = await fetch('/api/v1/auth/bootstrap/status', { credentials: 'include' })
-      if (!statusResponse.ok) {
-        setScreen('unavailable')
-        return
-      }
+      if (!statusResponse.ok) { setScreen('unavailable'); return }
       const status = await statusResponse.json() as { available: boolean }
-      if (status.available) {
-        setScreen('bootstrap')
-        return
-      }
+      if (status.available) { setScreen('bootstrap'); return }
       const meResponse = await fetch('/api/v1/auth/me', { credentials: 'include' })
       if (meResponse.ok) {
         setUser(await meResponse.json() as User)
         setScreen('authenticated')
-      } else {
-        setScreen('login')
-      }
+      } else { setScreen('login') }
     } catch {
       setStatusCode(null)
       setScreen('unavailable')
@@ -45,14 +42,30 @@ export default function App() {
 
   useEffect(() => { void initialize() }, [initialize])
 
-  const postWithCsrf = async (path: string, body?: unknown) => {
+  useEffect(() => {
+    if (screen !== 'authenticated' || user?.role !== 'ADMIN') return
+    void loadAdministration()
+  }, [screen, user?.role])
+
+  const postWithCsrf = async (path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
     if (!csrfResponse.ok) throw new Error('Unable to obtain a CSRF token.')
     const csrf = await csrfResponse.json() as { token: string }
     return fetch(path, {
       method: 'POST', credentials: 'include',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf.token },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf.token, ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  }
+
+  const patchWithCsrf = async (path: string, body: unknown) => {
+    const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
+    if (!csrfResponse.ok) throw new Error('Unable to obtain a CSRF token.')
+    const csrf = await csrfResponse.json() as { token: string }
+    return fetch(path, {
+      method: 'PATCH', credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf.token },
+      body: JSON.stringify(body),
     })
   }
 
@@ -60,21 +73,13 @@ export default function App() {
     try {
       const problem = await response.json() as Problem
       return problem.title ?? problem.code ?? `Request failed (${response.status}).`
-    } catch {
-      return `Request failed (${response.status}).`
-    }
+    } catch { return `Request failed (${response.status}).` }
   }
 
   const submitBootstrap = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
-    setError(null)
-    try {
-      const response = await postWithCsrf('/api/v1/auth/bootstrap', { email: form.get('email'), displayName: form.get('displayName'), password: form.get('password') })
-      if (!response.ok) { setError(await readProblem(response)); return }
-      setUser(await response.json() as User)
-      setScreen('authenticated')
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
+    await submitAuth('/api/v1/auth/bootstrap', { email: form.get('email'), displayName: form.get('displayName'), password: form.get('password') }, true)
   }
 
   const submitLogin = async (event: FormEvent<HTMLFormElement>) => {
@@ -91,62 +96,126 @@ export default function App() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
   }
 
+  const submitAuth = async (path: string, body: unknown, created: boolean) => {
+    setError(null)
+    try {
+      const response = await postWithCsrf(path, body)
+      if (!response.ok) { setError(await readProblem(response)); return }
+      const nextUser = created ? await response.json() as User : await (await fetch('/api/v1/auth/me', { credentials: 'include' })).json() as User
+      setUser(nextUser)
+      setScreen('authenticated')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
+  }
+
+  const submitOtpRequest = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const email = String(form.get('email') ?? '')
+    setError(null); setMessage(null)
+    try {
+      const response = await postWithCsrf('/api/v1/auth/invitations/otp/request', { email })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      setInvitationEmail(email)
+      setMessage(genericOtpMessage)
+      setScreen('invite-accept')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
+  }
+
+  const submitInvitation = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    setError(null)
+    try {
+      const response = await postWithCsrf('/api/v1/auth/invitations/accept', {
+        email: form.get('email'), code: form.get('code'), displayName: form.get('displayName'), password: form.get('password'),
+      })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      setUser(await response.json() as User)
+      setMessage(null)
+      setScreen('authenticated')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
+  }
+
   const logout = async () => {
     setError(null)
     try {
       const response = await postWithCsrf('/api/v1/auth/logout')
       if (!response.ok) { setError(await readProblem(response)); return }
-      setUser(null)
-      setScreen('login')
+      setUser(null); setScreen('login')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
+  }
+
+  const loadAdministration = async () => {
+    try {
+      const [invitationResponse, usersResponse] = await Promise.all([
+        fetch('/api/v1/admin/invitations?page=1&pageSize=25', { credentials: 'include' }),
+        fetch('/api/v1/admin/users?page=1&pageSize=25', { credentials: 'include' }),
+      ])
+      if (invitationResponse.ok) setInvitations((await invitationResponse.json() as { items: Invitation[] }).items)
+      if (usersResponse.ok) setUsers((await usersResponse.json() as { items: AdminUser[] }).items)
+    } catch { setError('Administration data could not be loaded.') }
+  }
+
+  const createInvitation = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const formElement = event.currentTarget
+    const form = new FormData(formElement)
+    setError(null); setMessage(null)
+    try {
+      const response = await postWithCsrf('/api/v1/admin/invitations', { email: form.get('email') }, { 'Idempotency-Key': crypto.randomUUID() })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      setMessage('The invitation was created. The recipient can request an OTP from the normal sign-in page.')
+      formElement.reset()
+      await loadAdministration()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
+  }
+
+  const revokeInvitation = async (invitation: Invitation) => {
+    setError(null)
+    try {
+      const response = await postWithCsrf(`/api/v1/admin/invitations/${invitation.id}/revoke`)
+      if (!response.ok) { setError(await readProblem(response)); return }
+      await loadAdministration()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
+  }
+
+  const updateUserStatus = async (member: AdminUser) => {
+    setError(null)
+    try {
+      const response = await patchWithCsrf(`/api/v1/admin/users/${member.id}`, { isActive: !member.isActive })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      await loadAdministration()
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
   }
 
   if (screen === 'checking') return <StatusCard message="Checking API readiness…" statusCode={statusCode} />
   if (screen === 'unavailable') return <StatusCard message="The API is not ready yet." statusCode={statusCode} onRetry={() => void initialize()} />
   if (screen === 'bootstrap') return <AuthForm title="Initialize Dictatia" submitLabel="Create administrator" onSubmit={submitBootstrap} fields={['displayName', 'email', 'password']} error={error} />
-  if (screen === 'login') return <AuthForm title="Sign in to Dictatia" submitLabel="Sign in" onSubmit={submitLogin} fields={['email', 'password']} error={error} />
+  if (screen === 'login') return <AuthForm title="Sign in to Dictatia" submitLabel="Sign in" onSubmit={submitLogin} fields={['email', 'password']} error={error} footer={<button className="link-button" type="button" onClick={() => { setError(null); setScreen('invite-request') }}>Complete registration by invitation</button>} />
+  if (screen === 'invite-request') return <AuthForm title="Request invitation code" submitLabel="Send verification code" onSubmit={submitOtpRequest} fields={['email']} error={error} footer={<button className="link-button" type="button" onClick={() => { setError(null); setScreen('login') }}>Back to sign in</button>} />
+  if (screen === 'invite-accept') return <InvitationForm email={invitationEmail} onSubmit={submitInvitation} error={error} message={message} onBack={() => setScreen('invite-request')} />
 
-  return (
-    <main className="shell">
-      <section className="card" aria-labelledby="title">
-        <p className="eyebrow">Shared workspace</p>
-        <h1 id="title">Welcome, {user?.displayName}</h1>
-        <p className="lead">You are signed in as {user?.role}.</p>
-        <button type="button" onClick={() => void logout()}>Sign out</button>
-        {error && <p role="alert">{error}</p>}
-      </section>
-    </main>
-  )
+  return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Welcome, {user?.displayName}</h1><p className="lead">You are signed in as {user?.role}.</p>{message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}{user?.role === 'ADMIN' && <AdminPanel invitations={invitations} users={users} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onToggleUser={updateUserStatus} />}<button type="button" onClick={() => void logout()}>Sign out</button></section></main>
 }
 
 function StatusCard({ message, statusCode, onRetry }: { message: string; statusCode: number | null; onRetry?: () => void }) {
-  return (
-    <main className="shell">
-      <section className="card" aria-labelledby="title">
-        <p className="eyebrow">Shared workspace</p>
-        <h1 id="title">Dictatia</h1>
-        <div className="status" role="status" aria-live="polite"><span className="status-dot" aria-hidden="true" />{message}</div>
-        {statusCode !== null && <p className="status-code">HTTP {statusCode}</p>}
-        {onRetry && <button type="button" onClick={onRetry}>Check again</button>}
-      </section>
-    </main>
-  )
+  return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Dictatia</h1><div className="status" role="status" aria-live="polite"><span className="status-dot" aria-hidden="true" />{message}</div>{statusCode !== null && <p className="status-code">HTTP {statusCode}</p>}{onRetry && <button type="button" onClick={onRetry}>Check again</button>}</section></main>
 }
 
-function AuthForm({ title, submitLabel, onSubmit, fields, error }: { title: string; submitLabel: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; fields: string[]; error: string | null }) {
-  return (
-    <main className="shell">
-      <section className="card" aria-labelledby="title">
-        <p className="eyebrow">Shared workspace</p>
-        <h1 id="title">{title}</h1>
-        <form className="auth-form" onSubmit={onSubmit}>
-          {fields.includes('displayName') && <label>Display name<input name="displayName" required maxLength={120} autoComplete="name" /></label>}
-          <label>Email<input name="email" type="email" required maxLength={320} autoComplete="email" /></label>
-          <label>Password<input name="password" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label>
-          <button type="submit">{submitLabel}</button>
-        </form>
-        {error && <p role="alert">{error}</p>}
-      </section>
-    </main>
-  )
+function AuthForm({ title, submitLabel, onSubmit, fields, error, footer }: { title: string; submitLabel: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; fields: string[]; error: string | null; footer?: ReactNode }) {
+  const submitOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return
+    event.preventDefault()
+    event.currentTarget.form?.requestSubmit()
+  }
+
+  return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">{title}</h1><form className="auth-form" onSubmit={onSubmit}>{fields.includes('displayName') && <label>Display name<input name="displayName" required maxLength={120} autoComplete="name" /></label>}<label>Email<input name="email" type="email" required maxLength={320} autoComplete="email" /></label>{fields.includes('password') && <label>Password<input name="password" type="password" required minLength={12} maxLength={128} autoComplete="current-password" onKeyDown={submitOnEnter} /></label>}<button type="submit">{submitLabel}</button></form>{error && <p role="alert">{error}</p>}{footer}</section></main>
+}
+
+function InvitationForm({ email, onSubmit, error, message, onBack }: { email: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; error: string | null; message: string | null; onBack: () => void }) {
+  return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Complete your registration</h1>{message && <p role="status">{message}</p>}<form className="auth-form" onSubmit={onSubmit}><label>Email<input name="email" type="email" required maxLength={320} defaultValue={email} autoComplete="email" /></label><label>Verification code<input name="code" required minLength={6} maxLength={6} pattern="[0-9]{6}" inputMode="numeric" autoComplete="one-time-code" /></label><label>Display name<input name="displayName" required maxLength={120} autoComplete="name" /></label><label>Password<input name="password" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label><button type="submit">Create member account</button></form>{error && <p role="alert">{error}</p>}<button className="link-button" type="button" onClick={onBack}>Request another code</button></section></main>
+}
+
+function AdminPanel({ invitations, users, onCreate, onRevokeInvitation, onToggleUser }: { invitations: Invitation[]; users: AdminUser[]; onCreate: (event: FormEvent<HTMLFormElement>) => void; onRevokeInvitation: (invitation: Invitation) => void; onToggleUser: (user: AdminUser) => void }) {
+  return <div className="admin-panel"><h2>Administration</h2><form className="auth-form" onSubmit={onCreate}><label>Invite email<input name="email" type="email" required maxLength={320} autoComplete="email" /></label><button type="submit">Create invitation</button></form><h3>Invitations</h3><ul>{invitations.map(invitation => <li key={invitation.id}>{invitation.email} — {invitation.status}{invitation.status === 'PENDING' && <button type="button" onClick={() => onRevokeInvitation(invitation)}>Revoke</button>}</li>)}</ul><h3>Users</h3><ul>{users.map(member => <li key={member.id}>{member.email} — {member.role} — <button type="button" onClick={() => onToggleUser(member)}>{member.isActive ? 'Deactivate' : 'Reactivate'}</button></li>)}</ul></div>
 }

@@ -67,6 +67,7 @@ app.MapGet("/health/ready", HealthEndpointHandlers.GetReadiness)
     .Produces<HealthResponse>(StatusCodes.Status503ServiceUnavailable)
     .ProducesProblem(StatusCodes.Status404NotFound);
 app.MapIdentityEndpoints();
+app.MapInvitationEndpoints();
 
 if (app.Environment.IsEnvironment("Testing"))
 {

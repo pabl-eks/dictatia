@@ -42,3 +42,8 @@ h1 { margin: .5rem 0; font-size: clamp(2.5rem, 11vw, 4.5rem); line-height: 1; }
 .status-code { color: #8ea5b4; font-size: .85rem; }
 button { margin-top: 1rem; padding: .7rem 1rem; border: 0; border-radius: .6rem; color: #102019; background: #78d5c5; font-weight: 700; cursor: pointer; }
 button:disabled { cursor: wait; opacity: .65; }
+.link-button { margin-top: .75rem; padding: 0; color: #78d5c5; background: transparent; text-decoration: underline; }
+.admin-panel { margin-top: 2rem; border-top: 1px solid #345164; padding-top: 1rem; }
+.admin-panel h2, .admin-panel h3 { margin-bottom: .5rem; }
+.admin-panel ul { padding-left: 1.1rem; color: #c3d0d9; }
+.admin-panel li { margin: .5rem 0; }

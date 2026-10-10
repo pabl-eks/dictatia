@@ -25,6 +25,19 @@ services:
       ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=dictatia;Username=dictatia;Password=${DICTATIA_DB_PASSWORD:-dictatia-dev-password};GSS Encryption Mode=Disable
       Database__ApplyMigrations: "true"
       DataProtection__KeyDirectory: /var/lib/dictatia/keys
+      Invitations__LifetimeDays: ${DICTATIA_INVITATION_LIFETIME_DAYS:-30}
+      EmailVerification__CodeLifetimeMinutes: ${DICTATIA_OTP_LIFETIME_MINUTES:-15}
+      EmailVerification__MaxAttempts: ${DICTATIA_OTP_MAX_ATTEMPTS:-5}
+      EmailVerification__MinimumRequestIntervalSeconds: ${DICTATIA_OTP_MINIMUM_INTERVAL_SECONDS:-60}
+      Smtp__Enabled: ${DICTATIA_SMTP_ENABLED:-false}
+      Smtp__Host: ${DICTATIA_SMTP_HOST:-}
+      Smtp__Port: ${DICTATIA_SMTP_PORT:-587}
+      Smtp__SecurityMode: ${DICTATIA_SMTP_SECURITY_MODE:-StartTls}
+      Smtp__Username: ${DICTATIA_SMTP_USERNAME:-}
+      Smtp__Password: ${DICTATIA_SMTP_PASSWORD:-}
+      Email__FromAddress: ${DICTATIA_EMAIL_FROM_ADDRESS:-}
+      Email__FromName: ${DICTATIA_EMAIL_FROM_NAME:-Dictatia}
+      PublicAppUrl: ${DICTATIA_PUBLIC_APP_URL:-http://localhost:5173}
     ports:
       - "8080:8080"
     volumes:

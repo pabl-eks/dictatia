@@ -6,7 +6,12 @@ public sealed class AuthRateLimiter(IMemoryCache cache)
 {
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(15);
 
-    public RateLimitDecision TryConsume(string operation, string remoteIp, string? normalizedIdentity)
+    public RateLimitDecision TryConsume(
+        string operation,
+        string remoteIp,
+        string? normalizedIdentity,
+        int ipLimit = 30,
+        int identityLimit = 5)
     {
         var keys = new[]
         {
@@ -17,7 +22,7 @@ public sealed class AuthRateLimiter(IMemoryCache cache)
         var retryAfter = 0;
         foreach (var key in keys)
         {
-            var limit = key.Contains(":ip:", StringComparison.Ordinal) ? 30 : 5;
+            var limit = key.Contains(":ip:", StringComparison.Ordinal) ? ipLimit : identityLimit;
             var bucket = cache.GetOrCreate(key, entry =>
             {
                 entry.AbsoluteExpirationRelativeToNow = Window;

@@ -26,7 +26,18 @@ public sealed class Membership
 
     public void Deactivate(DateTime nowUtc)
     {
+        if (!IsActive)
+        {
+            return;
+        }
+
         IsActive = false;
         DeactivatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+    }
+
+    public void Activate()
+    {
+        IsActive = true;
+        DeactivatedAtUtc = null;
     }
 }
