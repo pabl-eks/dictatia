@@ -15,7 +15,7 @@ Only one next increment should normally be `READY`. Completing one increment doe
 
 ## Planned public interfaces and model
 
-The OpenAPI contract does not exist yet; MVP-001 creates it. Each later increment adds and reviews only its required surface before implementation.
+The OpenAPI contract does not exist yet. **Approved decision:** expand the authoritative OpenAPI contract incrementally, adding only operations implemented by the current approved increment while preserving the global API conventions, versioning, security, error, pagination, idempotency and concurrency rules.
 
 - Identity targets: `/api/v1/auth/bootstrap`, `/auth/login`, `/auth/logout`, `/auth/me`, `/admin/invitations`, `/auth/invitations/accept`, `/admin/users` and `/api-tokens`.
 - CRM targets: `/api/v1/customers`, customer contacts, `/activities`, timeline queries and `/commitments`.
@@ -29,20 +29,30 @@ The OpenAPI contract does not exist yet; MVP-001 creates it. Each later incremen
 
 ### PLAN-001 — Align governance and planning
 
-- **Status:** IN_REVIEW
+- **Status:** DONE
 - **Value:** Remove contradictory authorization guidance before application code exists.
 - **Scope:** Add ADR-001 and the four planning artifacts; synchronize ARCHITECTURE, SPECS, README, AGENTS and applicable skills.
 - **Excludes:** OpenAPI, scaffolding, dependencies and runtime code.
 - **Security:** Define shared access, Admin boundaries, membership/role/scope checks, attribution, concurrency and AI authorization.
-- **Tests/review:** Search for obsolete universal OwnerUserId, owner-isolation, single-user and cross-owner rules; validate document links and Markdown whitespace.
-- **Acceptance/demo:** Trace Admin and Member through bootstrap, collaboration and AI confirmation without contradictory rules.
+- **Tests/review:** Apply AC-01 through AC-08 below using read-only repository checks and a manual documentation review; do not create dedicated tooling for this increment.
+- **Guidance review note:** solid-pragmatism was reviewed and remains unchanged because it contains no ownership-specific rule.
+- **Acceptance criteria:**
+  - **AC-01 — Required artifacts:** Given the repository, when the PLAN-001 review checks the expected paths, then ADR-001 and the four planning artifacts exist at their documented locations.
+  - **AC-02 — Collaborative authorization model:** Given the canonical project documents, when the authorization model is reviewed, then they consistently define one shared workspace, Owner/Admin and Member roles, shared customer/contact visibility, Admin-only administration and hard deletion, independent attribution, membership/role/token-scope authorization and human confirmation for AI mutations.
+  - **AC-03 — Applicable guidance synchronized:** Given agent guidance and skills, when the review checks the affected guidance, then AGENTS.md, secure-by-design, modular-clean-architecture, test-every-change and api-first-contracts use the collaborative authorization model; solid-pragmatism is reviewed and remains unchanged because it contains no ownership-specific rule.
+  - **AC-04 — No obsolete normative authorization rules:** Given normative project guidance, when a terminology scan is executed, then no normative rule requires per-user ownership, owner-scoped isolation, cross-owner denial or universal OwnerUserId. Historical explanations and audit descriptions may remain only when clearly marked.
+  - **AC-05 — ADR consistency:** Given ADR-001, when its structure and references are checked, then it contains Context, Decision, Consequences, Alternatives Considered, Implementation Guidelines and Revisit Triggers, and ARCHITECTURE.md and DECISIONS.md reference it.
+  - **AC-06 — Scope guard:** Given the PLAN-001 change set, when changed paths are checked, then changes are limited to documentation, ADRs, planning files and explicitly synchronized guidance; no application code, OpenAPI contract, dependency, migration, test project or runtime configuration is introduced.
+  - **AC-07 — Documentation quality:** Given all Markdown files touched by PLAN-001, when documentation checks run, then local links resolve, no trailing whitespace exists, required headings are present, and no credentials, recordings, personal data or .env files are introduced.
+  - **AC-08 — Backlog gate:** Given formal approval of PLAN-001, when statuses and dependencies are checked, then PLAN-001 is DONE, MVP-001 is READY but not implemented, MVP-001 lists PLAN-001 DONE as a satisfied dependency, and no later increment is READY.
+- **Manual review:** Verify the Admin/Member authorization matrix, shared-record attribution, AI confirmation boundary, MVP/V1 boundary and the approved incremental OpenAPI decision. This is documentation traceability, not a runtime demonstration.
 - **Dependencies:** None.
 - **Deliverable:** Documentation-only pull request.
 - **Commit:** `docs: adopt collaborative single-workspace architecture`
 
 ### MVP-001 — Runnable walking skeleton
 
-- **Status:** PLANNED
+- **Status:** READY
 - **Value:** A contributor can start and verify the system.
 - **Scope:** .NET 10 API host, module folders, React/TypeScript/Vite shell, PostgreSQL, Compose, migration mechanism, OpenAPI conventions, Problem Details, correlation IDs, safe logs, health checks, CI and test projects.
 - **Excludes:** Identity and business entities.

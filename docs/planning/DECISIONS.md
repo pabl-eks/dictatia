@@ -13,6 +13,7 @@ Architectural decisions receive ADRs. Reversible product or configuration choice
 | Recording phase | Basic foreground browser capture is MVP; robust pause/resume/interruption handling is V1. | Approved roadmap |
 | Job durability | MVP uses PostgreSQL-persisted jobs with leases and restart recovery; advanced retry/cancellation/cleanup is V1. | Approved roadmap |
 | Delivery size | The first voice-to-visit flow is a milestone split into focused increments, not one pull request. | Approved roadmap |
+| OpenAPI contract rollout | Approved: expand the authoritative v1 contract incrementally, adding only operations implemented by the current approved increment while preserving global API conventions. | Approved before MVP-001; a complete contract upfront would create a large unimplemented surface and changing conventions later would create compatibility risk. |
 
 ## Open decisions
 
@@ -43,3 +44,4 @@ Architectural decisions receive ADRs. Reversible product or configuration choice
 | Date | Change |
 |---|---|
 | 2026-10-10 | Accepted the single-workspace collaborative model, invitation policy, Member permissions, MVP recording boundary and minimum persistent-job model. |
+| 2026-10-10 | Approved incremental OpenAPI contract rollout before MVP-001. |

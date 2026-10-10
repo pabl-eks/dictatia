@@ -34,7 +34,7 @@ Build a small, self-hostable, mobile-first CRM that makes recording customer vis
 
 ## 3. MVP — acceptance-ready scope
 ### M0. Public API foundation (MVP)
-- Check in and validate the OpenAPI 3.1 v1 contract for customers, contacts, activities, commitments, recording uploads, AI jobs and draft confirmation.
+- Maintain and validate the authoritative OpenAPI 3.1 v1 contract incrementally: each approved increment adds only the operations it implements while preserving the global API conventions; validate the complete MVP surface before release.
 - Implement `/api/v1` REST endpoints used by the PWA, including documented pagination/filtering, Problem Details, input validation and authorization.
 - Support scoped personal API tokens for integrations: creation through authenticated settings, show token only once, store only a hash, revoke/expire; protect token management and audit usage.
 - Contract tests ensure runtime responses match OpenAPI; publish a Swagger UI or equivalent in a controlled configuration.
