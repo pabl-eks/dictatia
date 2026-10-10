@@ -1,0 +1,89 @@
+using Dictatia.Api.Identity.Application;
+using Dictatia.Api.Identity.Domain;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace Dictatia.Api.Identity.Infrastructure;
+
+public static class IdentityModule
+{
+    public static IServiceCollection AddDictatiaIdentity(this IServiceCollection services, IConfiguration configuration, IWebHostEnvironment environment)
+    {
+        services.AddDbContext<DictatiaDbContext>((serviceProvider, options) =>
+        {
+            var connectionString = serviceProvider.GetRequiredService<IConfiguration>().GetConnectionString("Postgres")
+                ?? "Host=localhost;Port=5432;Database=dictatia;Username=dictatia;Password=dictatia-dev-password";
+            options.UseNpgsql(
+                connectionString,
+                npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory", "dictatia"));
+        });
+
+        services.AddIdentityCore<ApplicationUser>(options =>
+            {
+                options.User.RequireUniqueEmail = true;
+                options.Password.RequiredLength = 12;
+                options.Password.RequireDigit = true;
+                options.Password.RequireUppercase = true;
+                options.Password.RequireLowercase = true;
+                options.Password.RequireNonAlphanumeric = true;
+                options.Lockout.AllowedForNewUsers = false;
+            })
+            .AddSignInManager()
+            .AddEntityFrameworkStores<DictatiaDbContext>();
+
+        var cookieSecurePolicy = environment.IsDevelopment() || environment.IsEnvironment("Testing")
+            ? CookieSecurePolicy.SameAsRequest
+            : CookieSecurePolicy.Always;
+
+        services.AddAuthentication(IdentityConstants.ApplicationScheme)
+            .AddCookie(IdentityConstants.ApplicationScheme, options =>
+            {
+                options.Cookie.Name = "dictatia.session";
+                options.Cookie.HttpOnly = true;
+                options.Cookie.SameSite = SameSiteMode.Lax;
+                options.Cookie.SecurePolicy = cookieSecurePolicy;
+                options.ExpireTimeSpan = TimeSpan.FromHours(8);
+                options.SlidingExpiration = false;
+                options.Events.OnRedirectToLogin = context =>
+                {
+                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    return Task.CompletedTask;
+                };
+                options.Events.OnRedirectToAccessDenied = context =>
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return Task.CompletedTask;
+                };
+            });
+
+        services.AddAuthorization();
+        services.AddAntiforgery(options =>
+        {
+            options.HeaderName = "X-CSRF-TOKEN";
+            options.Cookie.Name = "dictatia.csrf";
+            options.Cookie.HttpOnly = true;
+            options.Cookie.SameSite = SameSiteMode.Strict;
+            options.Cookie.SecurePolicy = cookieSecurePolicy;
+        });
+
+        services.AddMemoryCache(options => options.SizeLimit = 10_000);
+        services.AddScoped<AuthRateLimiter>();
+        services.AddScoped<InstanceStateService>();
+        services.AddScoped<ActiveMembershipService>();
+        services.AddScoped<BootstrapService>();
+        services.AddScoped<Dictatia.Api.Identity.Application.AuthenticationService>();
+        services.AddScoped<DatabaseMigrationRunner>();
+
+        var keyDirectory = configuration["DataProtection:KeyDirectory"];
+        var dataProtection = services.AddDataProtection().SetApplicationName("Dictatia");
+        if (!string.IsNullOrWhiteSpace(keyDirectory))
+        {
+            dataProtection.PersistKeysToFileSystem(new DirectoryInfo(keyDirectory));
+        }
+
+        return services;
+    }
+}

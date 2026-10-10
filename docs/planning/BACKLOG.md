@@ -15,9 +15,9 @@ Only one next increment should normally be `READY`. Completing one increment doe
 
 ## Planned public interfaces and model
 
-The OpenAPI contract does not exist yet. **Approved decision:** expand the authoritative OpenAPI contract incrementally, adding only operations implemented by the current approved increment while preserving the global API conventions, versioning, security, error, pagination, idempotency and concurrency rules.
+The authoritative OpenAPI contract is expanded incrementally. **Approved decision:** add only operations implemented by the current approved increment while preserving the global API conventions, versioning, security, error, pagination, idempotency and concurrency rules.
 
-- Identity targets: `/api/v1/auth/bootstrap`, `/auth/login`, `/auth/logout`, `/auth/me`, `/admin/invitations`, `/auth/invitations/accept`, `/admin/users` and `/api-tokens`.
+- Identity targets: `/api/v1/auth/bootstrap/status`, `/api/v1/auth/csrf`, `/api/v1/auth/bootstrap`, `/api/v1/auth/login`, `/api/v1/auth/logout`, `/api/v1/auth/me`, `/api/v1/admin/invitations`, `/api/v1/auth/invitations/accept`, `/api/v1/admin/users` and `/api/v1/api-tokens`.
 - CRM targets: `/api/v1/customers`, customer contacts, `/activities`, timeline queries and `/commitments`.
 - Voice/AI targets: `/api/v1/recordings`, `/ai-jobs`, `/ai-drafts/{id}` and `/ai-drafts/{id}/confirm`.
 - Read-model targets: `/api/v1/calendar` and `/api/v1/map`.
@@ -64,14 +64,26 @@ The OpenAPI contract does not exist yet. **Approved decision:** expand the autho
 
 ### MVP-002 — Atomic bootstrap and sessions
 
-- **Status:** PLANNED
+- **Status:** DONE
 - **Value:** An owner securely initializes and enters the CRM.
 - **Scope:** Identity module; singleton Instance, users and memberships; persisted Data Protection keys; auth bootstrap/login/logout/me API and UI.
 - **Excludes:** Invitations and public registration.
-- **Security/tests:** Transactional single-winner bootstrap, secure cookies, CSRF, rate limits and safe errors. Test concurrent bootstrap, closed registration, bad credentials, expiry and anonymous access.
-- **Acceptance/demo:** Two concurrent requests create exactly one Admin; initialization and sign-in work.
-- **Dependencies:** MVP-001 DONE and browser-auth decision.
-- **Readiness note:** Remains PLANNED until the browser-auth decision is approved and this increment is explicitly authorized as the next increment.
+- **Security/tests:** Enforce the one-way singleton initialization state in PostgreSQL, transactional single-winner bootstrap, secure non-sliding cookies, CSRF, bounded IP and normalized-identity rate limits, active-membership authorization, safe errors and persisted Data Protection keys. Test concurrency, closed bootstrap, malformed credentials, account-enumeration resistance, expiry, logout semantics, CSRF failures, inactive memberships and restart behavior.
+- **Acceptance criteria:**
+  - **AC-01 — Unique one-way instance state:** Given a fresh PostgreSQL database with the MVP-001 infrastructure migration, when the Identity migration runs, then exactly one `Instance` row exists under a database-enforced singleton constraint, it is uninitialized, and rerunning the migration is safe.
+  - **AC-02 — Atomic first-user bootstrap:** Given an uninitialized instance, when two valid bootstrap requests execute concurrently, then exactly one returns `201 Created`, exactly one user and one `ADMIN` membership are persisted, the instance becomes initialized, and the other request returns `409 Conflict` without partial writes.
+  - **AC-03 — Bootstrap closes permanently:** Given an initialized instance, when any client submits another bootstrap request, then the API returns `409 Conflict` with the documented Problem Details code, creates no records, and cannot be reopened by deleting users or memberships. No generic public registration endpoint exists.
+  - **AC-04 — Credential validation and safe errors:** Given invalid email, display-name or password input, when bootstrap or login is submitted, then the API returns the documented validation or generic authentication Problem Details response, persists no invalid identity data, and logs neither passwords nor sensitive implementation details.
+  - **AC-05 — Fixed-duration secure session:** Given an initialized active Admin and valid credentials, when login succeeds, then the API returns `204 No Content` and issues an HttpOnly session cookie with `SameSite=Lax`, `Secure` outside local HTTP development, a maximum eight-hour ticket lifetime, no sliding expiration and no Remember Me option. The browser cookie may be discarded earlier when the browser closes; cookie persistence never extends the ticket lifetime.
+  - **AC-06 — Active-membership authorization:** Given a valid session cookie, when `GET /api/v1/auth/me` is requested, then the server revalidates the active singleton membership and returns the authenticated user and `ADMIN` role. Anonymous, expired, invalid or inactive-membership requests return `401 Unauthorized`, even when cookie claims are otherwise valid.
+  - **AC-07 — Bounded login and bootstrap rate limits:** Given login or bootstrap requests, when either the remote-IP or normalized-identity quota is exhausted, then the API returns `429 Too Many Requests` with a bounded `Retry-After`, applies no permanent lockout, and uses the same generic authentication behavior for existing and non-existing identities.
+  - **AC-08 — Complete CSRF flow:** Given a client requests `GET /api/v1/auth/csrf`, when it submits bootstrap, login or logout with the returned token in the documented header, then the request is accepted subject to authentication and instance state. Missing, invalid or expired tokens return the documented CSRF error, and successful responses renew the token as required.
+  - **AC-09 — Logout versus ticket revocation:** Given an authenticated browser, when logout succeeds, then the current browser cookie is cleared and subsequent browser requests are anonymous. Logout is not advanced server-side session revocation; a copied ticket remains valid until expiry unless active-membership authorization or Data Protection key changes invalidate it.
+  - **AC-10 — Persisted keys and migration execution:** Given the configured Data Protection key volume, when the API restarts, then an unexpired session remains verifiable. MVP automatic EF migrations execute once for the single API instance without concurrent migration races, while the migration can later be run independently for production operations.
+  - **AC-11 — Same-origin browser workflow:** Given production deployment, when the user initializes and signs in through the PWA, then the frontend and API use the same origin. During development, the Vite proxy is used and the frontend consumes only the documented API operations.
+- **Manual demonstration:** On a fresh fictional deployment, initialize once, verify the Admin session and `/auth/me`, repeat bootstrap from a second browser, exercise invalid and rate-limited login, obtain and use a CSRF token, logout, restart the API and verify the unexpired session remains valid.
+- **Dependencies:** MVP-001 DONE; browser cookie authentication, singleton initialization, session, rate-limit, CSRF, membership-authorization, logout and migration decisions approved in `docs/planning/DECISIONS.md`.
+- **Readiness note:** Definition of Ready was satisfied, implementation was authorized explicitly, and human review approved the implementation and reported checks. MVP-003 remains `PLANNED` until separately authorized.
 - **Commit:** `feat(identity): add secure instance bootstrap`
 
 ### MVP-003 — One-time member invitations
@@ -247,3 +259,7 @@ The OpenAPI contract does not exist yet. **Approved decision:** expand the autho
 | 2026-10-10 | Created backlog from the approved roadmap; PLAN-001 moved to IN_REVIEW after documentation implementation. |
 | 2026-10-10 | MVP-001 moved from IN_REVIEW to DONE after human approval and successful completion of its acceptance checks. |
 | 2026-10-10 | MVP-002 remains PLANNED because the browser-auth decision is still open; completing MVP-001 does not authorize the next increment. |
+| 2026-10-10 | Approved MVP-002 browser-cookie authentication and operational decisions; expanded acceptance criteria and moved MVP-002 to READY pending implementation-plan approval. |
+| 2026-10-10 | Implementation started after explicit approval; MVP-002 moved to IN_PROGRESS. |
+| 2026-10-10 | MVP-002 implementation and verification completed; moved to IN_REVIEW pending human acceptance. |
+| 2026-10-10 | Human review approved MVP-002 acceptance criteria and verification; moved MVP-002 to DONE. MVP-003 remains PLANNED pending separate authorization. |

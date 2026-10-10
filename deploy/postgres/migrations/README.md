@@ -1,10 +1,11 @@
 # PostgreSQL migrations
 
-MVP-001 uses the PostgreSQL image's ordered initialization scripts as the smallest
-working migration mechanism. Scripts are mounted read-only into
-`/docker-entrypoint-initdb.d` and run only when a new database volume is created.
+The MVP-001 initialization script creates the `dictatia.schema_migrations` history
+table when a new PostgreSQL volume is created. It is intentionally limited to the
+foundation schema.
 
-The foundation creates only the `dictatia.schema_migrations` history table; it
-does not create business tables. The first increment that introduces persistence
-will define the application migration runner and forward-migration policy around
-the approved data model.
+MVP-002 adds the EF Core migration assembly under
+`src/backend/Dictatia.Api/Identity/Infrastructure/Migrations`. The single API
+instance applies pending EF migrations at startup while holding a PostgreSQL
+advisory lock. Production operators can later invoke the same migration assembly
+independently before starting the API.

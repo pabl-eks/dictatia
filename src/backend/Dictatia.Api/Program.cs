@@ -1,4 +1,6 @@
 using Dictatia.Api.Infrastructure;
+using Dictatia.Api.Identity.Api;
+using Dictatia.Api.Identity.Infrastructure;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -14,6 +16,7 @@ builder.Services.AddOpenApi("v1", options =>
 });
 builder.Services.AddHealthChecks()
     .AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"]);
+builder.Services.AddDictatiaIdentity(builder.Configuration, builder.Environment);
 
 builder.Logging.ClearProviders();
 builder.Logging.AddSimpleConsole(options =>
@@ -24,8 +27,17 @@ builder.Logging.AddSimpleConsole(options =>
 
 var app = builder.Build();
 
+if (builder.Configuration.GetValue("Database:ApplyMigrations", true))
+{
+    await using var migrationScope = app.Services.CreateAsyncScope();
+    await migrationScope.ServiceProvider.GetRequiredService<DatabaseMigrationRunner>()
+        .ApplyAsync(CancellationToken.None);
+}
+
 app.UseMiddleware<CorrelationIdMiddleware>();
 app.UseMiddleware<SafeExceptionMiddleware>();
+app.UseAuthentication();
+app.UseAuthorization();
 app.UseStatusCodePages(async statusContext =>
 {
     var context = statusContext.HttpContext;
@@ -54,6 +66,7 @@ app.MapGet("/health/ready", HealthEndpointHandlers.GetReadiness)
     .Produces<HealthResponse>(StatusCodes.Status200OK)
     .Produces<HealthResponse>(StatusCodes.Status503ServiceUnavailable)
     .ProducesProblem(StatusCodes.Status404NotFound);
+app.MapIdentityEndpoints();
 
 if (app.Environment.IsEnvironment("Testing"))
 {
