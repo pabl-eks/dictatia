@@ -68,7 +68,7 @@ Avoid binding business entities to EF Core types, HTTP request DTOs or provider-
 
 | Module | Owns | May call |
 |---|---|---|
-| Identity | Singleton instance, accounts, memberships, roles, administrative invitations, OTP challenges, sessions, personal API tokens and email-delivery ports | Shared security primitives |
+| Identity | Singleton instance, accounts, memberships, roles, administrative invitations, OTP challenges, planned password-recovery challenges, sessions, personal API tokens and email-delivery ports | Shared security primitives |
 | Customers | Customer profiles and addresses | None for core rules |
 | Contacts | Contacts and customer association | Customers public application contracts |
 | Activities | Planned/completed visits and calls, timeline | Customers, Contacts contracts |
@@ -176,6 +176,14 @@ dictatia/
 - `IEmailSender` is an application port. Infrastructure provides the MailKit SMTP adapter. The adapter accepts validated `Smtp__Enabled`, `Smtp__Host`, `Smtp__Port`, `Smtp__SecurityMode`, `Smtp__Username`, `Smtp__Password`, `Email__FromAddress`, `Email__FromName` and `PublicAppUrl` configuration and never logs credentials, OTPs or full message content. SMTP failure marks the challenge unusable with bounded delivery markers; MVP does not add an outbox or periodic retry process.
 - OTP verification, user creation, active `MEMBER` membership creation and invitation consumption execute in one PostgreSQL transaction. Concurrent submissions must produce at most one account and membership.
 - Administrative invitation and user-state operations require an active `ADMIN` membership and CSRF protection for browser writes. Membership deactivation and reactivation rotate the Identity security stamp to invalidate older sessions; active membership is revalidated on every protected request.
+
+### Planned password lifecycle extension (MVP-003.1)
+
+- Password recovery is a planned extension of the Identity module and does not reopen the completed MVP-003 acceptance criteria.
+- The extension must provide anonymous recovery requests with generic responses, an authenticated change-password operation and one-time recovery confirmation without exposing secrets in server-visible URLs, referrers, logs or API responses.
+- Recovery challenges remain owned by Identity. Their persistence, expiry, attempt limits, delivery failure handling and exact user transport are subject to the open decisions in `docs/planning/DECISIONS.md`.
+- A successful reset or password change rotates the Identity security stamp and does not automatically sign the user in. Existing active-membership revalidation and CSRF rules continue to apply.
+- No recovery endpoint is added to the authoritative OpenAPI contract until the open decisions are approved and the operation is implemented in a dedicated increment.
 
 ### Future integrations
 

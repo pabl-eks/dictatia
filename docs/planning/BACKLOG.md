@@ -18,6 +18,7 @@ Only one next increment should normally be `READY`. Completing one increment doe
 The authoritative OpenAPI contract is expanded incrementally. **Approved decision:** add only operations implemented by the current approved increment while preserving the global API conventions, versioning, security, error, pagination, idempotency and concurrency rules.
 
 - Identity targets: `/api/v1/auth/bootstrap/status`, `/api/v1/auth/csrf`, `/api/v1/auth/bootstrap`, `/api/v1/auth/login`, `/api/v1/auth/logout`, `/api/v1/auth/me`, `/api/v1/admin/invitations`, `/api/v1/admin/invitations/{invitationId}/revoke`, `/api/v1/auth/invitations/otp/request`, `/api/v1/auth/invitations/accept`, `/api/v1/admin/users`, `/api/v1/admin/users/{userId}` and `/api/v1/api-tokens`.
+- Password recovery is a planned `MVP-003.1` extension. Its public operations are intentionally omitted until the recovery transport, persistence and abuse-control decisions are approved and the OpenAPI contract is reviewed immediately before implementation.
 - CRM targets: `/api/v1/customers`, customer contacts, `/activities`, timeline queries and `/commitments`.
 - Voice/AI targets: `/api/v1/recordings`, `/ai-jobs`, `/ai-drafts/{id}` and `/ai-drafts/{id}/confirm`.
 - Read-model targets: `/api/v1/calendar` and `/api/v1/map`.
@@ -83,7 +84,7 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
   - **AC-11 — Same-origin browser workflow:** Given production deployment, when the user initializes and signs in through the PWA, then the frontend and API use the same origin. During development, the Vite proxy is used and the frontend consumes only the documented API operations.
 - **Manual demonstration:** On a fresh fictional deployment, initialize once, verify the Admin session and `/auth/me`, repeat bootstrap from a second browser, exercise invalid and rate-limited login, obtain and use a CSRF token, logout, restart the API and verify the unexpired session remains valid.
 - **Dependencies:** MVP-001 DONE; browser cookie authentication, singleton initialization, session, rate-limit, CSRF, membership-authorization, logout and migration decisions approved in `docs/planning/DECISIONS.md`.
-- **Readiness note:** Definition of Ready was satisfied, implementation was authorized explicitly, and human review approved the implementation and reported checks. MVP-003 remains `PLANNED` until separately authorized.
+- **Readiness note:** Definition of Ready was satisfied, implementation was authorized explicitly, and human review approved the implementation and reported checks. At that review point, MVP-003 remained `PLANNED` and was later authorized separately.
 - **Commit:** `feat(identity): add secure instance bootstrap`
 
 ### MVP-003 — Administrative invitations and email OTP registration
@@ -114,6 +115,28 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 - **Dependencies:** MVP-002.
 - **Readiness note:** Implementation is complete, the reported automated, contract, frontend, security, Compose and real SMTP checks are passing, and human review approved the acceptance criteria and end-to-end flow. MVP-004 remains PLANNED and no later increment is authorized.
 - **Commit:** `feat(identity): add administrative invitations with email OTP registration`
+
+### MVP-003.1 - Password lifecycle and account recovery
+
+- **Status:** PLANNED
+- **Value:** Users can recover access safely when they forget a password, while administrators retain the existing membership and session controls.
+- **Scope:** Anonymous password-reset request with generic responses; SMTP delivery through the existing `IEmailSender`; one-time recovery challenge verification and password replacement; authenticated change-password flow; security-stamp rotation after a successful reset or password change; reset-email template in HTML and plain text.
+- **Excludes:** Multi-factor authentication, trusted devices, advanced session-management UI, account enumeration, automatic login after reset, external identity providers and a new delivery worker or outbox.
+- **Design boundary:** The recovery challenge transport must not expose a secret in server-visible URLs or logs and must preserve the existing API security conventions. The concrete transport, persistence mechanism and configuration values remain open decisions. No endpoint is added to the authoritative OpenAPI contract until those decisions are approved.
+- **Security/tests:** Use generic request responses, CSRF protection for cookie-authenticated state changes, IP and normalized-email rate limits, bounded verification attempts, one-time consumption, constant-time challenge comparison, secret redaction, active-membership checks and Identity security-stamp invalidation. Test enumeration resistance, expiry, replay, concurrent confirmation, SMTP failure recovery, old-session invalidation and password policy errors with PostgreSQL and a local SMTP test double.
+- **Acceptance criteria (proposed for design approval):**
+  - **AC-01 - Generic reset request:** Given any syntactically valid email, when a reset is requested, then the public response and timing do not reveal whether the account exists, and only an eligible active account creates a recoverable challenge and email delivery attempt.
+  - **AC-02 - Safe challenge delivery:** Given an eligible account and configured SMTP, when a reset is requested, then the email contains the approved recovery instructions and expiry, while the challenge secret is absent from logs, API responses and server-visible URLs.
+  - **AC-03 - Expiry and replacement:** Given a pending challenge, when it expires or a later eligible request supersedes it, then the previous challenge cannot be confirmed and no periodic cleanup process is required for correctness.
+  - **AC-04 - Single-use confirmation:** Given a valid challenge and a compliant new password, when confirmation is submitted once or concurrently more than once, then at most one password change commits and subsequent attempts fail without partial writes.
+  - **AC-05 - Session invalidation:** Given active browser sessions, when a password reset or authenticated password change succeeds, then the security stamp is rotated, existing tickets are rejected on the next protected request and the user must authenticate again.
+  - **AC-06 - Authenticated password change:** Given an active user session, when the current password or CSRF token is invalid, then the change is rejected without modifying credentials; a valid request changes only that user's password and records safe audit metadata.
+  - **AC-07 - SMTP failure recovery:** Given SMTP is disabled, rejected or unavailable, when a reset is requested, then the public response remains generic, no usable challenge is exposed, bounded failure metadata is retained and a later eligible request can recover without a permanent lockout.
+  - **AC-08 - Contract and error compatibility:** Given the approved OpenAPI contract, when the recovery operations are implemented, then schemas, authorization, CSRF requirements, status codes, RFC 9457 errors, rate-limit behavior and idempotency/concurrency semantics match the runtime behavior.
+- **Manual demonstration:** In a fictional deployment, request recovery for an existing and an unknown address, receive a reset message through a local SMTP test server, complete the reset from the normal application page, verify old sessions are rejected, retry the challenge and repeat with SMTP unavailable.
+- **Dependencies:** MVP-003 DONE; recovery transport, persistence, lifetime/rate-limit and session-behavior decisions approved; OpenAPI review before endpoint implementation.
+- **Readiness note:** This extension is documented only. It remains `PLANNED` and does not reopen or change the completed MVP-003 acceptance criteria.
+- **Commit:** `feat(identity): add password lifecycle and account recovery`
 
 ### MVP-004 — Scoped personal API tokens
 
@@ -283,3 +306,4 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 | 2026-10-10 | Human review approved MVP-002 acceptance criteria and verification; moved MVP-002 to DONE. MVP-003 remains PLANNED pending separate authorization. |
 | 2026-10-10 | MVP-003 implementation and verification completed; moved MVP-003 to IN_REVIEW pending human acceptance. |
 | 2026-10-10 | Human review approved MVP-003 acceptance criteria, frontend fixes and the real SMTP end-to-end flow; moved MVP-003 to DONE. MVP-004 remains PLANNED pending separate authorization. |
+| 2026-10-10 | Documented the proposed MVP-003.1 password lifecycle and account recovery extension. It remains PLANNED; no implementation or OpenAPI operations were authorized. |

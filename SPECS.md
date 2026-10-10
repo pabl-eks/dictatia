@@ -49,6 +49,8 @@ Build a small, self-hostable, mobile-first CRM that makes recording customer vis
 - Authenticated active Members collaborate on shared CRM records. Server-side membership, role and token-scope checks apply to every protected endpoint and ID-based lookup.
 - Hard deletion, user administration and instance settings are Owner/Admin-only. Deactivation and reactivation rotate the Identity security stamp to invalidate older tickets; protected requests also revalidate active membership and no advanced session-management UI is introduced. Session and credential handling follow platform security recommendations; HTTPS is required for non-local deployments.
 
+Password lifecycle and account recovery are planned as extension `MVP-003.1`, not as part of the completed MVP-003 acceptance criteria. The extension will cover generic reset requests, one-time recovery confirmation, authenticated password change, SMTP delivery through the existing email port and security-stamp invalidation. Its challenge transport, persistence and abuse-control defaults require explicit approval before implementation; no recovery endpoint is added to the OpenAPI contract in advance.
+
 ### M2. Customers and contacts
 - CRUD, list, search and pagination for customers and their contacts.
 - Customer fields: ID, name, optional external code, address, city, postal code, country, optional latitude/longitude, notes, creator/modifier IDs, timestamps and concurrency version.
