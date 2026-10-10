@@ -5,9 +5,10 @@
 **Status:** specification / pre-MVP. **Name:** provisional pending trademark, domain and repository checks. No production implementation is included yet.
 
 ## Why
-Traditional CRMs require manual data entry after every customer interaction. Dictatia aims to capture a visit in seconds: dictate or upload audio, review a structured AI-generated summary, and save reliable follow-ups and customer context.
+Traditional CRMs require manual data entry after every customer interaction. Dictatia aims to capture a visit in seconds: dictate or upload audio, review a structured AI-generated summary, and save reliable follow-ups and customer context in a shared team workspace.
 
 ## Core principles
+- **Collaborative by design:** each self-hosted instance is one shared CRM workspace with Admin and Member roles.
 - **Voice-first, not voice-only:** manual entry always remains possible.
 - **Human in control:** AI suggests; users approve before CRM changes.
 - **Evidence-backed memory:** retain source references and distinguish facts from inferences.
@@ -18,7 +19,7 @@ Traditional CRMs require manual data entry after every customer interaction. Dic
 ## Roadmap
 | Phase | Scope |
 | --- | --- |
-| **MVP** | Authentication, customers/contacts, visits/calls, manual activity entry, dictated notes and uploaded audio, transcription, structured visit extraction and approval, commitments, internal calendar, customer/visit map, Docker Compose deployment. |
+| **MVP** | Atomic first-user bootstrap, invited team members, shared customers/contacts, visits/calls, manual activity entry, basic foreground dictation and uploaded audio, persistent AI jobs, structured visit extraction and approval, commitments, internal calendar, customer/visit map, Docker Compose deployment. |
 | **V1** | In-app recording, robust asynchronous processing, tasks/reminders, calendar export/sync integrations, AI pre-visit briefing, improved audio retention controls. |
 | **V2** | Hybrid SQL/vector customer memory with cited answers, change-over-time insights, opportunity suggestions, daily assistant, route optimization, optional offline/mobile improvements. |
 
@@ -56,6 +57,8 @@ This repository currently contains **project specifications and development skil
 
 ## AI and privacy
 Audio and transcripts can contain personal and commercially sensitive data. Cloud AI calls must be opt-in, documented and scoped to the selected provider. Never put credentials or raw transcripts in logs. Provide review, export, deletion and retention controls. Recording laws and GDPR obligations must be assessed by the deployer.
+
+Access to CRM and AI data follows active workspace membership, role and personal API-token scope. Record creators are retained for attribution, but do not exclusively own or hide shared customer information. AI-generated changes always require an authorized user to review and confirm them.
 
 ## Contributing
 Before implementing a feature, read `SPECS.md` and `AGENTS.md`. Each pull request should include acceptance criteria, relevant tests, a security impact check and an explanation of any new dependency. Prefer focused, reviewable changes.

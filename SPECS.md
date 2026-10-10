@@ -3,11 +3,11 @@
 **Status:** draft v0.1 · **Audience:** contributors and coding agents · **Language:** English for code/API, Spanish or English UI via i18n.
 
 ## 1. Goal and scope
-Build a small, self-hostable, mobile-first CRM that makes recording customer visits fast, accurate and searchable. Optimize for an individual user first, with per-user ownership and authorization from day one. A multi-tenant SaaS, pipeline-heavy CRM and autonomous sales agent are **out of scope**.
+Build a small, self-hostable, mobile-first CRM that makes recording customer visits fast, accurate and searchable for a collaborating team. Each deployment is one shared CRM workspace: customers and contacts are shared records, while active membership, role and token scopes are enforced from day one. A multi-tenant SaaS, pipeline-heavy CRM and autonomous sales agent are **out of scope**.
 
 ### Non-negotiable principles
 1. AI output is untrusted and never writes business entities without user confirmation.
-2. User-owned data, least privilege, no secrets in source control or logs.
+2. Workspace-authorized data, least privilege, user attribution, no secrets in source control or logs.
 3. A modular monolith with explicit dependency direction and no cross-module database shortcuts.
 4. No abstraction without a demonstrated second implementation or an external boundary.
 5. Deliver each vertical slice with automated tests and documentation updates.
@@ -25,7 +25,9 @@ Build a small, self-hostable, mobile-first CRM that makes recording customer vis
 - **Integration friendliness:** predictable status codes, `Location` on create, API examples, curl walkthrough and machine-readable schema. Avoid premature GraphQL, SDK proliferation or event buses.
 
 ## 2. Users and workflows
-- **Owner:** signs in, manages customers and contacts, schedules and records activities, reviews AI suggestions, manages AI provider credentials, exports/deletes their data.
+- **Owner/Admin:** atomically bootstraps the instance, invites or deactivates users, manages instance settings and destructive operations, and may work with all shared CRM records.
+- **Member:** views, creates and updates shared customers, contacts, activities and commitments; hard deletion and administrative operations remain restricted to Owner/Admin.
+- **Collaboration:** creators, modifiers, responsible users and confirming users are attributed independently from visibility. Record creators do not exclusively own or hide shared CRM records.
 - **Post-visit flow:** select customer → dictate/upload audio → transcribe → extract structured draft → review/edit → confirm → persist visit and proposed commitments.
 - **Manual fallback:** every AI-generated field can be entered/edited manually; provider outage must not prevent manual recording.
 - **Timeline:** view past and future interactions per customer; filter by date/type; locate geocoded customers and visits on map.
@@ -38,20 +40,23 @@ Build a small, self-hostable, mobile-first CRM that makes recording customer vis
 - Contract tests ensure runtime responses match OpenAPI; publish a Swagger UI or equivalent in a controlled configuration.
 - Document at least one end-to-end external integration example using an API token.
 
-### M1. Authentication and ownership
-- Single-user-first registration/bootstrap; authenticated API routes; no public anonymous customer data.
-- Every customer, contact, activity, recording and commitment belongs to an owner; server-side ownership checks for reads, updates and deletes (including ID-based endpoints).
-- Session and credential handling follow platform security recommendations; HTTPS for non-local deployments.
+### M1. Authentication, workspace membership and roles
+- The first successful registration atomically initializes the singleton workspace and becomes Owner/Admin. Public registration then closes.
+- Additional users join through Admin-issued, time-limited, single-use invitation links shared out of band; no SMTP dependency is required.
+- Authenticated active Members collaborate on shared CRM records. Server-side membership, role and token-scope checks apply to every protected endpoint and ID-based lookup.
+- Hard deletion, user administration and instance settings are Owner/Admin-only. Session and credential handling follow platform security recommendations; HTTPS is required for non-local deployments.
 
 ### M2. Customers and contacts
 - CRUD, list, search and pagination for customers and their contacts.
-- Customer fields: ID, owner ID, name, optional external code, address, city, postal code, country, optional latitude/longitude, notes, timestamps.
-- Contact fields: ID, owner ID, customer ID, name, role, email, phone, timestamps.
+- Customer fields: ID, name, optional external code, address, city, postal code, country, optional latitude/longitude, notes, creator/modifier IDs, timestamps and concurrency version.
+- Contact fields: ID, customer ID, name, role, email, phone, creator/modifier IDs, timestamps and concurrency version.
+- Customers and contacts belong to the shared workspace. Assigned representatives express responsibility, not exclusive ownership or visibility.
 - Duplicate customer name is a warning, not a hard unique constraint. Validate email formats, input lengths and coordinates.
 
 ### M3. Activities, visits and commitments
 - Activity types: VISIT, CALL; status: PLANNED, COMPLETED, CANCELLED; start/end UTC timestamps with timezone-aware UI.
 - Link activity to customer and zero/more contacts. Store summary, freeform notes and optional location.
+- Record creator, modifier and optional responsible user independently; an assigned user does not gain exclusive visibility.
 - Commitments: description, responsible party (USER/CUSTOMER/OTHER), optional due date, status (OPEN/DONE/CANCELLED), originating activity ID.
 - Show customer timeline; allow manually editing AI-derived fields after save with audit metadata.
 
@@ -79,7 +84,7 @@ Build a small, self-hostable, mobile-first CRM that makes recording customer vis
 ### MVP release acceptance
 - A user can create a customer, dictate or upload a visit note, correct the extracted fields and save a complete activity.
 - All activities appear in customer timeline and calendar; geocoded activities/customers appear on map.
-- Cross-user ID access is denied by automated integration tests.
+- Automated integration tests prove shared access between active Members and denial of inactive, anonymous, insufficient-scope and Member-to-Admin operations.
 - Failure of AI provider leaves manual CRUD operational.
 - CI runs unit, integration, architecture-boundary and frontend smoke tests; critical security checks pass.
 - End-to-end demo uses fictional customer data and no live personal data.
@@ -98,7 +103,7 @@ Build a small, self-hostable, mobile-first CRM that makes recording customer vis
 - Briefing cites original records and distinguishes facts from suggestions.
 
 ## 5. V2 — customer intelligence
-- **Customer memory:** hybrid structured SQL + pgvector semantic retrieval; source-level citations, owner-filtered retrieval before prompt construction, explicit 'insufficient evidence' behavior.
+- **Customer memory:** hybrid structured SQL + pgvector semantic retrieval; source-level citations, membership/role-authorized retrieval before prompt construction, explicit 'insufficient evidence' behavior.
 - **Change detection:** compare dated, sourced claims about customer needs, blockers, competitor status and purchasing intent; label inferred changes as hypotheses.
 - **Opportunity suggestions:** human-reviewed, evidence-backed proposals, no automatic opportunity creation.
 - **Daily recap:** outstanding commitments, unlogged planned visits and upcoming follow-ups.
@@ -106,7 +111,7 @@ Build a small, self-hostable, mobile-first CRM that makes recording customer vis
 - **Optional offline/native:** evaluate Capacitor/mobile packaging based on actual user needs; design sync and conflict resolution before implementation.
 
 ### V2 release acceptance
-- RAG answers cite only authorized source activities; tests cover cross-user retrieval leakage and prompt injection.
+- RAG answers cite only authorized source activities; tests cover inactive membership, restricted administrative data and prompt injection.
 - Change insights show supporting timestamps and permit dismissal/correction.
 - Route optimizer produces deterministic results for fixed inputs.
 
@@ -138,7 +143,7 @@ A module may use folders rather than separate assemblies until an enforced bound
 `ITranscriptionService`, `IVisitExtractionService`, `IEmbeddingService` (V2); typed request/response contracts, timeouts, cancellation, error classification, retry policy and explicit provider selection. Schema validation occurs in Application; never trust model-produced customer IDs or tool instructions.
 
 ### Data and provenance
-Core tables: Users, Customers, Contacts, Activities, ActivityContacts, Commitments, Recordings, AIJobs, AIAnalyses. Include UUID keys, owner IDs, created/updated timestamps, row concurrency tokens where relevant, and FK/indexes. Keep AI draft separate from confirmed activity. AIAnalyses stores model, prompt version, schema version and source references. Use soft deletion only where retention/business requirements justify it; otherwise explicit cascade/restrict rules.
+Core tables: Instance, Users, Memberships, Invitations, PersonalApiTokens, Customers, Contacts, Activities, ActivityContacts, Commitments, Recordings, AIJobs and AIAnalyses. Use one singleton Instance record; do not add a speculative WorkspaceId to every business table. Include UUID keys, creator/modifier/responsible-user attribution as applicable, timestamps, concurrency tokens and required FK/indexes. Keep AI drafts separate from confirmed activities and record the confirming user. AIAnalyses stores model, prompt version, schema version and source references. Use soft deletion only where retention/business requirements justify it; otherwise use explicit cascade/restrict rules.
 
 ### API outline (indicative)
 `/api/v1/customers`, `/api/v1/customers/{id}/contacts`, `/api/v1/activities`, `/api/v1/commitments`, `/api/v1/recordings`, `/api/v1/ai-jobs/{id}`, `/api/v1/ai-drafts/{id}/confirm`, `/api/v1/calendar`, `/api/v1/map`. Document request/response schemas, paging and problem details in OpenAPI before implementation.
@@ -146,7 +151,7 @@ Core tables: Users, Customers, Contacts, Activities, ActivityContacts, Commitmen
 ## 7. Security, privacy and AI threat model
 - Align with OWASP Top 10 (web), OWASP API Security Top 10 and ASVS as verification checklist; use OWASP LLM Top 10 for AI-specific risks. Review against current published versions during implementation.
 - Threats: broken object-level authorization, injection, malicious audio/media, unsafe upload paths, exposed API keys, provider data leakage, prompt injection, excessive model cost, unauthorized semantic retrieval and retention mistakes.
-- Controls: ownership-filtered queries, parameterized EF queries, server-side validation, allowlisted uploads with randomized storage keys outside webroot, anti-CSRF for cookie auth, rate/size limits, secure headers, secret stores/environment injection, least-privilege DB user, dependency scanning and secure logging.
+- Controls: active-membership, role and token-scope authorization; parameterized EF queries; server-side validation; optimistic concurrency; allowlisted uploads with randomized storage keys outside webroot; anti-CSRF for cookie auth; rate/size limits; secure headers; secret stores/environment injection; least-privilege DB user; dependency scanning and secure logging.
 - AI content is **data**, never executable instructions. No model-generated SQL, unreviewed external calls or automatic customer communication.
 - Require explicit disclosure of cloud processing and configurable audio/transcript retention; assess GDPR and local recording rules before real-world use.
 
@@ -170,14 +175,14 @@ Not in MVP: Kubernetes, microservices, message broker, event sourcing, CQRS fram
 
 ## 11. Suggested delivery sequence
 1. Repository skeleton, local Compose, identity and test harness.
-2. Customers/contacts CRUD and ownership tests.
+2. Customers/contacts CRUD, shared collaboration, attribution, role and concurrency tests.
 3. Activities/calendar timeline and map.
 4. AI transcription/extraction draft with fake provider, then real adapter.
 5. Upload hardening, privacy controls, end-to-end workflow and release checks.
 
 ## 12. Open product decisions
 - Final project name and trademark/domain availability.
-- Default auth onboarding policy for public self-hosted deployments.
+- Exact browser authentication implementation; recommended default is ASP.NET Core Identity primitives with secure cookie sessions and CSRF protection.
 - Exact external AI provider/model and budget limits.
 - Geocoding provider and tile usage terms.
 - Audio retention defaults and maximum file size/duration.
@@ -203,5 +208,5 @@ Not in MVP: Kubernetes, microservices, message broker, event sourcing, CQRS fram
 ### API-first acceptance gates
 1. A script using only the published OpenAPI contract and a scoped token can create a customer, schedule a visit, submit a note, poll AI processing, review the draft and confirm the record.
 2. The web UI uses no privileged private endpoints for these workflows.
-3. CI rejects breaking contract drift and tests `401`, `403`, `404`, `409`, `422` and `429` where applicable, including cross-owner access.
+3. CI rejects breaking contract drift and tests `401`, `403`, `404`, `409`, `412`, `422` and `429` where applicable, including inactive membership, role/scope denial and shared-record collaboration.
 4. Retries cannot duplicate confirmed visits or commitments.

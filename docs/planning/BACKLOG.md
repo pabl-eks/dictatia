@@ -1,0 +1,236 @@
+# Dictatia Development Backlog
+
+## Status model
+
+| Status | Meaning |
+|---|---|
+| `PLANNED` | Defined but not authorized to start. |
+| `READY` | Dependencies and decisions are resolved and a human approved this as the next increment. |
+| `IN_PROGRESS` | Implementation is active. |
+| `IN_REVIEW` | Implementation and reported checks await human review. |
+| `DONE` | Acceptance criteria were approved and the change merged. |
+| `BLOCKED` | A named decision, dependency or external condition prevents progress. |
+
+Only one next increment should normally be `READY`. Completing one increment does not authorize another.
+
+## Planned public interfaces and model
+
+The OpenAPI contract does not exist yet; MVP-001 creates it. Each later increment adds and reviews only its required surface before implementation.
+
+- Identity targets: `/api/v1/auth/bootstrap`, `/auth/login`, `/auth/logout`, `/auth/me`, `/admin/invitations`, `/auth/invitations/accept`, `/admin/users` and `/api-tokens`.
+- CRM targets: `/api/v1/customers`, customer contacts, `/activities`, timeline queries and `/commitments`.
+- Voice/AI targets: `/api/v1/recordings`, `/ai-jobs`, `/ai-drafts/{id}` and `/ai-drafts/{id}/confirm`.
+- Read-model targets: `/api/v1/calendar` and `/api/v1/map`.
+- Every operation documents membership, role and token-scope requirements, bounds, status codes, RFC 9457 errors, pagination/order where relevant, idempotency and concurrency.
+- Core identity data is Instance, User, Membership, Invitation and PersonalApiToken. Shared business records carry creator/modifier/responsible/confirming-user attribution as appropriate, but no universal OwnerUserId or WorkspaceId.
+- Personal tokens preserve actor identity and never bootstrap, invite, administer users or mint tokens.
+
+## P0 and MVP
+
+### PLAN-001 — Align governance and planning
+
+- **Status:** IN_REVIEW
+- **Value:** Remove contradictory authorization guidance before application code exists.
+- **Scope:** Add ADR-001 and the four planning artifacts; synchronize ARCHITECTURE, SPECS, README, AGENTS and applicable skills.
+- **Excludes:** OpenAPI, scaffolding, dependencies and runtime code.
+- **Security:** Define shared access, Admin boundaries, membership/role/scope checks, attribution, concurrency and AI authorization.
+- **Tests/review:** Search for obsolete universal OwnerUserId, owner-isolation, single-user and cross-owner rules; validate document links and Markdown whitespace.
+- **Acceptance/demo:** Trace Admin and Member through bootstrap, collaboration and AI confirmation without contradictory rules.
+- **Dependencies:** None.
+- **Deliverable:** Documentation-only pull request.
+- **Commit:** `docs: adopt collaborative single-workspace architecture`
+
+### MVP-001 — Runnable walking skeleton
+
+- **Status:** PLANNED
+- **Value:** A contributor can start and verify the system.
+- **Scope:** .NET 10 API host, module folders, React/TypeScript/Vite shell, PostgreSQL, Compose, migration mechanism, OpenAPI conventions, Problem Details, correlation IDs, safe logs, health checks, CI and test projects.
+- **Excludes:** Identity and business entities.
+- **Modules/contracts/data/UI:** Composition root and minimal infrastructure; initial OpenAPI file; no business tables; web readiness page.
+- **Security/tests:** No anonymous business endpoints; health reveals no secrets. Test liveness, readiness with/without DB, Problem Details, contract validation and dependency direction.
+- **Acceptance/demo:** Compose starts the stack and the web shell reports API readiness; CI executes real checks.
+- **Dependencies:** PLAN-001 DONE.
+- **Commit:** `feat: add runnable Dictatia foundation`
+
+### MVP-002 — Atomic bootstrap and sessions
+
+- **Status:** PLANNED
+- **Value:** An owner securely initializes and enters the CRM.
+- **Scope:** Identity module; singleton Instance, users and memberships; persisted Data Protection keys; auth bootstrap/login/logout/me API and UI.
+- **Excludes:** Invitations and public registration.
+- **Security/tests:** Transactional single-winner bootstrap, secure cookies, CSRF, rate limits and safe errors. Test concurrent bootstrap, closed registration, bad credentials, expiry and anonymous access.
+- **Acceptance/demo:** Two concurrent requests create exactly one Admin; initialization and sign-in work.
+- **Dependencies:** MVP-001 and browser-auth decision.
+- **Commit:** `feat(identity): add secure instance bootstrap`
+
+### MVP-003 — One-time member invitations
+
+- **Status:** PLANNED
+- **Value:** Admins can add collaborators without SMTP.
+- **Scope:** Admin user list, invitation creation, single-use acceptance and user activation/deactivation UI/API.
+- **Excludes:** Email delivery, teams and granular roles.
+- **Data/security/tests:** Store token hashes, expiry and consumption time; Admin-only issuance; redact tokens. Test Member denial, expiry, replay, deactivation and concurrent acceptance.
+- **Acceptance/demo:** An Admin shares a link out of band; another browser accepts it once and signs in.
+- **Dependencies:** MVP-002.
+- **Commit:** `feat(identity): add one-time member invitations`
+
+### MVP-004 — Scoped personal API tokens
+
+- **Status:** PLANNED
+- **Value:** External clients use the same API as the PWA with attribution.
+- **Scope:** Create/list/revoke a user's token; show once; hash at rest; expiration; crm.read, crm.write, recordings.write and ai.process scopes.
+- **Excludes:** Admin APIs, token minting by tokens, OAuth server and workspace-wide credentials.
+- **Security/tests:** Actor role and scope both apply; deactivation invalidates tokens. Test scope denial, expiry, revocation, hash storage and redaction.
+- **Acceptance/demo:** A curl client authenticates; revocation immediately prevents reuse.
+- **Dependencies:** MVP-003 and API-token decision.
+- **Commit:** `feat(identity): add scoped personal API tokens`
+
+### MVP-005 — Shared customers
+
+- **Status:** PLANNED
+- **Value:** Members collaborate on one customer directory.
+- **Scope:** Contract-first CRUD, list, search, pagination, customer UI, attribution and concurrency.
+- **Excludes:** Contacts and soft-delete framework.
+- **Security/tests:** Members create/read/update; Admin hard-deletes when referential rules allow. Validate bounds, sorts and coordinates; test cross-creator collaboration, Member delete denial, stale ETag and duplicate-name warning.
+- **Acceptance/demo:** Member B reads and updates a customer created by Member A; a stale edit is rejected.
+- **Dependencies:** MVP-004.
+- **Commit:** `feat(customers): add shared customer management`
+
+### MVP-006 — Shared contacts
+
+- **Status:** PLANNED
+- **Value:** Teams maintain customer contacts together.
+- **Scope:** Contact CRUD, filtering/pagination and customer-detail UI with attribution and concurrency.
+- **Excludes:** Private contacts and separate contact ownership.
+- **Security/tests:** Validate customer relation, email, phone and lengths; test shared access, invalid references, stale updates and Admin-only hard deletion.
+- **Acceptance/demo:** Different Members create and update contacts on the same customer.
+- **Dependencies:** MVP-005.
+- **Commit:** `feat(contacts): add collaborative customer contacts`
+
+### MVP-007 — Manual activities and timeline
+
+- **Status:** PLANNED
+- **Value:** Dictatia remains useful without AI.
+- **Scope:** Visit/call activities, planned/completed/cancelled status, customer/contact links, UTC times, notes, creator/modifier/responsible user, concurrency and customer timeline API/UI.
+- **Excludes:** Commitments, AI and calendar read model.
+- **Security/tests:** Assignee must be active; validate dates/references. Test manual fallback, shared timeline, invalid assignee, stale edits and role/auth failures.
+- **Acceptance/demo:** One Member records a visit and another sees it on the timeline with AI disabled.
+- **Dependencies:** MVP-006.
+- **Commit:** `feat(activities): add manual visits and timeline`
+
+### MVP-008 — Commitments
+
+- **Status:** PLANNED
+- **Value:** Follow-ups become trackable shared records.
+- **Scope:** Description, responsibility category/user, due date, status, originating activity, API and activity UI.
+- **Excludes:** Reminders, notifications and AI auto-creation.
+- **Security/tests:** Validate references and state changes; retain attribution. Test shared access, invalid responsibility, concurrency and denial paths.
+- **Acceptance/demo:** A commitment is created manually and updated from an activity.
+- **Dependencies:** MVP-007.
+- **Commit:** `feat(commitments): add activity commitments`
+
+### MVP-009 — Private note capture and upload
+
+- **Status:** PLANNED
+- **Value:** Users provide voice or text input safely.
+- **Scope:** Basic foreground MediaRecorder capture, MP3/WAV/M4A upload, manual transcript, private mounted storage, metadata and authenticated download/delete.
+- **Excludes:** Pause/resume recovery and background mobile recording.
+- **Security/tests:** Content sniffing, decoded limits, random storage keys, safe logs and rate limits. Test spoofed type, corrupt/oversized media, traversal, unauthorized download and failed-persistence cleanup.
+- **Acceptance/demo:** A fictional note is captured or uploaded; text remains available when capture is unsupported.
+- **Dependencies:** MVP-008 and approved audio limits/retention.
+- **Commit:** `feat(recordings): add secure note capture and upload`
+
+### MVP-010 — Persistent AI jobs with fake providers
+
+- **Status:** PLANNED
+- **Value:** The asynchronous workflow works without paid services.
+- **Scope:** Job create/status/retry contract, PostgreSQL states, lease/heartbeat, restart recovery, in-process worker, narrow transcription/extraction ports and versioned output schema.
+- **Excludes:** Real provider, advanced backoff/cancellation/cleanup and separate worker.
+- **Security/tests:** Reauthorize recording access, bound concurrency and sanitize errors. Test recovery, idempotency, timeout/failure, adversarial transcripts and manual fallback.
+- **Acceptance/demo:** Interrupt and restart a fake-provider job without duplicate business records.
+- **Dependencies:** MVP-009.
+- **Commit:** `feat(ai): add persistent processing jobs`
+
+### MVP-011 — First real AI adapter
+
+- **Status:** PLANNED
+- **Value:** An explicitly configured deployment processes fictional audio.
+- **Scope:** Exactly one approved transcription/extraction adapter and Admin-only configuration; keep fakes for CI.
+- **Excludes:** Multiple provider framework and live paid CI calls.
+- **Security/tests:** Write-only protected credentials, timeouts, quotas, cost bounds and provider-retention documentation. Mock provider contract; keep a real smoke test opt-in.
+- **Acceptance/demo:** External test credentials outside Git produce a schema-valid draft; failure remains visible and retryable.
+- **Dependencies:** MVP-010 and provider/model/budget/credential decisions.
+- **Commit:** `feat(ai): add configured provider adapter`
+
+### MVP-012 — Draft review and confirmation
+
+- **Status:** PLANNED
+- **Value:** AI suggestions help users without autonomous CRM writes.
+- **Scope:** Draft read/update/confirm API and UI; transcript, evidence, uncertainty and editable fields; transactional activity/commitment persistence; confirming-user attribution.
+- **Excludes:** Automatic confirmation or communication.
+- **Security/tests:** Reauthorize references; distrust model IDs; require Idempotency-Key and draft version. Test prompt injection, altered IDs, retry, stale draft and rollback.
+- **Acceptance/demo:** UI and token client complete customer-to-confirmed-visit; repeated confirmation creates no duplicates.
+- **Dependencies:** MVP-010; MVP-011 is required only for a live-provider demo.
+- **Commit:** `feat(ai): add reviewed draft confirmation`
+
+### MVP-013 — Shared calendar
+
+- **Status:** PLANNED
+- **Value:** Planned and completed work is visible by local date.
+- **Scope:** Bounded calendar query/read model and month/week/day-equivalent UI; mutations remain in Activities.
+- **Excludes:** External sync and privileged private endpoints.
+- **Security/tests:** Test timezone and DST boundaries, filters, range bounds, shared visibility and invalid requests.
+- **Acceptance/demo:** Activities appear on the correct local day around a DST transition and open from the calendar.
+- **Dependencies:** MVP-007 and calendar-component decision.
+- **Commit:** `feat(calendar): add shared activity calendar`
+
+### MVP-014 — Map and location correction
+
+- **Status:** PLANNED
+- **Value:** Users locate customers and visits without blocking incomplete records.
+- **Scope:** Bounded map read model/API, Leaflet UI and manual coordinate correction.
+- **Excludes:** Route optimization; geocoding unless separately approved.
+- **Security/tests:** Do not disclose addresses without an approved provider policy; test invalid/missing coordinates, authorization and bounded viewport queries.
+- **Acceptance/demo:** Valid locations render and missing coordinates do not block customer creation.
+- **Dependencies:** MVP-007 and map-provider/privacy decision.
+- **Commit:** `feat(maps): add customer and visit map`
+
+### MVP-015 — MVP release hardening
+
+- **Status:** PLANNED
+- **Value:** A new operator can install, protect, back up and demonstrate Dictatia.
+- **Scope:** Production-oriented Compose, reverse-proxy guidance, persistent volumes, migrations, backup/restore drill, controlled Swagger, API-token walkthrough, fictional E2E and mobile/accessibility review.
+- **Excludes:** Kubernetes and mandatory external observability.
+- **Security/tests:** HTTPS/headers guidance, no public DB/storage, secret/dependency scans, request limits and safe health. Verify fresh install, migration, restore, full UI/token flows and AI-outage fallback.
+- **Acceptance/demo:** MVP acceptance criteria pass and exact commands/results are recorded.
+- **Dependencies:** MVP-012, MVP-013 and MVP-014.
+- **Commit:** `chore(release): harden MVP deployment and verification`
+
+## V1
+
+| ID | Status | Value and scope | Security/tests and acceptance | Dependency / commit |
+|---|---|---|---|---|
+| V1-001 | PLANNED | Robust start/pause/resume/stop recording, permission UX, progress and documented interruption limits. | Permission denial, interruption, retry, mobile viewport and consent reminder; no silent loss. | MVP-015 / `feat(recordings): improve in-app recording resilience` |
+| V1-002 | PLANNED | Bounded backoff, cancellation, retention cleanup and job metrics; split Worker only with measured need. | Crash/restart, duplicate lease, cancellation race and exhaustion; no duplicate visits. | MVP-012 / `feat(ai): harden durable job execution` |
+| V1-003 | PLANNED | Assigned tasks/reminders from confirmed commitments; in-app reminders only. | Authorization, timezone, reassignment and overdue-boundary tests. | MVP-008 / `feat(tasks): add assigned reminders` |
+| V1-004 | PLANNED | ICS export/import or subscription with stable identifiers. | Malicious input, timezone, deduplication and repeat-import tests. | MVP-013 / `feat(calendar): add ICS interoperability` |
+| V1-005 | PLANNED | Optional approved Google/Microsoft sync after directionality/conflict decisions. | PKCE/state, revocation, replay, conflict and redaction tests. | V1-004 / `feat(calendar): add approved provider sync` |
+| V1-006 | PLANNED | On-demand pre-visit briefing with links to source activities. | Adversarial text, missing evidence and restricted admin-data tests; no writes. | MVP-012 / `feat(ai): add cited pre-visit briefing` |
+| V1-007 | PLANNED | Retention, audio deletion, export and erase workflows. | Cascade, audit exception, backup/provider-disclosure and authorization tests. | V1-002 / `feat(privacy): add retention export and erasure controls` |
+
+## V2
+
+| ID | Status | Value and scope | Security/tests and acceptance | Dependency / commit |
+|---|---|---|---|---|
+| V2-001 | PLANNED | pgvector, embedding versions and membership-authorized hybrid retrieval; SQL stays authoritative. | Authorization before prompt construction; migration/version tests. | V1 release / `feat(memory): add authorized hybrid retrieval` |
+| V2-002 | PLANNED | Cited customer-memory answers with insufficient-evidence behavior. | Prompt injection, citation integrity and restricted-data tests. | V2-001 / `feat(memory): add cited customer answers` |
+| V2-003 | PLANNED | Evidence-backed change and opportunity suggestions requiring review. | Sources, contradiction, uncertainty and no-auto-write tests. | V2-002 / `feat(insights): add reviewed customer change insights` |
+| V2-004 | PLANNED | Daily recap of commitments and upcoming/unlogged activity. | Timezone, authorization and deterministic-fact tests. | V1-003 + V2-002 / `feat(assistant): add daily commercial recap` |
+| V2-005 | PLANNED | Deterministic route optimization with optional AI explanation. | Fixed inputs yield fixed routes; no LLM distances. | MVP-014 / `feat(routes): add deterministic visit planning` |
+| V2-006 | PLANNED | Time-boxed offline/native feasibility decision; implementation only after approval. | Define conflicts, encryption and lost-device behavior before code. | Product evidence / `docs: decide offline and native strategy` |
+
+## Change log
+
+| Date | Change |
+|---|---|
+| 2026-10-10 | Created backlog from the approved roadmap; PLAN-001 moved to IN_REVIEW after documentation implementation. |

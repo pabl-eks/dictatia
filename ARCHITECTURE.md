@@ -1,6 +1,6 @@
 # Dictatia — Architecture
 
-**Status:** Proposed baseline · **Version:** 0.1 · **Last updated:** 2026-10-09  
+**Status:** Proposed baseline · **Version:** 0.1 · **Last updated:** 2026-10-10
 **Audience:** maintainers, contributors and AI coding agents  
 **Related:** `README.md`, `SPECS.md`, `AGENTS.md`, `contracts/openapi/dictatia-v1.yaml`
 
@@ -21,7 +21,7 @@
 
 | Area | MVP | V1 | V2 |
 |---|---|---|---|
-| CRM | Customers, contacts, visits, calls, commitments | Improved workflows and reminders | Intelligent commercial insights |
+| CRM | Shared customers, contacts, visits, calls and commitments for one collaborative workspace | Improved workflows and reminders | Intelligent commercial insights |
 | AI | Dictation/upload, transcription, structured draft, confirmation | Visit preparation | Semantic memory, RAG, evolution and opportunity detection |
 | UI | Responsive React PWA | Enhanced mobile recording and offline strategy evaluation | Advanced assistant UX |
 | API | Versioned REST, OpenAPI, scoped personal tokens | Webhooks and calendar connectors | Third-party OAuth/OIDC if justified |
@@ -33,7 +33,7 @@ Out of scope for MVP: multi-tenant SaaS, offline bidirectional sync, custom iden
 
 ```mermaid
 flowchart LR
-  U[User] --> PWA[React PWA]
+  U[Admin and Members] --> PWA[React PWA]
   E[External integrations] --> API[ASP.NET Core API /api/v1]
   PWA --> API
   API --> PG[(PostgreSQL)]
@@ -44,7 +44,7 @@ flowchart LR
   API --> MAP[Map tiles/geocoding provider]
 ```
 
-The browser calls the API for all business operations. Mapping libraries may request public map tiles directly, subject to provider policies; customer data must not be disclosed to geocoding providers without an explicit privacy decision. Integrations never access the database directly.
+The browser calls the API for all business operations. Each deployment contains one shared CRM workspace: active Members collaborate on business records, while Admin-only operations remain restricted server-side. Mapping libraries may request public map tiles directly, subject to provider policies; customer data must not be disclosed to geocoding providers without an explicit privacy decision. Integrations never access the database directly.
 
 ## 4. Technology decisions
 
@@ -68,7 +68,7 @@ Avoid binding business entities to EF Core types, HTTP request DTOs or provider-
 
 | Module | Owns | May call |
 |---|---|---|
-| Identity | Accounts, sessions, personal API tokens | Shared security primitives |
+| Identity | Singleton instance, accounts, memberships, roles, invitations, sessions, personal API tokens | Shared security primitives |
 | Customers | Customer profiles and addresses | None for core rules |
 | Contacts | Contacts and customer association | Customers public application contracts |
 | Activities | Planned/completed visits and calls, timeline | Customers, Contacts contracts |
@@ -80,6 +80,7 @@ Avoid binding business entities to EF Core types, HTTP request DTOs or provider-
 **Module rules:**
 
 - Each module owns its tables, migrations and business invariants. Other modules must not query or update those tables directly through another module's `DbContext`.
+- Business records belong to the shared workspace rather than to their creators. Store creator, modifier, responsible and confirming-user attribution where applicable; assignment does not grant exclusive visibility.
 - Prefer in-process application contracts (commands/queries or narrow services) for cross-module use; direct domain-object references across modules are forbidden.
 - Cross-module workflows may be coordinated in the application layer. Use one local transaction where feasible; otherwise model explicit intermediate states and retries.
 - No distributed events infrastructure in MVP. Introduce durable outbox/webhooks only when V1 integration requirements warrant it.
@@ -157,7 +158,8 @@ dictatia/
 
 - Browser: secure server-managed session or equivalent proven authentication mechanism; prefer HttpOnly, Secure and SameSite cookies with CSRF protection for state-changing requests.
 - External integrations: user-created scoped personal API tokens, displayed once, stored as hashes, revocable and expiring; use `Authorization: Bearer` over HTTPS.
-- Check both **permission** and **resource ownership** on every endpoint and every object access (including nested resources, downloads and AI jobs).
+- Check active workspace membership, **role**, token **scope** and resource access on every protected endpoint and ID-based lookup, including nested resources, downloads and AI jobs.
+- Members may create and update shared CRM data. Hard deletion, user administration and instance settings are Admin-only.
 - Token-management endpoints require stronger authenticated user context; avoid allowing API tokens to mint further tokens by default.
 - Rate limit by principal and endpoint class, cap request sizes and enforce per-user quotas for expensive AI operations.
 - Restrict CORS to explicit origins; CORS is not an authorization mechanism.
@@ -176,7 +178,7 @@ sequenceDiagram
   participant W as Worker
   participant M as STT/LLM
   C->>A: Upload recording (authenticated)
-  A->>A: Validate limits, ownership and media
+  A->>A: Validate limits, membership, authorization and media
   A->>S: Store private audio
   A-->>C: 201 recordingId
   C->>A: POST /ai-jobs (recordingId)
@@ -203,17 +205,18 @@ sequenceDiagram
 - Store job states `QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED`; track attempts, lease/heartbeat, retryability and safe deduplication.
 - Handle process crashes, provider timeouts, retries and user cancellation; ensure retries do not duplicate business entities.
 - Preserve manual entry if AI services are unavailable.
-- For RAG (V2), apply ownership filtering **before** retrieval results reach the model; return links/citations to original activities. SQL remains authoritative for exact dates, counts and statuses.
+- For RAG (V2), apply membership/role authorization **before** retrieval results reach the model; return links/citations to original activities. SQL remains authoritative for exact dates, counts and statuses.
 
 ## 9. Data architecture
 
 - PostgreSQL is the source of truth. Start with one database and module-specific schemas or clear table ownership; avoid separate databases per module.
 - Use EF Core migrations committed to source control; test forward migrations and backup/restore.
-- Each business record has an owner/user identifier; enforce ownership in application queries and authorization. Consider database row-level security later only as defense in depth, not a replacement.
+- Store one singleton Instance record and user memberships; do not add a speculative WorkspaceId to every business table. Enforce active membership, role and token scope in application authorization.
+- Shared business records store creator/modifier attribution and, where applicable, responsible or confirming users. Use optimistic concurrency where collaborative edits could otherwise be lost.
 - Store files outside the web root with generated storage keys, strict access control and authenticated download endpoints. Keep audio metadata in PostgreSQL.
 - Separate original transcription, AI-generated draft, user edits and confirmed business records; keep enough provenance for traceability without retaining unnecessary sensitive content.
 - Implement retention/deletion workflows covering audio, transcript, embeddings, backups and provider-side retention disclosures.
-- Introduce pgvector and embedding versioning only with V2 semantic-search requirements. Index ownership and retrieval filters.
+- Introduce pgvector and embedding versioning only with V2 semantic-search requirements. Index authorization-relevant and retrieval filters.
 
 ## 10. Security and privacy baseline
 
@@ -221,7 +224,7 @@ Security review uses OWASP Top 10 for web risks, OWASP API Security Top 10 for A
 
 | Threat | Baseline control |
 |---|---|
-| Broken access control / BOLA | Server-side authorization and ownership checks on every resource |
+| Broken access control / BOLA | Server-side membership, role, scope and object-access checks on every protected resource |
 | Injection | Parameterized EF queries, validated inputs, safe prompt boundaries |
 | Authentication failures | Proven identity components, secure cookies/tokens, rate limits |
 | Sensitive data exposure | HTTPS, private storage, secrets outside repo, safe logs |
@@ -241,7 +244,7 @@ For recordings of real people, provide recording notices and consent/legal-basis
 
 **Contract tests:** compare OpenAPI with implemented endpoints; verify schemas, status codes, pagination, errors, backward compatibility and example payloads.
 
-**Security tests:** unauthenticated access, cross-user IDs, scoped-token restrictions, CSRF (cookie auth), invalid uploads, oversized payloads, prompt-injection samples and secrets in logs.
+**Security tests:** unauthenticated and inactive users, shared-record access, Member/Admin boundaries, scoped-token restrictions, CSRF (cookie auth), invalid uploads, oversized payloads, prompt-injection samples and secrets in logs.
 
 **Frontend tests:** essential forms, draft review/confirmation, error and loading states, mobile viewport; E2E for the primary visit flow.
 
@@ -272,19 +275,23 @@ Reverse proxy / HTTPS
 
 ## 13. Decision records (ADRs)
 
-Record meaningful trade-offs in `docs/adr/NNNN-title.md` using: **Context → Decision → Alternatives → Consequences → Revisit trigger**.
+Record meaningful trade-offs in `docs/adr/ADR-NNN-title.md` using: **Context → Decision → Alternatives → Consequences → Revisit trigger**.
 
-Initial decisions:
+Accepted ADR:
 
-| ID | Decision | Revisit when |
-|---|---|---|
-| ADR-0001 | Modular monolith | Independent deployment becomes necessary |
-| ADR-0002 | REST + OpenAPI 3.1 | Concrete integration demands another protocol |
-| ADR-0003 | PostgreSQL as sole primary database | Proven scale/operational constraints |
-| ADR-0004 | PWA first | Native background recording becomes essential |
-| ADR-0005 | BYOK + replaceable AI adapters | Provider requirements materially change |
-| ADR-0006 | Docker Compose first | HA or orchestrated deployment is justified |
-| ADR-0007 | Human confirmation for AI changes | Explicit product and risk review permits exceptions |
+- [ADR-001 — Single-Workspace Collaborative CRM Model](docs/adr/ADR-001-single-workspace-collaborative-crm.md)
+
+The following baseline choices are established here but do not yet have separate ADR files. Assign the next available ADR number only if a choice later needs a fuller decision record.
+
+| Baseline choice | Revisit when |
+|---|---|
+| Modular monolith | Independent deployment becomes necessary |
+| REST + OpenAPI 3.1 | Concrete integration demands another protocol |
+| PostgreSQL as sole primary database | Proven scale/operational constraints |
+| PWA first | Native background recording becomes essential |
+| BYOK + replaceable AI adapters | Provider requirements materially change |
+| Docker Compose first | HA or orchestrated deployment is justified |
+| Human confirmation for AI changes | Explicit product and risk review permits exceptions |
 
 ## 14. Definition of done for every feature
 
@@ -292,12 +299,12 @@ Initial decisions:
 - [ ] OpenAPI contract updated **before** endpoint implementation (if API-facing).
 - [ ] Domain invariants and module ownership respected.
 - [ ] Authorization and privacy implications reviewed.
-- [ ] Success, validation, failure and cross-user access paths tested.
+- [ ] Success, validation, failure, shared collaboration and role/scope denial paths tested.
 - [ ] UI uses documented API; no hidden privileged endpoint.
 - [ ] Database migration and rollback/restore impact considered.
 - [ ] Logs/metrics added where operationally useful, without leaking personal data.
 - [ ] Documentation and examples updated; no speculative infrastructure added.
 
-## 15. First vertical slice
+## 15. First vertical-slice milestone
 
-Implement **customer → activity → dictated note/upload → durable AI job → transcript and structured draft → user review → confirmed visit**. Include API token access and a contract test for the same flow. This slice should validate architecture, security, storage, AI provider boundaries and deployment before expanding the CRM.
+Deliver **customer → activity → dictated note/upload → persistent AI job → transcript and structured draft → user review → confirmed visit** as an MVP milestone composed of small, independently reviewed increments. Include personal API-token access and a contract test for the same flow. Do not implement the entire milestone in one oversized pull request.

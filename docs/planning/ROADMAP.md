@@ -1,0 +1,70 @@
+# Dictatia Roadmap
+
+**Status:** Approved plan, incremental execution
+**Updated:** 2026-10-10
+
+Dictatia is delivered through small vertical slices, normally one focused Codex task and one pull request. Completion of an increment never authorizes the next increment automatically; a human review moves only the next selected item to `READY`.
+
+The governing product boundaries remain in [SPECS.md](../../SPECS.md), and technical boundaries remain in [ARCHITECTURE.md](../../ARCHITECTURE.md). The collaborative workspace decision is recorded in [ADR-001](../adr/ADR-001-single-workspace-collaborative-crm.md).
+
+## Milestones
+
+| Phase | Objective and business value | Deliverables and dependencies | Main risks | Exit criteria |
+|---|---|---|---|---|
+| **P0 — Governance alignment** | Establish one consistent source of truth before implementation. | Accepted collaborative ADR; synchronized architecture, specification, README, agent guidance and planning documents. | Agents implementing obsolete per-user isolation; ambiguous approval gates. | Documentation consistently describes the shared workspace, roles, attribution and release boundaries. |
+| **MVP-A — Runnable foundation** | Produce a locally runnable and testable system. | .NET 10 API, React/TypeScript/Vite shell, PostgreSQL, Compose, OpenAPI validation, CI, health checks, Problem Details and safe logging. Depends on P0. | Generic foundation work, dependency sprawl and insecure defaults. | A clean checkout starts locally, the web shell reaches the API, PostgreSQL readiness is checked and CI executes real checks. |
+| **MVP-B — Identity and shared CRM** | Let a team initialize the CRM and collaborate on shared records. | Bootstrap, sessions, roles, invitations, personal API tokens, customer/contact/activity/commitment CRUD, attribution and optimistic concurrency. | Bootstrap races, invite leakage, CSRF, unauthorized administration and lost updates. | Two invited users safely collaborate on the same records; role restrictions and concurrency are tested. |
+| **MVP-C — Voice-to-visit workflow** | Deliver Dictatia's differentiating end-to-end workflow. | Basic capture/upload, private storage, persistent AI jobs, fake and real providers, editable draft, explicit confirmation and manual fallback. | Malicious media, sensitive-data leakage, prompt injection, provider cost and duplicate confirmation. | UI and token client submit a note, poll processing, edit a draft and idempotently confirm a visit. |
+| **MVP-D — Calendar, map and release** | Make captured information operationally useful and self-hostable. | Calendar, map, privacy-conscious geolocation, hardened Compose deployment, backups, API example and release E2E flow. | Timezone errors, address disclosure, tile terms and incomplete recovery guidance. | All MVP acceptance criteria pass with fictional data and a documented fresh deployment. |
+| **V1 — Practical productivity** | Improve recording, reliability, tasks, integrations, briefing and privacy management. | Robust recorder, hardened jobs, reminders, ICS, optional calendar provider sync, cited briefing, export/erase and retention controls. | OAuth and background-processing scope creep; duplicate jobs or calendar entries. | V1 acceptance scenarios pass, including restart-safe processing and cited briefings. |
+| **V2 — Customer intelligence** | Add authorized and evidence-backed intelligence without autonomous writes. | pgvector retrieval, cited memory, change insights, opportunities, recap, deterministic routes and optional offline evaluation. | Unauthorized retrieval, unsupported claims, embedding migrations and unnecessary complexity. | AI claims are authorized and cited; deterministic features remain deterministic; suggestions require approval. |
+
+## Phase boundaries
+
+### MVP essentials
+
+- Single-workspace bootstrap, Admin/Member roles and one-time invitations.
+- Shared customers, contacts, activities and commitments with attribution and concurrency.
+- Personal scoped API tokens and one versioned public API used by the PWA.
+- Manual entry, basic foreground recording, secure audio upload and persistent AI jobs.
+- Editable AI draft and explicit, idempotent confirmation.
+- Timeline, internal calendar, map, Compose deployment and release verification.
+
+### V1 productivity
+
+- Robust browser recording and durable-job hardening.
+- Tasks/reminders, ICS and optional approved calendar-provider integration.
+- Cited pre-visit briefing and configurable privacy/export/erase workflows.
+
+### V2 intelligence
+
+- pgvector-backed hybrid retrieval, cited memory and evidence-backed insights.
+- Daily recap and deterministic route optimization.
+- Offline/native work only after a separate approved feasibility decision.
+
+## Dependencies
+
+```text
+PLAN-001
+  -> MVP-001 runnable foundation
+  -> MVP-002 bootstrap/sessions
+  -> MVP-003 invitations
+  -> MVP-004 personal API tokens
+  -> MVP-005..008 shared CRM
+  -> MVP-009..012 voice-to-visit
+  -> MVP-013..014 calendar/map
+  -> MVP-015 MVP release
+  -> V1
+  -> V2
+```
+
+Features may be split further when review risk warrants it, but may not be silently combined across phase boundaries.
+
+## Release gates
+
+- The authoritative OpenAPI contract is reviewed before endpoint implementation and matches runtime behavior.
+- Active membership, role, token scope and object access are enforced server-side.
+- Success, validation, failure, collaboration, concurrency and abuse paths are tested.
+- AI output remains an untrusted draft until an authorized user confirms it.
+- Migrations, deployment, backup/restore and manual demonstrations are verified with fictional data.
+- Exact commands and results are reported; no unexecuted check is described as passing.
