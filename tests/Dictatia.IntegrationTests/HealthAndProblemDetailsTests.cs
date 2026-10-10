@@ -1,0 +1,127 @@
+using System.Net;
+using System.Net.Http.Json;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
+using Testcontainers.PostgreSql;
+using Xunit;
+
+namespace Dictatia.IntegrationTests;
+
+public sealed class PostgresFixture : IAsyncLifetime
+{
+    public PostgreSqlContainer Container { get; } = new PostgreSqlBuilder("postgres:17-alpine")
+        .WithDatabase("dictatia_test")
+        .WithUsername("dictatia_test")
+        .WithPassword("dictatia_test_password")
+        .Build();
+
+    public Task InitializeAsync() => Container.StartAsync();
+
+    public async Task DisposeAsync() => await Container.DisposeAsync();
+}
+
+public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : IClassFixture<PostgresFixture>
+{
+    [Fact]
+    public async Task Liveness_is_healthy_without_database_access()
+    {
+        using var factory = CreateFactory("Host=127.0.0.1;Port=1;Database=missing;Username=missing;Password=missing");
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/health/live");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("Healthy", (await response.Content.ReadFromJsonAsync<HealthPayload>())?.Status);
+    }
+
+    [Fact]
+    public async Task Readiness_is_healthy_against_a_real_postgresql_container()
+    {
+        using var factory = CreateFactory(postgres.Container.GetConnectionString());
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/health/ready");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("Healthy", (await response.Content.ReadFromJsonAsync<HealthPayload>())?.Status);
+    }
+
+    [Fact]
+    public async Task Readiness_is_unhealthy_without_postgresql_and_does_not_leak_connection_details()
+    {
+        const string connectionString = "Host=127.0.0.1;Port=1;Database=private_db;Username=private_user;Password=private_password";
+        using var factory = CreateFactory(connectionString);
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/health/ready");
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Contains("Unhealthy", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("private_password", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("connectionstring", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Missing_api_route_returns_rfc9457_problem_details()
+    {
+        using var factory = CreateFactory("Host=127.0.0.1;Port=1;Database=missing;Username=missing;Password=missing");
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/api/v1/not-implemented");
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("http_error", body, StringComparison.Ordinal);
+        Assert.Contains("correlationId", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("StackTrace", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("private_password", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Internal_error_returns_sanitized_rfc9457_problem_details()
+    {
+        using var factory = CreateFactory("Host=127.0.0.1;Port=1;Database=missing;Username=missing;Password=missing");
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/__test__/throw");
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("internal_error", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("test-internal-detail", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("StackTrace", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Generated_openapi_document_is_available()
+    {
+        using var factory = CreateFactory("Host=127.0.0.1;Port=1;Database=missing;Username=missing;Password=missing");
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/openapi/v1.json");
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("Dictatia API", body, StringComparison.Ordinal);
+        Assert.Contains("/health/live", body, StringComparison.Ordinal);
+        Assert.Contains("/health/ready", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("/api/v1/customers", body, StringComparison.Ordinal);
+    }
+
+    private static WebApplicationFactory<Program> CreateFactory(string connectionString) =>
+        new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Testing");
+            builder.ConfigureAppConfiguration((_, configuration) =>
+                configuration.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["ConnectionStrings:Postgres"] = connectionString
+                }));
+        });
+
+    private sealed record HealthPayload(string Status);
+}

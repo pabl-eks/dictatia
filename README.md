@@ -2,7 +2,7 @@
 
 > **A CRM that remembers for you.** Open-source, voice-first customer visit management with privacy-conscious AI.
 
-**Status:** specification / pre-MVP. **Name:** provisional pending trademark, domain and repository checks. No production implementation is included yet.
+**Status:** MVP-001 runnable foundation. **Name:** provisional pending trademark, domain and repository checks.
 
 ## Why
 Traditional CRMs require manual data entry after every customer interaction. Dictatia aims to capture a visit in seconds: dictate or upload audio, review a structured AI-generated summary, and save reliable follow-ups and customer context in a shared team workspace.
@@ -39,21 +39,39 @@ See [SPECS.md](SPECS.md) for detailed requirements, acceptance criteria and phas
 4. Correct any extraction mistakes and explicitly approve.
 5. Save the visit and view it on the customer timeline, calendar and map.
 
-## Repository layout (target)
+## Repository layout
 ```text
-apps/web/                    React PWA
-src/Api/                     HTTP composition root
-src/Modules/                 Domain modules and their boundaries
-src/Shared/                  Minimal shared contracts
-src/Infrastructure/          Cross-cutting infrastructure
-src/Worker/                  Optional durable audio processor
- tests/                      Unit, integration, architecture and e2e tests
- .agents/skills/             Development agent skills
- docker-compose.yml          Self-hosted deployment (planned)
+contracts/openapi/           Authoritative versioned API contract
+src/backend/Dictatia.Api/    ASP.NET Core composition root
+src/frontend/                React + TypeScript + Vite shell
+tests/                        Unit, integration and contract tests
+deploy/compose.yaml          Local PostgreSQL, API and frontend stack
+deploy/postgres/migrations/  Ordered foundation SQL migrations
+.agents/skills/               Development agent skills
 ```
 
 ## Getting started
-This repository currently contains **project specifications and development skills**, not runnable software. Implement the MVP incrementally following `SPECS.md`. A future release will document configuration through `.env.example` and startup with `docker compose up -d`.
+Prerequisites: .NET SDK 10, Node.js 24/npm 11 and Docker Desktop with Compose.
+
+For a local stack, copy `.env.example` to `.env`, replace the development database password, and run:
+
+```powershell
+docker compose -f deploy/compose.yaml up --build
+```
+
+The frontend is available at `http://localhost:5173`; API liveness, readiness and the generated development contract are available at `/health/live`, `/health/ready` and `/openapi/v1.json`. The MVP-001 shell only reports infrastructure readiness; identity and CRM operations arrive in later approved increments.
+
+To run checks without Compose:
+
+```powershell
+dotnet test .\Dictatia.slnx
+Push-Location .\src\frontend
+npm ci
+npm run lint
+npm test -- --run
+npm run build
+Pop-Location
+```
 
 ## AI and privacy
 Audio and transcripts can contain personal and commercially sensitive data. Cloud AI calls must be opt-in, documented and scoped to the selected provider. Never put credentials or raw transcripts in logs. Provide review, export, deletion and retention controls. Recording laws and GDPR obligations must be assessed by the deployer.

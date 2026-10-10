@@ -1,0 +1,17 @@
+.git
+.github
+.agents
+.codex
+**/node_modules
+**/bin
+**/obj
+**/dist
+**/.vite
+**/coverage
+**/.env
+**/appsettings.*.local.json
+**/uploads
+**/recordings
+**/audio-storage
+postgres-data
+**/.postgres-data

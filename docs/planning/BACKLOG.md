@@ -52,7 +52,7 @@ The OpenAPI contract does not exist yet. **Approved decision:** expand the autho
 
 ### MVP-001 — Runnable walking skeleton
 
-- **Status:** READY
+- **Status:** DONE
 - **Value:** A contributor can start and verify the system.
 - **Scope:** .NET 10 API host, module folders, React/TypeScript/Vite shell, PostgreSQL, Compose, migration mechanism, OpenAPI conventions, Problem Details, correlation IDs, safe logs, health checks, CI and test projects.
 - **Excludes:** Identity and business entities.
@@ -70,7 +70,8 @@ The OpenAPI contract does not exist yet. **Approved decision:** expand the autho
 - **Excludes:** Invitations and public registration.
 - **Security/tests:** Transactional single-winner bootstrap, secure cookies, CSRF, rate limits and safe errors. Test concurrent bootstrap, closed registration, bad credentials, expiry and anonymous access.
 - **Acceptance/demo:** Two concurrent requests create exactly one Admin; initialization and sign-in work.
-- **Dependencies:** MVP-001 and browser-auth decision.
+- **Dependencies:** MVP-001 DONE and browser-auth decision.
+- **Readiness note:** Remains PLANNED until the browser-auth decision is approved and this increment is explicitly authorized as the next increment.
 - **Commit:** `feat(identity): add secure instance bootstrap`
 
 ### MVP-003 — One-time member invitations
@@ -244,3 +245,5 @@ The OpenAPI contract does not exist yet. **Approved decision:** expand the autho
 | Date | Change |
 |---|---|
 | 2026-10-10 | Created backlog from the approved roadmap; PLAN-001 moved to IN_REVIEW after documentation implementation. |
+| 2026-10-10 | MVP-001 moved from IN_REVIEW to DONE after human approval and successful completion of its acceptance checks. |
+| 2026-10-10 | MVP-002 remains PLANNED because the browser-auth decision is still open; completing MVP-001 does not authorize the next increment. |

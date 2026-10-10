@@ -1,0 +1,97 @@
+openapi: 3.1.0
+info:
+  title: Dictatia API
+  version: 1.0.0
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+  description: |
+    The authoritative, incrementally expanded Dictatia API contract.
+    MVP-001 exposes operational health endpoints only; business operations are
+    added by their approved increments.
+servers:
+  - url: /
+    description: Current deployment
+tags:
+  - name: Operations
+    description: Deployment and process health
+paths:
+  /health/live:
+    get:
+      operationId: getLiveness
+      tags: [Operations]
+      summary: Check whether the API process is running
+      security: []
+      responses:
+        '200':
+          description: The process is running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '404':
+          description: The route does not exist.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /health/ready:
+    get:
+      operationId: getReadiness
+      tags: [Operations]
+      summary: Check whether the API can reach required infrastructure
+      security: []
+      responses:
+        '200':
+          description: Required infrastructure is available.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Required infrastructure is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '404':
+          description: The route does not exist.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [Healthy, Unhealthy]
+    ProblemDetails:
+      type: object
+      additionalProperties: true
+      required: [type, title, status, correlationId]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+          examples: ['about:blank']
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+        detail:
+          type: string
+          description: Omitted for internal failures and other responses that could disclose sensitive data.
+        instance:
+          type: string
+          format: uri-reference
+        code:
+          type: string
+        correlationId:
+          type: string
+          description: Identifier used to correlate the response with safe server logs.
