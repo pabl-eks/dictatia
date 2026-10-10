@@ -68,7 +68,7 @@ Avoid binding business entities to EF Core types, HTTP request DTOs or provider-
 
 | Module | Owns | May call |
 |---|---|---|
-| Identity | Singleton instance, accounts, memberships, roles, administrative invitations, OTP challenges, planned password-recovery challenges, sessions, personal API tokens and email-delivery ports | Shared security primitives |
+| Identity | Singleton instance, accounts, memberships, roles, administrative invitations, OTP challenges, password-recovery challenges, sessions, personal API tokens and email-delivery ports | Shared security primitives |
 | Customers | Customer profiles and addresses | None for core rules |
 | Contacts | Contacts and customer association | Customers public application contracts |
 | Activities | Planned/completed visits and calls, timeline | Customers, Contacts contracts |
@@ -177,13 +177,15 @@ dictatia/
 - OTP verification, user creation, active `MEMBER` membership creation and invitation consumption execute in one PostgreSQL transaction. Concurrent submissions must produce at most one account and membership.
 - Administrative invitation and user-state operations require an active `ADMIN` membership and CSRF protection for browser writes. Membership deactivation and reactivation rotate the Identity security stamp to invalidate older sessions; active membership is revalidated on every protected request.
 
-### Planned password lifecycle extension (MVP-003.1)
+### Password lifecycle and account recovery (MVP-003.1)
 
-- Password recovery is a planned extension of the Identity module and does not reopen the completed MVP-003 acceptance criteria.
-- The extension must provide anonymous recovery requests with generic responses, an authenticated change-password operation and one-time recovery confirmation without exposing secrets in server-visible URLs, referrers, logs or API responses.
-- Recovery challenges remain owned by Identity. Their persistence, expiry, attempt limits, delivery failure handling and exact user transport are subject to the open decisions in `docs/planning/DECISIONS.md`.
-- A successful reset or password change rotates the Identity security stamp and does not automatically sign the user in. Existing active-membership revalidation and CSRF rules continue to apply.
-- No recovery endpoint is added to the authoritative OpenAPI contract until the open decisions are approved and the operation is implemented in a dedicated increment.
+- Identity owns `PasswordRecoveryChallenge` separately from invitation `OtpChallenge`. The recovery challenge stores only a purpose-bound HMAC digest, UTC lifecycle timestamps, bounded attempt/delivery metadata and concurrency state.
+- Password recovery uses a six-digit SMTP OTP on the normal application URL. No personalized link or secret token is placed in a URL, referrer, log or API response.
+- Syntactically valid requests return the exact generic `202 Accepted` response when within the applicable interval and quotas. Exhausted IP/email buckets return the same `429`/`rate_limited`/bounded `Retry-After` semantics for active, inactive and unknown emails.
+- Confirmation does not require `Idempotency-Key`. A normalized-email/advisory lock, PostgreSQL row lock, one-active-challenge constraint and consumed timestamp provide single-use behavior. Failed attempts commit atomically; successful password, security-stamp and challenge-consumption changes share one transaction.
+- The crypto component may be generalized only enough to add purpose separation while preserving pending invitation OTP verification and the persisted Data Protection-protected HMAC key.
+- All authenticated cookie requests use centralized security-stamp and active-membership validation. Password reset, password change, membership deactivation and membership reactivation reject older tickets. Successful reset or change does not automatically sign the user in.
+- Authenticated password change requires the current password. Disabled users, pending invitations and an uninitialized instance cannot use recovery. No post-change notification, outbox, worker, MFA, OAuth/OIDC or advanced session-management UI is introduced.
 
 ### Future integrations
 

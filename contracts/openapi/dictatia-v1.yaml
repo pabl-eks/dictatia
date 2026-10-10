@@ -9,8 +9,9 @@ info:
     The authoritative, incrementally expanded Dictatia API contract.
     MVP-002 adds the first-user bootstrap and fixed-duration browser-session
     authentication operations. MVP-003 adds administrative invitations,
-    email OTP registration and administrative user-state operations while
-    preserving the same global API conventions.
+    email OTP registration and administrative user-state operations. MVP-003.1
+    adds password recovery and authenticated password change through the same
+    global API conventions.
 servers:
   - url: /
     description: Current deployment
@@ -197,6 +198,101 @@ paths:
                 $ref: '#/components/schemas/AuthenticatedUser'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /api/v1/auth/password-recovery/request:
+    post:
+      operationId: requestPasswordRecovery
+      tags: [Authentication]
+      summary: Request a password-recovery OTP
+      description: >-
+        Accepts a syntactically valid email address without disclosing whether
+        it belongs to an existing, active or eligible account. Within the
+        configured limits the endpoint always returns the same 202 response;
+        an exhausted IP/email quota or request interval returns the same 429
+        response with a bounded Retry-After regardless of account state.
+        SMTP failures remain generic and do not disclose delivery state.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordRecoveryRequest'
+      responses:
+        '202':
+          description: Generic response for every syntactically valid request within the configured limits.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PasswordRecoveryRequested'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /api/v1/auth/password-recovery/confirm:
+    post:
+      operationId: confirmPasswordRecovery
+      tags: [Authentication]
+      summary: Confirm a password-recovery OTP
+      description: >-
+        Verifies a six-digit OTP and transactionally changes the password,
+        consumes the recovery challenge and rotates the security stamp. The
+        operation is single-use under PostgreSQL locking and constraints; no
+        Idempotency-Key is required. Repeated or concurrent confirmations
+        return the same generic failure without changing the password again.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordRecoveryConfirmationRequest'
+      responses:
+        '204':
+          description: The password was changed and previous browser sessions were invalidated; no session is issued.
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+        '422':
+          $ref: '#/components/responses/PasswordRecoveryUnavailable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /api/v1/auth/password/change:
+    post:
+      operationId: changePassword
+      tags: [Authentication]
+      summary: Change the authenticated user's password
+      description: The current password is required. On success the security stamp is rotated, older sessions are invalidated and the browser must return to the login screen; no automatic re-login is performed.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '204':
+          description: The password was changed and the current and older browser sessions were invalidated.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+        '422':
+          $ref: '#/components/responses/PasswordChangeFailure'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /api/v1/admin/invitations:
     post:
       operationId: createInvitation
@@ -474,6 +570,18 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+    PasswordRecoveryUnavailable:
+      description: The password-recovery request cannot be used. The response intentionally does not identify whether the account, challenge, code or expiry caused the failure.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    PasswordChangeFailure:
+      description: The current password or active authenticated account state was not accepted. The response does not disclose sensitive account details.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
     UserStateConflict:
       description: The requested user-state transition is not allowed by the membership policy.
       content:
@@ -717,6 +825,54 @@ components:
           type: string
           minLength: 1
           maxLength: 128
+    PasswordRecoveryRequest:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+    PasswordRecoveryConfirmationRequest:
+      type: object
+      additionalProperties: false
+      required: [email, code, newPassword]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+        code:
+          type: string
+          pattern: '^[0-9]{6}$'
+          minLength: 6
+          maxLength: 6
+        newPassword:
+          type: string
+          minLength: 12
+          maxLength: 128
+    ChangePasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword:
+          type: string
+          minLength: 1
+          maxLength: 128
+        newPassword:
+          type: string
+          minLength: 12
+          maxLength: 128
+    PasswordRecoveryRequested:
+      type: object
+      additionalProperties: false
+      required: [message]
+      properties:
+        message:
+          type: string
+          const: If the address is eligible, recovery instructions have been sent.
     AuthenticatedUser:
       type: object
       additionalProperties: false

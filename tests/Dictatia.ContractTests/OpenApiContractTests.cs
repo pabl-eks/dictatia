@@ -80,6 +80,64 @@ public sealed class OpenApiContractTests
         Assert.DoesNotContain("token", summaryProperties.Children.Keys.Select(key => key.ToString()), StringComparer.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void Mvp0031_contract_defines_password_recovery_and_change_without_confirmation_idempotency_key()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var components = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]);
+        var schemas = Assert.IsType<YamlMappingNode>(components[new YamlScalarNode("schemas")]);
+
+        foreach (var path in new[]
+                 {
+                     "/api/v1/auth/password-recovery/request",
+                     "/api/v1/auth/password-recovery/confirm",
+                     "/api/v1/auth/password/change"
+                 })
+        {
+            Assert.Contains(paths.Children.Keys, candidate => candidate.ToString() == path);
+        }
+
+        var requestOperation = Mapping(Mapping(paths, "/api/v1/auth/password-recovery/request"), "post");
+        Assert.Equal("requestPasswordRecovery", Scalar(requestOperation, "operationId"));
+        Assert.Contains(Sequence(requestOperation, "parameters").Children,
+            parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CsrfHeader");
+        Assert.NotNull(Mapping(Mapping(requestOperation, "responses"), "202"));
+        Assert.Equal(
+            "#/components/schemas/PasswordRecoveryRequest",
+            Scalar(Mapping(Mapping(Mapping(Mapping(requestOperation, "requestBody"), "content"), "application/json"), "schema"), "$ref"));
+
+        var confirmOperation = Mapping(Mapping(paths, "/api/v1/auth/password-recovery/confirm"), "post");
+        Assert.Equal("confirmPasswordRecovery", Scalar(confirmOperation, "operationId"));
+        var confirmParameters = Sequence(confirmOperation, "parameters");
+        Assert.Contains(confirmParameters.Children,
+            parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CsrfHeader");
+        Assert.DoesNotContain(confirmParameters.Children,
+            parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/IdempotencyKey");
+        Assert.NotNull(Mapping(Mapping(confirmOperation, "responses"), "204"));
+        Assert.Equal(
+            "#/components/schemas/PasswordRecoveryConfirmationRequest",
+            Scalar(Mapping(Mapping(Mapping(Mapping(confirmOperation, "requestBody"), "content"), "application/json"), "schema"), "$ref"));
+
+        var changeOperation = Mapping(Mapping(paths, "/api/v1/auth/password/change"), "post");
+        Assert.Equal("changePassword", Scalar(changeOperation, "operationId"));
+        var changeSecurity = Sequence(changeOperation, "security");
+        Assert.Contains(changeSecurity.Children,
+            requirement => Assert.IsType<YamlMappingNode>(requirement).Children.Keys.Any(key => key.ToString() == "cookieAuth"));
+        Assert.NotNull(Mapping(Mapping(changeOperation, "responses"), "204"));
+        Assert.Equal(
+            "#/components/schemas/ChangePasswordRequest",
+            Scalar(Mapping(Mapping(Mapping(Mapping(changeOperation, "requestBody"), "content"), "application/json"), "schema"), "$ref"));
+
+        var recoveryConfirmation = Mapping(schemas, "PasswordRecoveryConfirmationRequest");
+        var recoveryProperties = Mapping(recoveryConfirmation, "properties");
+        Assert.Equal("^[0-9]{6}$", Scalar(Mapping(recoveryProperties, "code"), "pattern"));
+        var requested = Mapping(schemas, "PasswordRecoveryRequested");
+        Assert.Equal(
+            "If the address is eligible, recovery instructions have been sent.",
+            Scalar(Mapping(Mapping(requested, "properties"), "message"), "const"));
+    }
+
     private static YamlMappingNode LoadContract()
     {
         var root = FindRepositoryRoot();
