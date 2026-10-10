@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/backend/Dictatia.Api/Dictatia.Api.csproj" />
+  <Project Path="tests/Dictatia.UnitTests/Dictatia.UnitTests.csproj" />
+  <Project Path="tests/Dictatia.IntegrationTests/Dictatia.IntegrationTests.csproj" />
+  <Project Path="tests/Dictatia.ContractTests/Dictatia.ContractTests.csproj" />
+</Solution>

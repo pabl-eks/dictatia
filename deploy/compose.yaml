@@ -1,0 +1,44 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: dictatia
+      POSTGRES_USER: dictatia
+      POSTGRES_PASSWORD: ${DICTATIA_DB_PASSWORD:-dictatia-dev-password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - dictatia-postgres-data:/var/lib/postgresql/data
+      - ./postgres/migrations/0001-infrastructure.sql:/docker-entrypoint-initdb.d/0001-infrastructure.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dictatia -d dictatia"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  api:
+    build:
+      context: ..
+      dockerfile: src/backend/Dictatia.Api/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=dictatia;Username=dictatia;Password=${DICTATIA_DB_PASSWORD:-dictatia-dev-password}
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: src/frontend/Dockerfile
+    environment:
+      VITE_API_PROXY_TARGET: http://api:8080
+    ports:
+      - "5173:5173"
+    depends_on:
+      - api
+
+volumes:
+  dictatia-postgres-data:
