@@ -1,6 +1,8 @@
 using Dictatia.Api.Identity.Application;
 using Dictatia.Api.Identity.Domain;
+using Dictatia.Api.Identity.Infrastructure.Security;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -63,7 +65,15 @@ public static class IdentityModule
             ? CookieSecurePolicy.SameAsRequest
             : CookieSecurePolicy.Always;
 
-        services.AddAuthentication(IdentityConstants.ApplicationScheme)
+        services.AddAuthentication(options =>
+            {
+                options.DefaultAuthenticateScheme = IntegrationAuthenticationDefaults.PolicyScheme;
+                options.DefaultChallengeScheme = IntegrationAuthenticationDefaults.PolicyScheme;
+            })
+            .AddPolicyScheme(IntegrationAuthenticationDefaults.PolicyScheme, "Dictatia cookie or integration bearer", options =>
+            {
+                options.ForwardDefaultSelector = IntegrationAuthenticationSchemeSelector.Select;
+            })
             .AddCookie(IdentityConstants.ApplicationScheme, options =>
             {
                 options.Cookie.Name = "dictatia.session";
@@ -83,9 +93,21 @@ public static class IdentityModule
                     context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     return Task.CompletedTask;
                 };
-            });
+            })
+            .AddScheme<AuthenticationSchemeOptions, IntegrationBearerAuthenticationHandler>(
+                IntegrationAuthenticationDefaults.AuthenticationScheme,
+                _ => { });
 
-        services.AddAuthorization();
+        services.AddAuthorization(options =>
+        {
+            options.AddPolicy(IntegrationAuthorizationPolicies.SelfRead, policy =>
+            {
+                policy.AddAuthenticationSchemes(IntegrationAuthenticationDefaults.AuthenticationScheme);
+                policy.RequireAuthenticatedUser();
+                policy.AddRequirements(new IntegrationPermissionRequirement(IntegrationPermissions.SelfRead));
+            });
+        });
+        services.AddSingleton<IAuthorizationHandler, IntegrationPermissionAuthorizationHandler>();
         services.AddAntiforgery(options =>
         {
             options.HeaderName = "X-CSRF-TOKEN";
@@ -104,6 +126,9 @@ public static class IdentityModule
         services.AddScoped<InvitationService>();
         services.AddScoped<InvitationEmailNotificationService>();
         services.AddScoped<InvitationCryptoService>();
+        services.AddScoped<IntegrationService>();
+        services.AddSingleton<IIntegrationCredentialSecretService, IntegrationCredentialSecretService>();
+        services.AddScoped<IIntegrationCredentialResolver, IntegrationCredentialResolver>();
         services.AddScoped<OtpService>();
         services.AddScoped<PasswordRecoveryService>();
         services.AddScoped<UserAdministrationService>();

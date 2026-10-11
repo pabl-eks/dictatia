@@ -12,6 +12,8 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
     public DbSet<Invitation> Invitations => Set<Invitation>();
     public DbSet<OtpChallenge> OtpChallenges => Set<OtpChallenge>();
     public DbSet<PasswordRecoveryChallenge> PasswordRecoveryChallenges => Set<PasswordRecoveryChallenge>();
+    public DbSet<Integration> Integrations => Set<Integration>();
+    public DbSet<IntegrationCredential> IntegrationCredentials => Set<IntegrationCredential>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -138,6 +140,74 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 .WithMany()
                 .HasForeignKey(challenge => challenge.UserId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<Integration>(entity =>
+        {
+            entity.ToTable("Integrations");
+            entity.HasKey(integration => integration.Id);
+            entity.Property(integration => integration.Identifier).HasMaxLength(100).IsRequired();
+            entity.Property(integration => integration.Name).HasMaxLength(120).IsRequired();
+            entity.Property(integration => integration.CreatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(integration => integration.DeactivatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(integration => integration.CreationIdempotencyKey).HasMaxLength(128).IsRequired();
+            entity.Property(integration => integration.CreationRequestFingerprint).HasMaxLength(128).IsRequired();
+            entity.Property(integration => integration.ConcurrencyToken).IsConcurrencyToken();
+            entity.HasIndex(integration => integration.Identifier)
+                .HasDatabaseName("UX_Integrations_Identifier")
+                .IsUnique();
+            entity.HasIndex(integration => new { integration.CreatedByUserId, integration.CreationIdempotencyKey })
+                .HasDatabaseName("UX_Integrations_CreationIdempotency")
+                .IsUnique();
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(integration => integration.CreatedByUserId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(integration => integration.DeactivatedByUserId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        builder.Entity<IntegrationCredential>(entity =>
+        {
+            entity.ToTable("IntegrationCredentials");
+            entity.HasKey(credential => credential.Id);
+            entity.Property(credential => credential.Name).HasMaxLength(120).IsRequired();
+            entity.Property(credential => credential.KeyId).HasMaxLength(64).IsRequired();
+            entity.Property(credential => credential.SecretHash).HasColumnType("bytea").HasMaxLength(32).IsRequired();
+            entity.Property(credential => credential.Permissions).HasColumnType("text[]").IsRequired();
+            entity.Property(credential => credential.CreatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(credential => credential.ExpiresAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(credential => credential.RevokedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(credential => credential.CreationIdempotencyKey).HasMaxLength(128).IsRequired();
+            entity.Property(credential => credential.CreationRequestFingerprint).HasMaxLength(128).IsRequired();
+            entity.Property(credential => credential.CreationOperation).HasMaxLength(64).IsRequired();
+            entity.Property(credential => credential.ConcurrencyToken).IsConcurrencyToken();
+            entity.HasIndex(credential => credential.KeyId)
+                .HasDatabaseName("UX_IntegrationCredentials_KeyId")
+                .IsUnique();
+            entity.HasIndex(credential => new
+            {
+                credential.IntegrationId,
+                credential.CreatedByUserId,
+                credential.CreationOperation,
+                credential.CreationIdempotencyKey
+            })
+                .HasDatabaseName("UX_IntegrationCredentials_CreationIdempotency")
+                .IsUnique();
+            entity.HasOne<Integration>()
+                .WithMany()
+                .HasForeignKey(credential => credential.IntegrationId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(credential => credential.CreatedByUserId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(credential => credential.RevokedByUserId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
     }
 }

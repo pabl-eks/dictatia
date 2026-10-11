@@ -1,6 +1,9 @@
 using Dictatia.Api.Infrastructure;
 using Dictatia.Api.Identity.Api;
 using Dictatia.Api.Identity.Infrastructure;
+using Microsoft.OpenApi;
+using Microsoft.AspNetCore.HttpOverrides;
+using System.Net;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -11,12 +14,98 @@ builder.Services.AddOpenApi("v1", options =>
     {
         document.Info.Title = "Dictatia API";
         document.Info.Version = "1.0.0";
+        var components = document.Components ??= new OpenApiComponents();
+        components.SecuritySchemes ??= new Dictionary<string, IOpenApiSecurityScheme>();
+        components.SecuritySchemes["cookieAuth"] = new OpenApiSecurityScheme
+        {
+            Type = SecuritySchemeType.ApiKey,
+            In = ParameterLocation.Cookie,
+            Name = "dictatia.session"
+        };
+        components.SecuritySchemes["bearerAuth"] = new OpenApiSecurityScheme
+        {
+            Type = SecuritySchemeType.Http,
+            Scheme = "bearer",
+            BearerFormat = "dtia_<key-id>.<secret>"
+        };
+
+        foreach (var (path, pathItem) in document.Paths)
+        {
+            if (pathItem is null)
+            {
+                continue;
+            }
+
+            var operations = pathItem.Operations;
+            if (operations is null)
+            {
+                continue;
+            }
+
+            foreach (var operation in operations.Values)
+            {
+                var scheme = path == "/api/v1/integrations/self"
+                    ? "bearerAuth"
+                    : path.StartsWith("/api/v1/admin/", StringComparison.Ordinal) ||
+                      path is "/api/v1/auth/me" or "/api/v1/auth/logout" or "/api/v1/auth/password/change"
+                        ? "cookieAuth"
+                        : null;
+                if (scheme is null)
+                {
+                    continue;
+                }
+
+                operation.Security =
+                [
+                    new OpenApiSecurityRequirement
+                    {
+                        [new OpenApiSecuritySchemeReference(scheme, document, null)] = []
+                    }
+                ];
+            }
+        }
+
         return Task.CompletedTask;
     });
 });
 builder.Services.AddHealthChecks()
     .AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"]);
 builder.Services.AddDictatiaIdentity(builder.Configuration, builder.Environment);
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    // Forwarded headers are ignored by default. They become effective only
+    // when the deployment explicitly lists the proxy IPs or CIDR networks
+    // that are allowed to send them.
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownProxies.Clear();
+    options.KnownIPNetworks.Clear();
+
+    foreach (var value in builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").GetChildren()
+                 .Select(child => child.Value!)
+                 .Where(value => !string.IsNullOrWhiteSpace(value)))
+    {
+        if (!IPAddress.TryParse(value, out var address))
+        {
+            throw new InvalidOperationException($"ForwardedHeaders:KnownProxies contains an invalid IP address: {value}");
+        }
+
+        options.KnownProxies.Add(address);
+    }
+
+    foreach (var value in builder.Configuration.GetSection("ForwardedHeaders:KnownNetworks").GetChildren()
+                 .Select(child => child.Value!)
+                 .Where(value => !string.IsNullOrWhiteSpace(value)))
+    {
+        try
+        {
+            options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse(value));
+        }
+        catch (FormatException exception)
+        {
+            throw new InvalidOperationException($"ForwardedHeaders:KnownNetworks contains an invalid CIDR network: {value}", exception);
+        }
+    }
+});
 
 builder.Logging.ClearProviders();
 builder.Logging.AddSimpleConsole(options =>
@@ -26,6 +115,11 @@ builder.Logging.AddSimpleConsole(options =>
 });
 
 var app = builder.Build();
+var hasExplicitForwardedHeaderTrust =
+    app.Configuration.GetSection("ForwardedHeaders:KnownProxies").GetChildren()
+        .Any(child => !string.IsNullOrWhiteSpace(child.Value)) ||
+    app.Configuration.GetSection("ForwardedHeaders:KnownNetworks").GetChildren()
+        .Any(child => !string.IsNullOrWhiteSpace(child.Value));
 
 if (builder.Configuration.GetValue("Database:ApplyMigrations", true))
 {
@@ -34,6 +128,20 @@ if (builder.Configuration.GetValue("Database:ApplyMigrations", true))
         .ApplyAsync(CancellationToken.None);
 }
 
+if (!hasExplicitForwardedHeaderTrust)
+{
+    // ASP.NET Core treats empty KnownProxies/KnownIPNetworks as unrestricted.
+    // Strip forwarded identity headers until an operator explicitly configures
+    // the proxy addresses or CIDR networks allowed to send them.
+    app.Use(async (context, next) =>
+    {
+        context.Request.Headers.Remove("X-Forwarded-For");
+        context.Request.Headers.Remove("X-Forwarded-Proto");
+        await next();
+    });
+}
+
+app.UseForwardedHeaders();
 app.UseMiddleware<CorrelationIdMiddleware>();
 app.UseMiddleware<SafeExceptionMiddleware>();
 app.UseAuthentication();
@@ -68,6 +176,7 @@ app.MapGet("/health/ready", HealthEndpointHandlers.GetReadiness)
     .ProducesProblem(StatusCodes.Status404NotFound);
 app.MapIdentityEndpoints();
 app.MapInvitationEndpoints();
+app.MapIntegrationEndpoints();
 
 if (app.Environment.IsEnvironment("Testing"))
 {

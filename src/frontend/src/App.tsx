@@ -1,10 +1,16 @@
-import { FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, useState } from 'react'
+import { FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
 type Screen = 'checking' | 'unavailable' | 'bootstrap' | 'login' | 'invite-request' | 'invite-accept' | 'password-recovery-request' | 'password-recovery-confirm' | 'change-password' | 'authenticated'
 type User = { id: string; email: string; displayName: string; role: 'ADMIN' | 'MEMBER' }
-type Problem = { code?: string; title?: string }
+type Problem = { code?: string; title?: string; detail?: string }
 type Invitation = { id: string; email: string; status: string; createdAtUtc: string; expiresAtUtc: string; lastOtpDeliveryStatus?: string | null; lastInvitationEmailAttemptAtUtc?: string | null; lastInvitationEmailDeliveryStatus?: 'PENDING' | 'SENT' | 'FAILED' | null }
 type AdminUser = { id: string; email: string; displayName: string; role: 'ADMIN' | 'MEMBER'; isActive: boolean }
+type IntegrationStatus = 'ACTIVE' | 'DEACTIVATED'
+type CredentialStatus = 'ACTIVE' | 'EXPIRED' | 'REVOKED'
+type Integration = { id: string; identifier: string; name: string; status: IntegrationStatus; createdAtUtc: string; deactivatedAtUtc: string | null }
+type IntegrationCredential = { id: string; integrationId: string; keyId: string; name: string; permissions: string[]; status: CredentialStatus; createdAtUtc: string; expiresAtUtc: string; revokedAtUtc: string | null }
+type IntegrationSecretResponse = { integration: Integration; credential: IntegrationCredential; secret: string | null; replayed: boolean }
+type PagedResponse<T> = { items: T[]; page: number; pageSize: number; totalCount: number }
 
 const genericOtpMessage = 'If the address has a valid invitation, a verification code has been sent.'
 
@@ -16,9 +22,18 @@ export default function App() {
   const [recoveryEmail, setRecoveryEmail] = useState('')
   const [invitations, setInvitations] = useState<Invitation[]>([])
   const [users, setUsers] = useState<AdminUser[]>([])
+  const [integrations, setIntegrations] = useState<Integration[]>([])
+  const [integrationsLoaded, setIntegrationsLoaded] = useState(false)
+  const [integrationPage, setIntegrationPage] = useState(1)
+  const [integrationTotalCount, setIntegrationTotalCount] = useState(0)
+  const [credentialsByIntegration, setCredentialsByIntegration] = useState<Record<string, IntegrationCredential[]>>({})
+  const [credentialPages, setCredentialPages] = useState<Record<string, number>>({})
+  const [credentialTotals, setCredentialTotals] = useState<Record<string, number>>({})
+  const [secretResponse, setSecretResponse] = useState<IntegrationSecretResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [emailSendingMessage, setEmailSendingMessage] = useState<string | null>(null)
+  const adminLoadStarted = useRef(false)
 
   const runEmailAction = async (label: string, action: () => Promise<Response>) => {
     setEmailSendingMessage(label)
@@ -60,6 +75,8 @@ export default function App() {
 
   useEffect(() => {
     if (screen !== 'authenticated' || user?.role !== 'ADMIN') return
+    if (adminLoadStarted.current) return
+    adminLoadStarted.current = true
     void loadAdministration()
   }, [screen, user?.role])
 
@@ -71,6 +88,7 @@ export default function App() {
       method: 'POST', credentials: 'include',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf.token, ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
+      cache: 'no-store',
     })
   }
 
@@ -88,7 +106,7 @@ export default function App() {
   const readProblem = async (response: Response) => {
     try {
       const problem = await response.json() as Problem
-      return problem.title ?? problem.code ?? `Request failed (${response.status}).`
+      return problem.detail ?? problem.title ?? problem.code ?? `Request failed (${response.status}).`
     } catch { return `Request failed (${response.status}).` }
   }
 
@@ -212,19 +230,109 @@ export default function App() {
     try {
       const response = await postWithCsrf('/api/v1/auth/logout')
       if (!response.ok) { setError(await readProblem(response)); return }
-      setUser(null); setScreen('login')
+      setUser(null); adminLoadStarted.current = false; setScreen('login')
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
   }
 
-  const loadAdministration = async () => {
+  const loadIntegrationCredentials = async (integration: Integration, page = credentialPages[integration.id] ?? 1) => {
+    try {
+      const response = await fetch(`/api/v1/admin/integrations/${integration.id}/credentials?page=${page}&pageSize=25`, { credentials: 'include', cache: 'no-store' })
+      if (!response.ok) return
+      const result = await response.json() as PagedResponse<IntegrationCredential>
+      setCredentialsByIntegration(previous => ({ ...previous, [integration.id]: result.items }))
+      setCredentialPages(previous => ({ ...previous, [integration.id]: result.page }))
+      setCredentialTotals(previous => ({ ...previous, [integration.id]: result.totalCount }))
+    } catch { setError('Integration credentials could not be loaded.') }
+  }
+
+  const loadIntegrations = async (page = integrationPage) => {
+    try {
+      const response = await fetch(`/api/v1/admin/integrations?page=${page}&pageSize=10`, { credentials: 'include', cache: 'no-store' })
+      if (!response.ok) { setIntegrationsLoaded(true); return }
+      const result = await response.json() as PagedResponse<Integration>
+      setIntegrations(result.items)
+      setIntegrationsLoaded(true)
+      setIntegrationPage(result.page)
+      setIntegrationTotalCount(result.totalCount)
+      setCredentialsByIntegration({})
+      setCredentialPages({})
+      setCredentialTotals({})
+      await Promise.all(result.items.map(integration => loadIntegrationCredentials(integration, 1)))
+    } catch { setError('Integration data could not be loaded.') }
+  }
+
+  const loadAdministration = async (page = integrationPage) => {
     try {
       const [invitationResponse, usersResponse] = await Promise.all([
-        fetch('/api/v1/admin/invitations?page=1&pageSize=25', { credentials: 'include' }),
-        fetch('/api/v1/admin/users?page=1&pageSize=25', { credentials: 'include' }),
+        fetch('/api/v1/admin/invitations?page=1&pageSize=25', { credentials: 'include', cache: 'no-store' }),
+        fetch('/api/v1/admin/users?page=1&pageSize=25', { credentials: 'include', cache: 'no-store' }),
       ])
-      if (invitationResponse.ok) setInvitations((await invitationResponse.json() as { items: Invitation[] }).items)
+      if (invitationResponse.ok) {
+        const invitationResult = await invitationResponse.json() as { items: Invitation[] }
+        setInvitations(invitationResult.items)
+      }
       if (usersResponse.ok) setUsers((await usersResponse.json() as { items: AdminUser[] }).items)
     } catch { setError('Administration data could not be loaded.') }
+  }
+
+  const createIntegration = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const formElement = event.currentTarget
+    const form = new FormData(formElement)
+    setError(null); setMessage(null)
+    try {
+      const response = await postWithCsrf('/api/v1/admin/integrations', {
+        identifier: form.get('identifier'),
+        name: form.get('name'),
+        credentialName: form.get('credentialName'),
+        permissions: ['integration.self.read'],
+        expiresInDays: Number(form.get('expiresInDays') || 365),
+      }, { 'Idempotency-Key': crypto.randomUUID() })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      const result = await response.json() as IntegrationSecretResponse
+      if (result.secret) setSecretResponse(result)
+      setMessage(result.replayed ? 'The integration already exists. Its secret cannot be shown again.' : 'The integration was created. Copy the secret now; it cannot be recovered later.')
+      formElement.reset()
+      await loadIntegrations()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
+  }
+
+  const createIntegrationCredential = async (integration: Integration, event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const formElement = event.currentTarget
+    const form = new FormData(formElement)
+    setError(null); setMessage(null)
+    try {
+      const response = await postWithCsrf(`/api/v1/admin/integrations/${integration.id}/credentials`, {
+        credentialName: form.get('credentialName'),
+        permissions: ['integration.self.read'],
+        expiresInDays: Number(form.get('expiresInDays') || 365),
+      }, { 'Idempotency-Key': crypto.randomUUID() })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      const result = await response.json() as IntegrationSecretResponse
+      if (result.secret) setSecretResponse(result)
+      setMessage(result.replayed ? 'The credential already exists. Its secret cannot be shown again.' : 'The credential was created. Copy the secret now; it cannot be recovered later.')
+      formElement.reset()
+      await loadIntegrationCredentials(integration, credentialPages[integration.id] ?? 1)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
+  }
+
+  const revokeIntegrationCredential = async (integration: Integration, credential: IntegrationCredential) => {
+    setError(null)
+    try {
+      const response = await postWithCsrf(`/api/v1/admin/integrations/${integration.id}/credentials/${credential.id}/revoke`)
+      if (!response.ok) { setError(await readProblem(response)); return }
+      await loadIntegrationCredentials(integration)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
+  }
+
+  const deactivateIntegration = async (integration: Integration) => {
+    setError(null)
+    try {
+      const response = await postWithCsrf(`/api/v1/admin/integrations/${integration.id}/deactivate`)
+      if (!response.ok) { setError(await readProblem(response)); return }
+      await loadIntegrations()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
   }
 
   const createInvitation = async (event: FormEvent<HTMLFormElement>) => {
@@ -289,10 +397,10 @@ export default function App() {
 
     if (screen === 'change-password') return <ChangePasswordForm onSubmit={submitPasswordChange} error={error} onBack={() => setScreen('authenticated')} />
 
-    return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Welcome, {user?.displayName}</h1><p className="lead">You are signed in as {user?.role}.</p>{message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}{user?.role === 'ADMIN' && <AdminPanel invitations={invitations} users={users} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} />}<div className="session-actions"><button type="button" onClick={() => setScreen('change-password')}>Change password</button><button type="button" onClick={() => void logout()}>Sign out</button></div></section></main>
+    return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Welcome, {user?.displayName}</h1><p className="lead">You are signed in as {user?.role}.</p>{message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}{user?.role === 'ADMIN' && <AdminPanel invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} />}<div className="session-actions"><button type="button" onClick={() => setScreen('change-password')}>Change password</button><button type="button" onClick={() => void logout()}>Sign out</button></div></section></main>
   }
 
-  return <>{renderContent()}{emailSendingMessage && <EmailSendingOverlay message={emailSendingMessage} />}</>
+  return <>{renderContent()}{emailSendingMessage && <EmailSendingOverlay message={emailSendingMessage} />}{secretResponse && <IntegrationSecretModal result={secretResponse} onClose={() => setSecretResponse(null)} />}</>
 }
 
 function EmailSendingOverlay({ message }: { message: string }) {
@@ -331,10 +439,80 @@ function ChangePasswordForm({ onSubmit, error, onBack }: { onSubmit: (event: For
   return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Change your password</h1><form className="auth-form" onSubmit={onSubmit}><label>Current password<input name="currentPassword" type="password" required minLength={1} maxLength={128} autoComplete="current-password" /></label><label>New password<input name="newPassword" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label><label>Retype new password<input name="confirmNewPassword" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label><button type="submit">Change password</button></form>{error && <p role="alert">{error}</p>}<button className="link-button" type="button" onClick={onBack}>Back</button></section></main>
 }
 
-function AdminPanel({ invitations, users, onCreate, onRevokeInvitation, onResendInvitation, onToggleUser }: { invitations: Invitation[]; users: AdminUser[]; onCreate: (event: FormEvent<HTMLFormElement>) => void; onRevokeInvitation: (invitation: Invitation) => void; onResendInvitation: (invitation: Invitation) => void; onToggleUser: (user: AdminUser) => void }) {
+function AdminPanel({ invitations, users, integrations, integrationsLoaded, integrationPage, integrationTotalCount, credentialsByIntegration, credentialPages, credentialTotals, onCreate, onRevokeInvitation, onResendInvitation, onToggleUser, onCreateIntegration, onCreateCredential, onRevokeCredential, onDeactivateIntegration, onLoadIntegrations, onLoadCredentials }: {
+  invitations: Invitation[]
+  users: AdminUser[]
+  integrations: Integration[]
+  integrationsLoaded: boolean
+  integrationPage: number
+  integrationTotalCount: number
+  credentialsByIntegration: Record<string, IntegrationCredential[]>
+  credentialPages: Record<string, number>
+  credentialTotals: Record<string, number>
+  onCreate: (event: FormEvent<HTMLFormElement>) => void
+  onRevokeInvitation: (invitation: Invitation) => void
+  onResendInvitation: (invitation: Invitation) => void
+  onToggleUser: (user: AdminUser) => void
+  onCreateIntegration: (event: FormEvent<HTMLFormElement>) => void
+  onCreateCredential: (integration: Integration, event: FormEvent<HTMLFormElement>) => void
+  onRevokeCredential: (integration: Integration, credential: IntegrationCredential) => void
+  onDeactivateIntegration: (integration: Integration) => void
+  onLoadIntegrations: (page: number) => void
+  onLoadCredentials: (integration: Integration, page: number) => void
+}) {
   const [now, setNow] = useState(Date.now())
+  const [expandedIntegrationId, setExpandedIntegrationId] = useState<string | null>(null)
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1_000); return () => window.clearInterval(timer) }, [])
-  return <div className="admin-panel"><h2>Administration</h2><form className="auth-form" onSubmit={onCreate}><label>Invite email<input name="email" type="email" required maxLength={320} autoComplete="email" /></label><button type="submit">Create invitation</button></form><h3>Invitations</h3><ul className="admin-list">{invitations.map(invitation => <li className="admin-list-item" key={invitation.id}><span className="admin-list-content">{invitation.email} - {invitation.status} - invitation email: {invitation.lastInvitationEmailDeliveryStatus ?? 'NOT_ATTEMPTED'}{isStalePending(invitation, now) && <><br /><small role="note">The result is unknown; resending may produce a duplicate email.</small></>}</span>{canResend(invitation, now) && <button className="admin-list-action" type="button" onClick={() => onResendInvitation(invitation)}>Resend invitation email</button>}{invitation.status === 'PENDING' && <button className="admin-list-action" type="button" onClick={() => onRevokeInvitation(invitation)}>Revoke</button>}</li>)}</ul><h3>Users</h3><ul className="admin-list">{users.map(member => <li className="admin-list-item" key={member.id}><span className="admin-list-content">{member.email} - {member.role}</span><button className="admin-list-action" type="button" onClick={() => onToggleUser(member)}>{member.isActive ? 'Deactivate' : 'Reactivate'}</button></li>)}</ul></div>
+  const integrationPageCount = Math.max(1, Math.ceil(integrationTotalCount / 10))
+  return <div className="admin-panel"><h2>Administration</h2><form className="auth-form" onSubmit={onCreate}><label>Invite email<input name="email" type="email" required maxLength={320} autoComplete="email" /></label><button type="submit">Create invitation</button></form><h3>Invitations</h3><ul className="admin-list">{invitations.map(invitation => <li className="admin-list-item" key={invitation.id}><span className="admin-list-content">{invitation.email} - {invitation.status} - invitation email: {invitation.lastInvitationEmailDeliveryStatus ?? 'NOT_ATTEMPTED'}{isStalePending(invitation, now) && <><br /><small role="note">The result is unknown; resending may produce a duplicate email.</small></>}</span>{canResend(invitation, now) && <button className="admin-list-action" type="button" onClick={() => onResendInvitation(invitation)}>Resend invitation email</button>}{invitation.status === 'PENDING' && <button className="admin-list-action" type="button" onClick={() => onRevokeInvitation(invitation)}>Revoke</button>}</li>)}</ul>
+
+    <h3>Integrations</h3>
+    <form className="auth-form integration-form" onSubmit={onCreateIntegration}>
+      <label>Integration identifier<input name="identifier" required minLength={1} maxLength={100} pattern="[a-z0-9][a-z0-9._-]*" placeholder="erp-production" /></label>
+      <label>Integration name<input name="name" required minLength={1} maxLength={120} placeholder="ERP production" /></label>
+      <label>First credential name<input name="credentialName" required minLength={1} maxLength={120} placeholder="ERP API key" /></label>
+      <label>Expires in days<input name="expiresInDays" type="number" required min={1} max={1825} defaultValue={365} /></label>
+      <label className="checkbox-label"><input name="permission" type="checkbox" checked readOnly /> <span>integration.self.read</span></label>
+      <button type="submit">Create integration</button>
+    </form>
+    {!integrationsLoaded ? <button type="button" className="admin-list-action load-integrations" onClick={() => onLoadIntegrations(1)}>Load integrations</button> : integrations.length === 0 ? <p className="admin-empty">No integrations registered.</p> : <ul className="admin-list integration-list">{integrations.map(integration => {
+      const credentials = credentialsByIntegration[integration.id] ?? []
+      const credentialPage = credentialPages[integration.id] ?? 1
+      const credentialPageCount = Math.max(1, Math.ceil((credentialTotals[integration.id] ?? credentials.length) / 25))
+      const expanded = expandedIntegrationId === integration.id
+      return <li className="admin-list-item integration-item" key={integration.id}>
+        <div className="admin-list-content"><strong>{integration.name}</strong><br /><small>{integration.identifier} · {integration.status}</small><br /><small>Created {formatDate(integration.createdAtUtc)}</small>{integration.deactivatedAtUtc && <><br /><small>Deactivated {formatDate(integration.deactivatedAtUtc)}</small></>}</div>
+        <div className="integration-actions">
+          <button className="admin-list-action" type="button" onClick={() => setExpandedIntegrationId(expanded ? null : integration.id)}>{expanded ? 'Hide credentials' : 'View credentials'}</button>
+          {integration.status === 'ACTIVE' && <button className="admin-list-action danger-action" type="button" onClick={() => onDeactivateIntegration(integration)}>Deactivate integration</button>}
+        </div>
+        {expanded && <div className="integration-details"><h4>Credentials</h4><form className="auth-form credential-form" onSubmit={event => onCreateCredential(integration, event)}><label>Credential name<input name="credentialName" required minLength={1} maxLength={120} /></label><label>Expires in days<input name="expiresInDays" type="number" required min={1} max={1825} defaultValue={365} /></label><label className="checkbox-label"><input name="permission" type="checkbox" checked readOnly /> <span>integration.self.read</span></label><button type="submit" disabled={integration.status !== 'ACTIVE'}>Create credential</button></form>{credentials.length === 0 ? <p className="admin-empty">No credentials found.</p> : <ul className="admin-list">{credentials.map(credential => <li className="admin-list-item" key={credential.id}><span className="admin-list-content"><strong>{credential.name}</strong><br /><small>{credential.keyId} · {credential.status} · expires {formatDate(credential.expiresAtUtc)}</small><br /><small>{credential.permissions.join(', ')}</small></span>{credential.status === 'ACTIVE' && integration.status === 'ACTIVE' && <button className="admin-list-action danger-action" type="button" onClick={() => onRevokeCredential(integration, credential)}>Revoke credential</button>}</li>)}</ul>}{credentialPageCount > 1 && <Pagination page={credentialPage} pageCount={credentialPageCount} onPageChange={page => onLoadCredentials(integration, page)} />}</div>}
+      </li>
+    })}</ul>}
+    {integrationPageCount > 1 && <Pagination page={integrationPage} pageCount={integrationPageCount} onPageChange={onLoadIntegrations} />}
+
+    <h3>Users</h3><ul className="admin-list">{users.map(member => <li className="admin-list-item" key={member.id}><span className="admin-list-content">{member.email} - {member.role}</span><button className="admin-list-action" type="button" onClick={() => onToggleUser(member)}>{member.isActive ? 'Deactivate' : 'Reactivate'}</button></li>)}</ul></div>
+}
+
+function Pagination({ page, pageCount, onPageChange }: { page: number; pageCount: number; onPageChange: (page: number) => void }) {
+  return <nav className="pagination" aria-label="Pagination"><button type="button" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" disabled={page >= pageCount} onClick={() => onPageChange(page + 1)}>Next</button></nav>
+}
+
+function IntegrationSecretModal({ result, onClose }: { result: IntegrationSecretResponse; onClose: () => void }) {
+  const [copied, setCopied] = useState(false)
+  if (!result.secret) return null
+  const copySecret = async () => {
+    try {
+      await navigator.clipboard.writeText(result.secret as string)
+      setCopied(true)
+    } catch { setCopied(false) }
+  }
+  return <div className="secret-overlay" role="dialog" aria-modal="true" aria-labelledby="secret-title"><div className="secret-dialog"><h2 id="secret-title">Credential secret — copy it now</h2><p>This secret is shown only once. It cannot be recovered after closing this window.</p><output className="secret-value" aria-label="Generated API key">{result.secret}</output><div className="secret-actions"><button type="button" onClick={() => void copySecret()}>Copy secret</button><button type="button" onClick={onClose}>Close</button></div>{copied && <p role="status">Secret copied to the clipboard.</p>}</div></div>
+}
+
+function formatDate(value: string) {
+  const date = new Date(value)
+  return Number.isNaN(date.valueOf()) ? value : date.toLocaleString()
 }
 
 function isStalePending(invitation: Invitation, now: number) {

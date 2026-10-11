@@ -280,7 +280,7 @@ describe('App', () => {
     render(<App />)
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Admin' })).toBeInTheDocument())
-    expect(screen.getByRole('note')).toHaveTextContent('resending may produce a duplicate email')
+    await waitFor(() => expect(screen.getByRole('note')).toHaveTextContent('resending may produce a duplicate email'))
     expect(screen.getByRole('button', { name: 'Resend invitation email' })).toBeInTheDocument()
   })
 

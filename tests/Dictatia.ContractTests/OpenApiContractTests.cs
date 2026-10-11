@@ -150,6 +150,56 @@ public sealed class OpenApiContractTests
             Scalar(Mapping(Mapping(requested, "properties"), "message"), "const"));
     }
 
+    [Fact]
+    public void Mvp004_contract_exposes_only_the_approved_identity_surface()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var components = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]);
+        var securitySchemes = Mapping(components, "securitySchemes");
+
+        foreach (var path in new[]
+                 {
+                     "/api/v1/admin/integrations",
+                     "/api/v1/admin/integrations/{integrationId}/credentials",
+                     "/api/v1/admin/integrations/{integrationId}/credentials/{credentialId}/revoke",
+                     "/api/v1/admin/integrations/{integrationId}/deactivate",
+                     "/api/v1/integrations/self"
+                 })
+        {
+            Assert.Contains(paths.Children.Keys, candidate => candidate.ToString() == path);
+        }
+
+        Assert.Contains(securitySchemes.Children.Keys, key => key.ToString() == "bearerAuth");
+        Assert.DoesNotContain(paths.Children.Keys, candidate => candidate.ToString().Contains("rotate", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(paths.Children.Keys, candidate => candidate.ToString().Contains("reactivate", StringComparison.OrdinalIgnoreCase));
+
+        var selfOperation = Mapping(Mapping(paths, "/api/v1/integrations/self"), "get");
+        var selfSecurity = Sequence(selfOperation, "security");
+        Assert.Contains(selfSecurity.Children, requirement => Assert.IsType<YamlMappingNode>(requirement).Children.Keys.Any(key => key.ToString() == "bearerAuth"));
+
+        var createOperation = Mapping(Mapping(paths, "/api/v1/admin/integrations"), "post");
+        var createSecurity = Sequence(createOperation, "security");
+        Assert.Contains(createSecurity.Children, requirement => Assert.IsType<YamlMappingNode>(requirement).Children.Keys.Any(key => key.ToString() == "cookieAuth"));
+        Assert.DoesNotContain(createSecurity.Children, requirement => Assert.IsType<YamlMappingNode>(requirement).Children.Keys.Any(key => key.ToString() == "bearerAuth"));
+
+        foreach (var operation in new[]
+                 {
+                     Mapping(Mapping(paths, "/api/v1/admin/integrations"), "get"),
+                     Mapping(Mapping(paths, "/api/v1/admin/integrations/{integrationId}/credentials"), "get")
+                 })
+        {
+            var responses = Mapping(operation, "responses");
+            Assert.Equal(
+                "#/components/responses/RateLimited",
+                Scalar(Assert.IsType<YamlMappingNode>(responses[new YamlScalarNode("429")]), "$ref"));
+        }
+
+        var rateLimited = Mapping(Mapping(components, "responses"), "RateLimited");
+        var retryAfter = Mapping(Mapping(rateLimited, "headers"), "Retry-After");
+        Assert.Equal("integer", Scalar(Mapping(retryAfter, "schema"), "type"));
+    }
+
     private static YamlMappingNode LoadContract()
     {
         var root = FindRepositoryRoot();

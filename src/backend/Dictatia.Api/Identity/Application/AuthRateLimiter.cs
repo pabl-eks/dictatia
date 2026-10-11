@@ -4,7 +4,8 @@ namespace Dictatia.Api.Identity.Application;
 
 public sealed class AuthRateLimiter(IMemoryCache cache)
 {
-    private static readonly TimeSpan Window = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan AdministrativeWindow = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan TechnicalWindow = TimeSpan.FromMinutes(1);
 
     public RateLimitDecision TryConsume(
         string operation,
@@ -12,35 +13,102 @@ public sealed class AuthRateLimiter(IMemoryCache cache)
         string? normalizedIdentity,
         int ipLimit = 30,
         int identityLimit = 5)
+        => TryConsumeWindow(
+            $"auth:{operation}",
+            remoteIp,
+            normalizedIdentity,
+            AdministrativeWindow,
+            ipLimit,
+            identityLimit);
+
+    /// <summary>
+    /// Administrative management limits use separate buckets for the active
+    /// administrator and source IP. The operation name keeps creation,
+    /// listing, revocation and deactivation scopes independent.
+    /// </summary>
+    public RateLimitDecision TryConsumeAdministrative(
+        string operation,
+        string remoteIp,
+        string administratorIdentity)
+        => TryConsumeWindow(
+            $"admin:{operation}",
+            remoteIp,
+            administratorIdentity,
+            AdministrativeWindow,
+            ipLimit: 20,
+            identityLimit: 5);
+
+    /// <summary>
+    /// Consume the bounded source-IP bucket before looking up a technical
+    /// credential. Unknown and malformed credentials must never create a
+    /// cache bucket keyed by attacker-controlled key ids.
+    /// </summary>
+    public RateLimitDecision TryConsumeIntegrationIp(string operation, string remoteIp)
+        => TryConsumeWindow(
+            $"integration:{operation}",
+            remoteIp,
+            normalizedIdentity: null,
+            TechnicalWindow,
+            ipLimit: 120,
+            identityLimit: 0);
+
+    /// <summary>
+    /// Consume the credential bucket only after the credential has been
+    /// resolved successfully. The key id is therefore an existing bounded
+    /// resource identifier, never an arbitrary failed token value.
+    /// </summary>
+    public RateLimitDecision TryConsumeIntegrationCredential(string operation, string credentialKeyId)
     {
-        var ipBucket = GetBucket($"auth:{operation}:ip:{remoteIp}");
+        var bucket = GetBucket($"integration:{operation}:credential:{credentialKeyId}", TechnicalWindow);
+        lock (bucket)
+        {
+            return ConsumeIfAvailable([(bucket, 60)], TechnicalWindow);
+        }
+    }
+
+    private RateLimitDecision TryConsumeWindow(
+        string operation,
+        string remoteIp,
+        string? normalizedIdentity,
+        TimeSpan window,
+        int ipLimit,
+        int identityLimit)
+    {
+        var ipBucket = GetBucket($"auth:{operation}:ip:{remoteIp}", window);
         var identityBucket = normalizedIdentity is null
             ? null
-            : GetBucket($"auth:{operation}:identity:{normalizedIdentity}");
+            : GetBucket($"auth:{operation}:identity:{normalizedIdentity}", window);
 
         lock (ipBucket)
         {
             if (identityBucket is null)
             {
-                return ConsumeIfAvailable([(ipBucket, ipLimit)]);
+                return ConsumeIfAvailable([(ipBucket, ipLimit)], window);
             }
 
             lock (identityBucket)
             {
-                return ConsumeIfAvailable([(ipBucket, ipLimit), (identityBucket, identityLimit)]);
+                return ConsumeIfAvailable([(ipBucket, ipLimit), (identityBucket, identityLimit)], window);
             }
         }
     }
 
-    private Bucket GetBucket(string key) => cache.GetOrCreate(key, entry =>
+    private Bucket GetBucket(string key, TimeSpan window) => cache.GetOrCreate(key, entry =>
     {
-        entry.AbsoluteExpirationRelativeToNow = Window;
+        entry.AbsoluteExpirationRelativeToNow = window;
         entry.Size = 1;
         return new Bucket();
     })!;
 
-    private static RateLimitDecision ConsumeIfAvailable((Bucket Bucket, int Limit)[] buckets)
+    private static RateLimitDecision ConsumeIfAvailable(
+        (Bucket Bucket, int Limit)[] buckets,
+        TimeSpan window = default)
     {
+        if (window == default)
+        {
+            window = AdministrativeWindow;
+        }
+
         var retryAfter = 0;
         foreach (var (bucket, limit) in buckets)
         {
@@ -55,7 +123,7 @@ public sealed class AuthRateLimiter(IMemoryCache cache)
             return new RateLimitDecision(false, retryAfter);
         }
 
-        var expiresAtUtc = DateTime.UtcNow.Add(Window);
+        var expiresAtUtc = DateTime.UtcNow.Add(window);
         foreach (var (bucket, _) in buckets)
         {
             bucket.Count++;
