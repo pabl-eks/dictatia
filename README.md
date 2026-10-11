@@ -53,10 +53,10 @@ deploy/postgres/migrations/  Ordered foundation SQL migrations
 ## Getting started
 Prerequisites: .NET SDK 10, Node.js 24/npm 11 and Docker Desktop with Compose.
 
-For a local stack, copy `.env.example` to `.env`, replace the development database password, and run:
+For a local stack, copy `.env.example` to `.env`, replace the development database password, and run. The explicit `--env-file` keeps the persisted PostgreSQL password and the API connection string aligned when the Compose file is under `deploy/`:
 
 ```powershell
-docker compose -f deploy/compose.yaml up --build
+docker compose --env-file .env -f deploy/compose.yaml up --build
 ```
 
 The frontend is available at `http://localhost:5173`; API liveness, readiness and the generated development contract are available at `/health/live`, `/health/ready` and `/openapi/v1.json`. On a fresh database the frontend exposes the one-time administrator bootstrap; after initialization it exposes browser login, administrative invitations and public email-OTP registration from the normal sign-in page. State-changing browser requests obtain a token from `/api/v1/auth/csrf` and send it in `X-CSRF-TOKEN`. Bootstrap is permanently closed after the singleton instance is initialized.
