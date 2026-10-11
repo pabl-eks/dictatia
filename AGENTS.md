@@ -8,7 +8,7 @@ For every task: (1) state the smallest vertical slice and acceptance criteria; (
 
 Never commit credentials, real recordings, personal data or `.env`. Never let LLM output directly mutate persisted CRM data. Avoid new frameworks, queues, services, abstractions or projects without a demonstrated requirement. Keep documentation in sync with decisions.
 
-Dictatia is a single-workspace collaborative CRM. The first user atomically bootstraps the instance as Owner/Admin; later users join through Admin-issued, time-limited, single-use invitations. Customers and contacts are shared workspace records, not private user-owned records. Enforce active membership, role and token scope server-side; preserve creator/modifier/responsible-user attribution and optimistic concurrency. Members may create and update shared CRM data, while user administration, instance settings and hard deletion remain Admin-only.
+Dictatia is a single-workspace collaborative CRM. The first user atomically bootstraps the instance as Owner/Admin; later users join through Admin-issued, time-limited, single-use invitations. Customers and contacts are shared workspace records, not private user-owned records. Enforce active membership, role and integration permission server-side; preserve creator/modifier/responsible-user attribution and optimistic concurrency. Technical integration credentials are independent from ASP.NET Identity users and never imply an administrative role. Members may create and update shared CRM data, while user administration, instance settings and hard deletion remain Admin-only.
 
 ## Project Documentation and Architectural Governance
 
@@ -19,7 +19,7 @@ Before proposing, designing, implementing or refactoring functionality, consult 
 - Follow API First, modular monolith, Clean Architecture dependency direction, pragmatic SOLID, Security by Design, automated testing and simplicity.
 - Do not implement V1/V2 features during MVP unless explicitly requested.
 - Update and review `contracts/openapi/dictatia-v1.yaml` before API endpoint implementation; use the same secured API for first-party and third-party clients.
-- Preserve module boundaries and object-level authorization through active workspace membership, role and token scopes. Never persist AI-proposed changes without user confirmation.
+- Preserve module boundaries and object-level authorization through active workspace membership, role and integration permissions. Never persist AI-proposed changes without user confirmation; integration credentials cannot perform that confirmation.
 - Avoid speculative frameworks, layers, services, patterns or abstractions.
 
 ### Incremental development and human approval

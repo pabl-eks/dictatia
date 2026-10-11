@@ -11,7 +11,10 @@ info:
     authentication operations. MVP-003 adds administrative invitations,
     email OTP registration and administrative user-state operations. MVP-003.1
     adds password recovery and authenticated password change through the same
-    global API conventions.
+    global API conventions. MVP-004 adds Admin-managed inbound integration
+    identities and Bearer-authenticated technical-identity verification. CRM
+    resource permissions are added only by the increments that introduce those
+    resources.
 servers:
   - url: /
     description: Current deployment
@@ -24,6 +27,8 @@ tags:
     description: Administrative invitations and public email OTP registration
   - name: Users
     description: Administrative user activation and deactivation
+  - name: Integrations
+    description: Administrative integration credentials and technical identity verification
 paths:
   /health/live:
     get:
@@ -487,6 +492,286 @@ paths:
           $ref: '#/components/responses/UserStateConflict'
         '422':
           $ref: '#/components/responses/ValidationProblem'
+  /api/v1/admin/integrations:
+    post:
+      operationId: createIntegration
+      tags: [Integrations]
+      summary: Create an external integration and its first credential
+      description: >-
+        Creates a technical integration and one initial credential in one
+        transaction. The operation requires an active Admin browser session,
+        the X-CSRF-TOKEN header and Idempotency-Key. The generated secret is
+        returned only in the first response. A replay with the same scoped key
+        and request fingerprint returns the existing metadata with secret null;
+        reusing the key for a different request returns 409 Conflict. A
+        valid Bearer credential is not accepted for this administrative
+        operation.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IntegrationIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateIntegrationRequest'
+      responses:
+        '201':
+          description: The integration and its first credential were created; the secret is shown once.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationCredentialSecretResponse'
+        '200':
+          description: The idempotency key replayed an existing creation; secret is null.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationCredentialSecretResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/IntegrationConflict'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    get:
+      operationId: listIntegrations
+      tags: [Integrations]
+      summary: List integrations
+      description: >-
+        Returns a stable, bounded list for an active Admin browser session.
+        Secrets and hashes are never included. Results are ordered by
+        createdAtUtc descending and id descending. The operation is
+        cookie-authenticated; Bearer credentials cannot use the administrative
+        surface.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: A stable, bounded integration list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+  /api/v1/admin/integrations/{integrationId}/credentials:
+    get:
+      operationId: listIntegrationCredentials
+      tags: [Integrations]
+      summary: List safe credential metadata for an integration
+      description: >-
+        Lists credentials without secrets or hashes for an active Admin. The
+        result is stable and paginated. A credential's status is derived from
+        revokedAtUtc and expiresAtUtc; integration deactivation is reported
+        separately and makes every credential unusable.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IntegrationId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: A stable, bounded credential list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationCredentialListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+    post:
+      operationId: createIntegrationCredential
+      tags: [Integrations]
+      summary: Create an additional credential for an integration
+      description: >-
+        Creates a credential with an immutable expiration between 1 and 1,825
+        days, defaulting to 365 days, and an explicit allowlisted permission
+        set. The operation requires an active Admin browser session, CSRF and
+        Idempotency-Key scoped to the Admin, operation and integration. The
+        secret is returned only in the first response. A matching replay
+        returns secret null; a reused key with a different request conflicts.
+        There is no rotation endpoint: operational replacement is create,
+        configure and revoke. A valid Bearer credential is not accepted here.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IntegrationId'
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IntegrationIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateIntegrationCredentialRequest'
+      responses:
+        '201':
+          description: The credential was created; the secret is shown once.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationCredentialSecretResponse'
+        '200':
+          description: The idempotency key replayed an existing creation; secret is null.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationCredentialSecretResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IntegrationConflict'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /api/v1/admin/integrations/{integrationId}/credentials/{credentialId}/revoke:
+    post:
+      operationId: revokeIntegrationCredential
+      tags: [Integrations]
+      summary: Revoke an integration credential
+      description: >-
+        Revocation is immediate and terminal. Repeating the operation for an
+        already revoked credential returns the current metadata successfully
+        and makes no additional mutation. A stale concurrent mutation may
+        return 409 Conflict. This operation requires an active Admin browser
+        session and CSRF; Bearer credentials cannot call it.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IntegrationId'
+        - $ref: '#/components/parameters/CredentialId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: The credential is revoked or was already revoked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationCredentialMetadata'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IntegrationConflict'
+  /api/v1/admin/integrations/{integrationId}/deactivate:
+    post:
+      operationId: deactivateIntegration
+      tags: [Integrations]
+      summary: Deactivate an integration
+      description: >-
+        Deactivation is terminal in MVP-004 and immediately invalidates all
+        credentials owned by the integration. Repeating the operation for an
+        already deactivated integration returns the current representation
+        successfully without another mutation. There is no reactivation
+        endpoint. A stale concurrent mutation may return 409 Conflict. This
+        operation requires an active Admin browser session and CSRF; Bearer
+        credentials cannot call it.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IntegrationId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: The integration is deactivated or was already deactivated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IntegrationConflict'
+  /api/v1/integrations/self:
+    get:
+      operationId: getIntegrationSelf
+      tags: [Integrations]
+      summary: Verify the current technical integration identity
+      description: >-
+        Accepts only a valid Authorization: Bearer credential with the
+        integration.self.read permission. Cookie authentication is not
+        accepted by this endpoint. A malformed, unknown, expired, revoked or
+        integration-deactivated credential returns the same generic 401
+        response and cannot fall back to a valid cookie. Valid technical
+        requests are limited to 60 requests per credential per minute and 120
+        requests per source IP per minute; malformed or unknown credentials
+        consume only the bounded IP bucket. The response contains no secret or
+        hash and does not persist LastUsedAtUtc in MVP-004.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The authenticated technical identity and effective permission.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationSelfResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /api/v1/auth/invitations/otp/request:
     post:
       operationId: requestInvitationOtp
@@ -564,6 +849,15 @@ components:
         type: string
         minLength: 16
         maxLength: 128
+    IntegrationIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated key scoped to the authenticated Admin, operation, target integration when applicable and canonical non-secret request fingerprint. Reusing a key with a different request conflicts; a replay never re-exposes a secret.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
     InvitationId:
       name: invitationId
       in: path
@@ -573,6 +867,20 @@ components:
         format: uuid
     UserId:
       name: userId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IntegrationId:
+      name: integrationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CredentialId:
+      name: credentialId
       in: path
       required: true
       schema:
@@ -646,6 +954,12 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+    IntegrationConflict:
+      description: The integration operation conflicts with an existing identifier, idempotency fingerprint or concurrent state transition.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
     Unauthorized:
       description: Authentication is required or the active membership is not valid.
       content:
@@ -698,7 +1012,206 @@ components:
       type: apiKey
       in: cookie
       name: dictatia.session
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: dtia_<key-id>.<secret>
   schemas:
+    CreateIntegrationRequest:
+      type: object
+      additionalProperties: false
+      required: [identifier, name, credentialName, permissions]
+      properties:
+        identifier:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: '^[a-z0-9][a-z0-9._-]*$'
+          description: Stable operator-chosen identifier for the external application or environment.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        credentialName:
+          type: string
+          minLength: 1
+          maxLength: 120
+        permissions:
+          type: array
+          minItems: 1
+          maxItems: 8
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/IntegrationPermission'
+        expiresInDays:
+          type: integer
+          minimum: 1
+          maximum: 1825
+          default: 365
+          description: Credential lifetime from creation. The resulting expiration is immutable.
+    CreateIntegrationCredentialRequest:
+      type: object
+      additionalProperties: false
+      required: [credentialName, permissions]
+      properties:
+        credentialName:
+          type: string
+          minLength: 1
+          maxLength: 120
+        permissions:
+          type: array
+          minItems: 1
+          maxItems: 8
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/IntegrationPermission'
+        expiresInDays:
+          type: integer
+          minimum: 1
+          maximum: 1825
+          default: 365
+          description: Credential lifetime from creation. The resulting expiration is immutable.
+    IntegrationPermission:
+      type: string
+      enum: [integration.self.read]
+      description: The only permission implemented by MVP-004. Resource permissions are added with their resource increment.
+    IntegrationSummary:
+      type: object
+      additionalProperties: false
+      required: [id, identifier, name, status, createdAtUtc, deactivatedAtUtc]
+      properties:
+        id:
+          type: string
+          format: uuid
+        identifier:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+          enum: [ACTIVE, DEACTIVATED]
+        createdAtUtc:
+          type: string
+          format: date-time
+        deactivatedAtUtc:
+          type: [string, 'null']
+          format: date-time
+    IntegrationCredentialMetadata:
+      type: object
+      additionalProperties: false
+      required: [id, integrationId, keyId, name, permissions, status, createdAtUtc, expiresAtUtc, revokedAtUtc]
+      properties:
+        id:
+          type: string
+          format: uuid
+        integrationId:
+          type: string
+          format: uuid
+        keyId:
+          type: string
+          description: Public key identifier embedded in the API key; not a secret.
+        name:
+          type: string
+        permissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/IntegrationPermission'
+        status:
+          type: string
+          enum: [ACTIVE, EXPIRED, REVOKED]
+        createdAtUtc:
+          type: string
+          format: date-time
+        expiresAtUtc:
+          type: string
+          format: date-time
+        revokedAtUtc:
+          type: [string, 'null']
+          format: date-time
+    IntegrationCredentialSecretResponse:
+      type: object
+      additionalProperties: false
+      required: [integration, credential, secret, replayed]
+      properties:
+        integration:
+          $ref: '#/components/schemas/IntegrationSummary'
+        credential:
+          $ref: '#/components/schemas/IntegrationCredentialMetadata'
+        secret:
+          type: [string, 'null']
+          pattern: '^dtia_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$'
+          description: The complete API key, returned only for the first successful request and null for an idempotent replay.
+        replayed:
+          type: boolean
+    IntegrationListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, totalCount]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/IntegrationSummary'
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        totalCount:
+          type: integer
+          minimum: 0
+    IntegrationCredentialListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, totalCount]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/IntegrationCredentialMetadata'
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        totalCount:
+          type: integer
+          minimum: 0
+    IntegrationSelfResponse:
+      type: object
+      additionalProperties: false
+      required: [integrationId, integrationIdentifier, integrationName, integrationStatus, credentialId, credentialStatus, permissions, createdAtUtc, expiresAtUtc]
+      properties:
+        integrationId:
+          type: string
+          format: uuid
+        integrationIdentifier:
+          type: string
+        integrationName:
+          type: string
+        integrationStatus:
+          type: string
+          enum: [ACTIVE, DEACTIVATED]
+        credentialId:
+          type: string
+          format: uuid
+        credentialStatus:
+          type: string
+          enum: [ACTIVE, EXPIRED, REVOKED]
+        permissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/IntegrationPermission'
+        createdAtUtc:
+          type: string
+          format: date-time
+        expiresAtUtc:
+          type: string
+          format: date-time
     CreateInvitationRequest:
       type: object
       additionalProperties: false

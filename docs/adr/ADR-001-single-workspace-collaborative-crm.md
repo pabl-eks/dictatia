@@ -20,7 +20,7 @@ Each self-hosted deployment contains exactly one shared CRM workspace.
 - Creation, modification, responsibility, assignment, visibility and authorization are distinct concepts. Relevant records retain creator, modifier, responsible and confirming-user attribution.
 - An assigned commercial representative expresses responsibility but does not automatically restrict visibility.
 - The data model contains a singleton instance and memberships. Business tables do not receive a speculative WorkspaceId column.
-- Server-side active-membership, role and personal API-token scope checks protect every applicable endpoint and ID-based lookup.
+- Server-side active-membership, role and integration-permission checks protect every applicable endpoint and ID-based lookup. Technical integration credentials are independent from personal users and never imply an administrative role.
 - Collaborative edits use optimistic concurrency where lost updates matter.
 - AI jobs, drafts, search and future retrieval follow the same authorization rules as their source CRM records. AI changes require an authorized human confirmation and record the confirming user.
 
@@ -37,7 +37,7 @@ Costs and limitations:
 
 - Concurrent editing and destructive operations require explicit policies and tests.
 - A single deployment cannot host isolated customer organizations.
-- Personal API tokens must combine actor role with least-privilege scopes.
+- Inbound integration credentials must combine explicit per-credential permissions with resource authorization; their lifecycle and Bearer/cookie authentication details are defined by the approved MVP-004 documentation and technical plan.
 - A future multi-tenant product would require a new ADR and a deliberate data migration.
 
 ## Alternatives considered
@@ -59,7 +59,7 @@ Rejected because record ownership, attribution and authorization choices made fo
 - Do not use OwnerUserId as a universal isolation mechanism.
 - Do not infer authorization from CreatedByUserId, UpdatedByUserId or ResponsibleUserId.
 - Keep Admin-only operations explicit in application use cases and OpenAPI documentation.
-- Test collaboration between different active Members as well as anonymous, inactive, role and scope denials.
+- Test collaboration between different active Members as well as anonymous, inactive, role and integration-permission denials.
 - Use ETag/If-Match or an equivalent version field where collaborative updates could be lost.
 - Do not introduce teams, organizational hierarchies, granular RBAC, real-time collaboration or multi-tenancy without an approved requirement and architectural review.
 - Preserve human confirmation for AI-proposed CRM mutations.

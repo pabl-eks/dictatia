@@ -1,6 +1,6 @@
 # Dictatia — Architecture
 
-**Status:** Proposed baseline · **Version:** 0.1 · **Last updated:** 2026-10-10
+**Status:** Proposed baseline · **Version:** 0.1 · **Last updated:** 2026-10-11
 **Audience:** maintainers, contributors and AI coding agents  
 **Related:** `README.md`, `SPECS.md`, `AGENTS.md`, `contracts/openapi/dictatia-v1.yaml`
 
@@ -24,7 +24,7 @@
 | CRM | Shared customers, contacts, visits, calls and commitments for one collaborative workspace | Improved workflows and reminders | Intelligent commercial insights |
 | AI | Dictation/upload, transcription, structured draft, confirmation | Visit preparation | Semantic memory, RAG, evolution and opportunity detection |
 | UI | Responsive React PWA | Enhanced mobile recording and offline strategy evaluation | Advanced assistant UX |
-| API | Versioned REST, OpenAPI, scoped personal tokens | Webhooks and calendar connectors | Third-party OAuth/OIDC if justified |
+| API | Versioned REST, OpenAPI, inbound integration credentials with per-credential permissions | Webhooks and calendar connectors | Third-party OAuth/OIDC if justified |
 | Hosting | Single-instance Docker Compose | Optional dedicated worker | Scale components only when measured |
 
 Out of scope for MVP: multi-tenant SaaS, offline bidirectional sync, custom identity provider, event bus, GraphQL, native mobile app, autonomous AI writes, and Kubernetes deployment.
@@ -68,7 +68,7 @@ Avoid binding business entities to EF Core types, HTTP request DTOs or provider-
 
 | Module | Owns | May call |
 |---|---|---|
-| Identity | Singleton instance, accounts, memberships, roles, administrative invitations, OTP challenges, password-recovery challenges, sessions, personal API tokens and email-delivery ports | Shared security primitives |
+| Identity | Singleton instance, accounts, memberships, roles, administrative invitations, OTP challenges, password-recovery challenges, sessions, technical integrations, integration credentials and email-delivery ports | Shared security primitives |
 | Customers | Customer profiles and addresses | None for core rules |
 | Contacts | Contacts and customer association | Customers public application contracts |
 | Activities | Planned/completed visits and calls, timeline | Customers, Contacts contracts |
@@ -157,11 +157,12 @@ dictatia/
 ### Authentication and authorization
 
 - Browser: secure server-managed session or equivalent proven authentication mechanism; prefer HttpOnly, Secure and SameSite cookies with CSRF protection for state-changing requests.
-- External integrations: user-created scoped personal API tokens, displayed once, stored as hashes, revocable and expiring; use `Authorization: Bearer` over HTTPS.
-- Check active workspace membership, **role**, token **scope** and resource access on every protected endpoint and ID-based lookup, including nested resources, downloads and AI jobs.
+- External integrations: Admin-managed `Integration` identities with one or more independent `IntegrationCredential` records, displayed once, stored as hashes, revocable and expiring; use `Authorization: Bearer` over HTTPS. Credentials expire after a required lifetime of 1 to 1,825 days, defaulting to 365 days, and the lifetime is immutable after creation.
+- Check active workspace membership, **role**, integration credential **permission** and resource access on every protected endpoint and ID-based lookup, including nested resources, downloads and AI jobs. Resource-specific permissions are introduced with the resource increment that owns the endpoint.
 - Members may create and update shared CRM data. Hard deletion, user administration and instance settings are Admin-only.
-- Token-management endpoints require stronger authenticated user context; avoid allowing API tokens to mint further tokens by default.
-- Rate limit by principal and endpoint class, cap request sizes and enforce per-user quotas for expensive AI operations.
+- Integration and credential management endpoints require an active Admin cookie session and CSRF protection. Bearer credentials cannot manage credentials, invoke interactive-only operations or confirm AI-proposed changes. Integration and credential creation are idempotent within the authenticated Admin/operation/integration scope and a replay never re-exposes a secret; operational replacement is create, configure and revoke, with no rotation endpoint. Repeated revocation or deactivation is successful without a further mutation; `409 Conflict` is reserved for real conflicts.
+- Authentication selection gives precedence to an `Authorization` header. An invalid or malformed Bearer credential fails rather than falling back to a valid browser cookie. Deactivating an integration invalidates all of its credentials immediately; the creating Admin is audit metadata and not an authentication dependency.
+- MVP-004 exposes only `integration.self.read` through `GET /api/v1/integrations/self`; CRM permissions are introduced by their resource-owning increments. Rate limit technical use at 60 requests per minute per credential and 120 per source IP, and management at five operations per Admin and twenty per source IP per fifteen-minute window, with malformed/unknown Bearer attempts charged only to the IP bucket. Cap request sizes and enforce per-user quotas for expensive AI operations.
 - Restrict CORS to explicit origins; CORS is not an authorization mechanism.
 
 ### Administrative invitations and email OTP
@@ -234,7 +235,7 @@ sequenceDiagram
 
 - PostgreSQL is the source of truth. Start with one database and module-specific schemas or clear table ownership; avoid separate databases per module.
 - Use EF Core migrations committed to source control; test forward migrations and backup/restore.
-- Store one singleton Instance record and user memberships; do not add a speculative WorkspaceId to every business table. Enforce active membership, role and token scope in application authorization.
+- Store one singleton Instance record and user memberships; do not add a speculative WorkspaceId to every business table. Enforce active membership, role and integration permission in application authorization. Integration credentials belong to technical identities, not to ASP.NET Identity users; persist only hashes, immutable 1..1,825-day expiration metadata and scoped creation-idempotency data. Do not persist rotation lineage or LastUsedAtUtc for MVP-004.
 - Shared business records store creator/modifier attribution and, where applicable, responsible or confirming users. Use optimistic concurrency where collaborative edits could otherwise be lost.
 - Store files outside the web root with generated storage keys, strict access control and authenticated download endpoints. Keep audio metadata in PostgreSQL.
 - Separate original transcription, AI-generated draft, user edits and confirmed business records; keep enough provenance for traceability without retaining unnecessary sensitive content.
@@ -247,9 +248,9 @@ Security review uses OWASP Top 10 for web risks, OWASP API Security Top 10 for A
 
 | Threat | Baseline control |
 |---|---|
-| Broken access control / BOLA | Server-side membership, role, scope and object-access checks on every protected resource |
+| Broken access control / BOLA | Server-side membership, role, integration-permission and object-access checks on every protected resource |
 | Injection | Parameterized EF queries, validated inputs, safe prompt boundaries |
-| Authentication failures | Proven identity components, secure cookies/tokens, rate limits |
+| Authentication failures | Proven identity components, secure cookies and credential handling, rate limits |
 | Sensitive data exposure | HTTPS, private storage, secrets outside repo, safe logs |
 | SSRF | Do not fetch arbitrary user URLs; allowlist any future remote imports |
 | Unsafe uploads | Media sniffing, size/duration caps, decoding limits, isolated processing |
@@ -267,7 +268,7 @@ For recordings of real people, provide recording notices and consent/legal-basis
 
 **Contract tests:** compare OpenAPI with implemented endpoints; verify schemas, status codes, pagination, errors, backward compatibility and example payloads.
 
-**Security tests:** unauthenticated and inactive users, shared-record access, Member/Admin boundaries, scoped-token restrictions, CSRF (cookie auth), invalid uploads, oversized payloads, prompt-injection samples and secrets in logs.
+**Security tests:** unauthenticated and inactive users, shared-record access, Member/Admin boundaries, integration-permission restrictions, CSRF (cookie auth), invalid uploads, oversized payloads, prompt-injection samples and secrets in logs.
 
 **Frontend tests:** essential forms, draft review/confirmation, error and loading states, mobile viewport; E2E for the primary visit flow.
 
@@ -323,7 +324,7 @@ The following baseline choices are established here but do not yet have separate
 - [ ] OpenAPI contract updated **before** endpoint implementation (if API-facing).
 - [ ] Domain invariants and module ownership respected.
 - [ ] Authorization and privacy implications reviewed.
-- [ ] Success, validation, failure, shared collaboration and role/scope denial paths tested.
+- [ ] Success, validation, failure, shared collaboration and role/permission denial paths tested.
 - [ ] UI uses documented API; no hidden privileged endpoint.
 - [ ] Database migration and rollback/restore impact considered.
 - [ ] Logs/metrics added where operationally useful, without leaking personal data.
@@ -331,4 +332,4 @@ The following baseline choices are established here but do not yet have separate
 
 ## 15. First vertical-slice milestone
 
-Deliver **customer → activity → dictated note/upload → persistent AI job → transcript and structured draft → user review → confirmed visit** as an MVP milestone composed of small, independently reviewed increments. Include personal API-token access and a contract test for the same flow. Do not implement the entire milestone in one oversized pull request.
+Deliver **customer → activity → dictated note/upload → persistent AI job → transcript and structured draft → user review → confirmed visit** as an MVP milestone composed of small, independently reviewed increments. Include inbound integration-credential authentication infrastructure and contract tests for each resource permission as its owning increment is delivered. Do not implement the entire milestone in one oversized pull request.

@@ -17,14 +17,14 @@ Only one next increment should normally be `READY`. Completing one increment doe
 
 The authoritative OpenAPI contract is expanded incrementally. **Approved decision:** add only operations implemented by the current approved increment while preserving the global API conventions, versioning, security, error, pagination, idempotency and concurrency rules.
 
-- Identity targets: `/api/v1/auth/bootstrap/status`, `/api/v1/auth/csrf`, `/api/v1/auth/bootstrap`, `/api/v1/auth/login`, `/api/v1/auth/logout`, `/api/v1/auth/me`, `/api/v1/admin/invitations`, `/api/v1/admin/invitations/{invitationId}/revoke`, `/api/v1/auth/invitations/otp/request`, `/api/v1/auth/invitations/accept`, `/api/v1/admin/users`, `/api/v1/admin/users/{userId}` and `/api/v1/api-tokens`.
+- Identity targets: `/api/v1/auth/bootstrap/status`, `/api/v1/auth/csrf`, `/api/v1/auth/bootstrap`, `/api/v1/auth/login`, `/api/v1/auth/logout`, `/api/v1/auth/me`, `/api/v1/admin/invitations`, `/api/v1/admin/invitations/{invitationId}/revoke`, `/api/v1/auth/invitations/otp/request`, `/api/v1/auth/invitations/accept`, `/api/v1/admin/users` and `/api/v1/admin/users/{userId}`. MVP-004 integration-management and minimal technical-identity verification operations remain planned and are not yet part of the authoritative OpenAPI contract.
 - `MVP-003.1` adds the approved password lifecycle operations `/api/v1/auth/password-recovery/request`, `/api/v1/auth/password-recovery/confirm` and `/api/v1/auth/password/change`. They follow the same global API conventions and are implemented through the authoritative contract.
 - CRM targets: `/api/v1/customers`, customer contacts, `/activities`, timeline queries and `/commitments`.
 - Voice/AI targets: `/api/v1/recordings`, `/ai-jobs`, `/ai-drafts/{id}` and `/ai-drafts/{id}/confirm`.
 - Read-model targets: `/api/v1/calendar` and `/api/v1/map`.
-- Every operation documents membership, role and token-scope requirements, bounds, status codes, RFC 9457 errors, pagination/order where relevant, idempotency and concurrency.
-- Core identity data is Instance, User, Membership, Invitation, OtpChallenge, PasswordRecoveryChallenge and PersonalApiToken. Shared business records carry creator/modifier/responsible/confirming-user attribution as appropriate, but no universal OwnerUserId or WorkspaceId.
-- Personal tokens preserve actor identity and never bootstrap, invite, administer users or mint tokens.
+- Every operation documents membership, role and integration-permission requirements, bounds, status codes, RFC 9457 errors, pagination/order where relevant, idempotency and concurrency.
+- Core identity data is Instance, User, Membership, Invitation, OtpChallenge, PasswordRecoveryChallenge, Integration and IntegrationCredential. Shared business records carry creator/modifier/responsible/confirming-user attribution as appropriate, but no universal OwnerUserId or WorkspaceId.
+- Integration credentials represent technical applications rather than personal actors; they never bootstrap, invite, administer users, mint credentials or confirm AI changes.
 
 ## P0 and MVP
 
@@ -34,12 +34,12 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 - **Value:** Remove contradictory authorization guidance before application code exists.
 - **Scope:** Add ADR-001 and the four planning artifacts; synchronize ARCHITECTURE, SPECS, README, AGENTS and applicable skills.
 - **Excludes:** OpenAPI, scaffolding, dependencies and runtime code.
-- **Security:** Define shared access, Admin boundaries, membership/role/scope checks, attribution, concurrency and AI authorization.
+- **Security:** Define shared access, Admin boundaries, membership/role/integration-permission checks, attribution, concurrency and AI authorization.
 - **Tests/review:** Apply AC-01 through AC-08 below using read-only repository checks and a manual documentation review; do not create dedicated tooling for this increment.
 - **Guidance review note:** solid-pragmatism was reviewed and remains unchanged because it contains no ownership-specific rule.
 - **Acceptance criteria:**
   - **AC-01 — Required artifacts:** Given the repository, when the PLAN-001 review checks the expected paths, then ADR-001 and the four planning artifacts exist at their documented locations.
-  - **AC-02 — Collaborative authorization model:** Given the canonical project documents, when the authorization model is reviewed, then they consistently define one shared workspace, Owner/Admin and Member roles, shared customer/contact visibility, Admin-only administration and hard deletion, independent attribution, membership/role/token-scope authorization and human confirmation for AI mutations.
+  - **AC-02 — Collaborative authorization model:** Given the canonical project documents, when the authorization model is reviewed, then they consistently define one shared workspace, Owner/Admin and Member roles, shared customer/contact visibility, Admin-only administration and hard deletion, independent attribution, membership/role/integration-permission authorization and human confirmation for AI mutations.
   - **AC-03 — Applicable guidance synchronized:** Given agent guidance and skills, when the review checks the affected guidance, then AGENTS.md, secure-by-design, modular-clean-architecture, test-every-change and api-first-contracts use the collaborative authorization model; solid-pragmatism is reviewed and remains unchanged because it contains no ownership-specific rule.
   - **AC-04 — No obsolete normative authorization rules:** Given normative project guidance, when a terminology scan is executed, then no normative rule requires per-user ownership, owner-scoped isolation, cross-owner denial or universal OwnerUserId. Historical explanations and audit descriptions may remain only when clearly marked.
   - **AC-05 — ADR consistency:** Given ADR-001, when its structure and references are checked, then it contains Context, Decision, Consequences, Alternatives Considered, Implementation Guidelines and Revisit Triggers, and ARCHITECTURE.md and DECISIONS.md reference it.
@@ -170,16 +170,19 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 - **Documentation impact:** `SPECS.md`, the authoritative OpenAPI contract, ADR-002 and this backlog item describe the implemented slice. Human acceptance has been recorded and this item is `DONE`.
 - **Commit:** `feat(identity): add invitation email notifications`
 
-### MVP-004 — Scoped personal API tokens
+### MVP-004 — Inbound Integration Credentials
 
 - **Status:** PLANNED
-- **Value:** External clients use the same API as the PWA with attribution.
-- **Scope:** Create/list/revoke a user's token; show once; hash at rest; expiration; crm.read, crm.write, recordings.write and ai.process scopes.
-- **Excludes:** Admin APIs, token minting by tokens, OAuth server and workspace-wide credentials.
-- **Security/tests:** Actor role and scope both apply; deactivation invalidates tokens. Test scope denial, expiry, revocation, hash storage and redaction.
-- **Acceptance/demo:** A curl client authenticates; revocation immediately prevents reuse.
-- **Dependencies:** MVP-003 and API-token decision.
-- **Commit:** `feat(identity): add scoped personal API tokens`
+- **Value:** External applications use the same versioned API as the PWA through independent, least-privilege technical identities.
+- **Scope:** Register an external application as an `Integration`; create/list/revoke multiple `IntegrationCredential` records; generate secrets cryptographically; show each secret once; store only a hash; require an immutable expiration selected at creation between 1 and 1,825 days with a 365-day default; support creation idempotency; deactivate an integration to invalidate all of its credentials; authenticate through `Authorization: Bearer`; and evaluate permissions without creating ASP.NET Identity users. MVP-004 implements only `integration.self.read` through the minimal technical-identity verification endpoint.
+- **Operational replacement:** There is no rotation endpoint. To replace a credential, create a new one, configure the external application and revoke the previous one. Credential expiration is immutable and lost secrets cannot be recovered.
+- **Excludes:** Resource-specific CRM and AI permissions until their corresponding increments, Admin access through Bearer credentials, token minting by credentials, OAuth2 Client Credentials, outbound integrations, webhooks, polling, synchronization and workspace-wide shared secrets.
+- **Endpoints:** Admin-only cookie/CSRF operations create an integration with its first credential, list integrations, list safe credential metadata, create additional credentials, revoke a credential and deactivate an integration. `GET /api/v1/integrations/self` is Bearer-only and requires `integration.self.read`. There is no rotation or reactivation endpoint.
+- **Security/tests:** Only active Admins using cookie authentication and CSRF may manage integrations and credentials. Invalid Bearer credentials must never fall back to a valid cookie; technical credentials cannot access interactive-only or AI-confirmation operations. Test permission denial, expiry, integration deactivation, revocation, idempotency and concurrent creation, hash storage, one-time secret exposure, redaction and abuse limits. Repeating revocation or deactivation is successful without another mutation; `409` is reserved for real conflicts.
+- **Limits:** Technical use is limited to 60 requests per credential and 120 per IP per minute. Management uses five operations per Admin and twenty per IP per fifteen-minute window, with separate operation scopes.
+- **Acceptance/demo:** An Admin creates an integration credential, a minimal contract-defined authentication/permission check accepts the valid Bearer credential, rejects an invalid or expired credential, and never exposes the secret after the initial response.
+- **Dependencies:** MVP-003 and the approved inbound-integration credential decision.
+- **Commit:** `feat(identity): add inbound integration credentials`
 
 ### MVP-005 — Shared customers
 
@@ -187,7 +190,7 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 - **Value:** Members collaborate on one customer directory.
 - **Scope:** Contract-first CRUD, list, search, pagination, customer UI, attribution and concurrency.
 - **Excludes:** Contacts and soft-delete framework.
-- **Security/tests:** Members create/read/update; Admin hard-deletes when referential rules allow. Validate bounds, sorts and coordinates; test cross-creator collaboration, Member delete denial, stale ETag and duplicate-name warning.
+- **Security/tests:** Members create/read/update; Admin hard-deletes when referential rules allow. Add and test the `customers.read`/`customers.write` integration permissions for supported operations. Validate bounds, sorts and coordinates; test cross-creator collaboration, Member delete denial, stale ETag and duplicate-name warning.
 - **Acceptance/demo:** Member B reads and updates a customer created by Member A; a stale edit is rejected.
 - **Dependencies:** MVP-004.
 - **Commit:** `feat(customers): add shared customer management`
@@ -198,7 +201,7 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 - **Value:** Teams maintain customer contacts together.
 - **Scope:** Contact CRUD, filtering/pagination and customer-detail UI with attribution and concurrency.
 - **Excludes:** Private contacts and separate contact ownership.
-- **Security/tests:** Validate customer relation, email, phone and lengths; test shared access, invalid references, stale updates and Admin-only hard deletion.
+- **Security/tests:** Add and test the `contacts.read`/`contacts.write` integration permissions for supported operations. Validate customer relation, email, phone and lengths; test shared access, invalid references, stale updates and Admin-only hard deletion.
 - **Acceptance/demo:** Different Members create and update contacts on the same customer.
 - **Dependencies:** MVP-005.
 - **Commit:** `feat(contacts): add collaborative customer contacts`
@@ -209,7 +212,7 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 - **Value:** Dictatia remains useful without AI.
 - **Scope:** Visit/call activities, planned/completed/cancelled status, customer/contact links, UTC times, notes, creator/modifier/responsible user, concurrency and customer timeline API/UI.
 - **Excludes:** Commitments, AI and calendar read model.
-- **Security/tests:** Assignee must be active; validate dates/references. Test manual fallback, shared timeline, invalid assignee, stale edits and role/auth failures.
+- **Security/tests:** Assignee must be active; validate dates/references and add the `activities.read`/`activities.write` integration permissions for supported operations. Test manual fallback, shared timeline, invalid assignee, stale edits and role/auth failures.
 - **Acceptance/demo:** One Member records a visit and another sees it on the timeline with AI disabled.
 - **Dependencies:** MVP-006.
 - **Commit:** `feat(activities): add manual visits and timeline`
@@ -220,7 +223,7 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 - **Value:** Follow-ups become trackable shared records.
 - **Scope:** Description, responsibility category/user, due date, status, originating activity, API and activity UI.
 - **Excludes:** Reminders, notifications and AI auto-creation.
-- **Security/tests:** Validate references and state changes; retain attribution. Test shared access, invalid responsibility, concurrency and denial paths.
+- **Security/tests:** Validate references and state changes; retain attribution and add the corresponding `commitments.read`/`commitments.write` integration permissions if the resource is exposed to technical clients. Test shared access, invalid responsibility, concurrency and denial paths.
 - **Acceptance/demo:** A commitment is created manually and updated from an activity.
 - **Dependencies:** MVP-007.
 - **Commit:** `feat(commitments): add activity commitments`
@@ -231,7 +234,7 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 - **Value:** Users provide voice or text input safely.
 - **Scope:** Basic foreground MediaRecorder capture, MP3/WAV/M4A upload, manual transcript, private mounted storage, metadata and authenticated download/delete.
 - **Excludes:** Pause/resume recovery and background mobile recording.
-- **Security/tests:** Content sniffing, decoded limits, random storage keys, safe logs and rate limits. Test spoofed type, corrupt/oversized media, traversal, unauthorized download and failed-persistence cleanup.
+- **Security/tests:** Add the approved `recordings.write` permission and any separately approved read permission for supported upload/download operations. Enforce content sniffing, decoded limits, random storage keys, safe logs and rate limits. Test spoofed type, corrupt/oversized media, traversal, unauthorized download and failed-persistence cleanup.
 - **Acceptance/demo:** A fictional note is captured or uploaded; text remains available when capture is unsupported.
 - **Dependencies:** MVP-008 and approved audio limits/retention.
 - **Commit:** `feat(recordings): add secure note capture and upload`
@@ -242,7 +245,7 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 - **Value:** The asynchronous workflow works without paid services.
 - **Scope:** Job create/status/retry contract, PostgreSQL states, lease/heartbeat, restart recovery, in-process worker, narrow transcription/extraction ports and versioned output schema.
 - **Excludes:** Real provider, advanced backoff/cancellation/cleanup and separate worker.
-- **Security/tests:** Reauthorize recording access, bound concurrency and sanitize errors. Test recovery, idempotency, timeout/failure, adversarial transcripts and manual fallback.
+- **Security/tests:** Add only the approved `ai.jobs.read`/`ai.jobs.create` permissions for supported AI-job operations; reauthorize recording access, bound concurrency and sanitize errors. Test recovery, idempotency, timeout/failure, adversarial transcripts and manual fallback.
 - **Acceptance/demo:** Interrupt and restart a fake-provider job without duplicate business records.
 - **Dependencies:** MVP-009.
 - **Commit:** `feat(ai): add persistent processing jobs`
@@ -264,8 +267,8 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 - **Value:** AI suggestions help users without autonomous CRM writes.
 - **Scope:** Draft read/update/confirm API and UI; transcript, evidence, uncertainty and editable fields; transactional activity/commitment persistence; confirming-user attribution.
 - **Excludes:** Automatic confirmation or communication.
-- **Security/tests:** Reauthorize references; distrust model IDs; require Idempotency-Key and draft version. Test prompt injection, altered IDs, retry, stale draft and rollback.
-- **Acceptance/demo:** UI and token client complete customer-to-confirmed-visit; repeated confirmation creates no duplicates.
+- **Security/tests:** Add only separately approved draft-read/update permissions, keep draft access separately authorized and prohibit integration credentials from confirming AI changes. Reauthorize references; distrust model IDs; require Idempotency-Key and draft version. Test prompt injection, altered IDs, retry, stale draft and rollback.
+- **Acceptance/demo:** UI and an approved integration credential can complete the supported customer-to-draft workflow; final confirmation remains interactive and repeated confirmation creates no duplicates.
 - **Dependencies:** MVP-010; MVP-011 is required only for a live-provider demo.
 - **Commit:** `feat(ai): add reviewed draft confirmation`
 
@@ -295,9 +298,9 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 
 - **Status:** PLANNED
 - **Value:** A new operator can install, protect, back up and demonstrate Dictatia.
-- **Scope:** Production-oriented Compose, reverse-proxy guidance, persistent volumes, migrations, backup/restore drill, controlled Swagger, API-token walkthrough, fictional E2E and mobile/accessibility review.
+- **Scope:** Production-oriented Compose, reverse-proxy guidance, persistent volumes, migrations, backup/restore drill, controlled Swagger, integration-credential walkthrough, fictional E2E and mobile/accessibility review.
 - **Excludes:** Kubernetes and mandatory external observability.
-- **Security/tests:** HTTPS/headers guidance, no public DB/storage, secret/dependency scans, request limits and safe health. Verify fresh install, migration, restore, full UI/token flows and AI-outage fallback.
+- **Security/tests:** HTTPS/headers guidance, no public DB/storage, secret/dependency scans, request limits and safe health. Verify fresh install, migration, restore, full UI/integration-credential flows and AI-outage fallback.
 - **Acceptance/demo:** MVP acceptance criteria pass and exact commands/results are recorded.
 - **Dependencies:** MVP-012, MVP-013 and MVP-014.
 - **Commit:** `chore(release): harden MVP deployment and verification`
@@ -342,3 +345,4 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 | 2026-10-10 | Approved MVP-003.1 OTP recovery decisions, centralized security-stamp validation, no-Idempotency-Key confirmation and contract-first operations; moved MVP-003.1 to READY. Runtime implementation remains unauthorized. |
 | 2026-10-10 | Implemented MVP-003.1 password recovery, authenticated password change, centralized security-stamp validation, persistence, frontend flows and tests; moved MVP-003.1 to IN_REVIEW pending human approval. |
 | 2026-10-11 | Human review approved the MVP-003.1 implementation and reported verification; moved MVP-003.1 from IN_REVIEW to DONE. |
+| 2026-10-11 | Aligned MVP-004 documentation with Admin-managed inbound `IntegrationCredential` records, 365-day default immutable expiration, create-and-revoke replacement, creation idempotency, integration deactivation invalidation and resource-specific permissions added by later increments. MVP-004 remains PLANNED. |

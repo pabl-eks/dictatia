@@ -80,7 +80,7 @@ Pop-Location
 ## AI and privacy
 Audio and transcripts can contain personal and commercially sensitive data. Cloud AI calls must be opt-in, documented and scoped to the selected provider. Never put credentials or raw transcripts in logs. Provide review, export, deletion and retention controls. Recording laws and GDPR obligations must be assessed by the deployer.
 
-Access to CRM and AI data follows active workspace membership, role and personal API-token scope. Record creators are retained for attribution, but do not exclusively own or hide shared customer information. AI-generated changes always require an authorized user to review and confirm them.
+Access to CRM and AI data follows active workspace membership, role and the permissions of the technical integration credential when an external application is used. Record creators are retained for attribution, but do not exclusively own or hide shared customer information. AI-generated changes always require an authorized user to review and confirm them; integration credentials cannot perform that confirmation.
 
 ## Contributing
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow, validation expectations, security reporting guidance and licensing terms. Before implementing a feature, read `SPECS.md` and `AGENTS.md`.
@@ -100,7 +100,7 @@ Dictatia is **API-first**, not merely an application that happens to expose endp
 - Maintain an authoritative, reviewed **OpenAPI 3.1** contract under `contracts/openapi/`; generate and verify server/client artifacts against it.
 - Publish stable, documented REST endpoints under `/api/v1`, with consistent pagination, filtering, errors (RFC 9457 Problem Details), UTC timestamps and explicit authorization.
 - Provide machine-readable examples and a minimal integration guide. The PWA must use the same endpoints and permissions as third-party clients.
-- Keep integrations optional: MVP supports secure personal API tokens (scoped, revocable, hashed at rest) in addition to interactive login. V1 introduces outbound webhooks and integration-oriented reliability.
+- Keep integrations optional: MVP-004 supports Admin-managed inbound `Integration` identities with multiple scoped, revocable and hashed `IntegrationCredential` records using `Authorization: Bearer`, in addition to interactive login. Credential lifetimes are mandatory, selected at creation between 1 and 1,825 days (365 by default), and cannot be changed; replacement is create, configure and revoke. The initial permission is `integration.self.read`, exposed by the contract-defined technical-identity verification endpoint; resource-specific permissions are introduced with their corresponding API increments. V1 introduces outbound webhooks and integration-oriented reliability.
 - Never expose AI provider credentials, private recordings or other users' data through integration APIs.
 
 See `SPECS.md` for phase-specific API deliverables and compatibility rules.

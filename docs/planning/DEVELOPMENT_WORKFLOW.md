@@ -30,7 +30,7 @@ This workflow applies to every Dictatia increment. It keeps changes small, revie
 For every API-facing increment:
 
 1. Add only the paths and schemas required by the approved slice.
-2. Review authentication, role/scope requirements, payload bounds, pagination, stable ordering, idempotency, concurrency and Problem Details.
+2. Review authentication, role/permission requirements, payload bounds, pagination, stable ordering, idempotency, concurrency and Problem Details.
 3. Preserve compatibility within `/api/v1`.
 4. Implement the endpoint and have the PWA consume the same contract.
 5. Validate runtime behavior against OpenAPI and update examples/integration guidance.
@@ -51,9 +51,9 @@ Operational health endpoints may remain outside the versioned business API, but 
 
 - OpenAPI was reviewed first and matches runtime behavior.
 - Clean Architecture direction and module table ownership are preserved.
-- Active workspace membership, role, token scope and object access are enforced server-side.
+- Active workspace membership, role, integration permission and object access are enforced server-side. Technical credentials remain independent from ASP.NET Identity users.
 - Database migration and forward/restore impact are verified where applicable.
-- Success, validation, failure, collaboration, role/scope, concurrency and abuse paths are tested.
+- Success, validation, failure, collaboration, role/permission, concurrency and abuse paths are tested.
 - The web client uses only the documented public API.
 - AI-proposed CRM changes remain unpersisted until explicit authorized confirmation.
 - Logs, errors, fixtures, examples and documentation contain no secrets or real personal data.
