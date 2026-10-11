@@ -65,6 +65,25 @@ Invitations and password recovery require SMTP configuration in the deployment e
 
 The MVP Compose stack applies EF Core migrations automatically for its single API instance and persists ASP.NET Core Data Protection keys in the `dictatia-data-protection-keys` volume. For a production deployment, place the stack behind HTTPS and protect the database and key volumes.
 
+### Reverse proxy and client IP trust
+
+Dictatia uses the effective client IP for bounded authentication and technical-integration rate limits. ASP.NET Core processes `X-Forwarded-For` and `X-Forwarded-Proto` only when the immediate connection is an explicitly trusted proxy. With no `ForwardedHeaders:KnownProxies` or `ForwardedHeaders:KnownNetworks` entries, forwarded headers are ignored and the connection's actual remote IP is used. This default prevents a client from forging `X-Forwarded-For` to evade limits.
+
+Configure every proxy hop that can connect directly to the API. For a fixed proxy address, use `ForwardedHeaders:KnownProxies`; for a private proxy subnet, use `ForwardedHeaders:KnownNetworks` with CIDR notation. The middleware walks a multi-proxy `X-Forwarded-For` chain from the API outward, so all trusted hops must be represented and the network must not include untrusted clients. A broad network or an exposed API port lets callers control the rate-limit identity and can cause evasion or denial of service.
+
+For example, a Docker Compose deployment with a reverse proxy on the private `172.20.0.0/16` network can pass the configuration as environment variables (the values are illustrative and must match the deployment network):
+
+```yaml
+services:
+  api:
+    environment:
+      ForwardedHeaders__KnownNetworks__0: 172.20.0.0/16
+      # Or list an exact proxy address instead:
+      # ForwardedHeaders__KnownProxies__0: 172.20.0.10
+```
+
+Do not enable forwarded headers globally at an upstream proxy without restricting who can reach the API. Keep the API private behind the proxy, use HTTPS, and review the effective proxy addresses whenever the network topology changes.
+
 To run checks without Compose:
 
 ```powershell

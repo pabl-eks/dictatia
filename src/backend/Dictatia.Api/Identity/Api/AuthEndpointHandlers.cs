@@ -3,6 +3,7 @@ using System.Security.Claims;
 using Dictatia.Api.Identity.Application;
 using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Identity.Infrastructure;
+using Dictatia.Api.Identity.Infrastructure.Security;
 using Dictatia.Api.Infrastructure;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authorization;
@@ -170,6 +171,11 @@ public static class AuthEndpoints
         IAntiforgery antiforgery,
         SignInManager<ApplicationUser> signInManager)
     {
+        if (context.User.IsIntegrationPrincipal())
+        {
+            return await ProblemAsync(context, StatusCodes.Status403Forbidden, "Forbidden", "forbidden");
+        }
+
         if (!await ValidateCsrfAsync(context, antiforgery))
         {
             return Results.Empty;

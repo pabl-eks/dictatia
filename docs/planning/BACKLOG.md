@@ -172,7 +172,7 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 
 ### MVP-004 — Inbound Integration Credentials
 
-- **Status:** PLANNED
+- **Status:** DONE
 - **Value:** External applications use the same versioned API as the PWA through independent, least-privilege technical identities.
 - **Scope:** Register an external application as an `Integration`; create/list/revoke multiple `IntegrationCredential` records; generate secrets cryptographically; show each secret once; store only a hash; require an immutable expiration selected at creation between 1 and 1,825 days with a 365-day default; support creation idempotency; deactivate an integration to invalidate all of its credentials; authenticate through `Authorization: Bearer`; and evaluate permissions without creating ASP.NET Identity users. MVP-004 implements only `integration.self.read` through the minimal technical-identity verification endpoint.
 - **Operational replacement:** There is no rotation endpoint. To replace a credential, create a new one, configure the external application and revoke the previous one. Credential expiration is immutable and lost secrets cannot be recovered.
@@ -181,6 +181,7 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 - **Security/tests:** Only active Admins using cookie authentication and CSRF may manage integrations and credentials. Invalid Bearer credentials must never fall back to a valid cookie; technical credentials cannot access interactive-only or AI-confirmation operations. Test permission denial, expiry, integration deactivation, revocation, idempotency and concurrent creation, hash storage, one-time secret exposure, redaction and abuse limits. Repeating revocation or deactivation is successful without another mutation; `409` is reserved for real conflicts.
 - **Limits:** Technical use is limited to 60 requests per credential and 120 per IP per minute. Management uses five operations per Admin and twenty per IP per fifteen-minute window, with separate operation scopes.
 - **Acceptance/demo:** An Admin creates an integration credential, a minimal contract-defined authentication/permission check accepts the valid Bearer credential, rejects an invalid or expired credential, and never exposes the secret after the initial response.
+- **Readiness note:** Implementation, independent security audit and regression hardening are complete; PostgreSQL integration, unit, contract and frontend checks pass. The accepted rollback limitation for `CredentialCreationOperation` remains an operational risk while the project has no production credentials.
 - **Dependencies:** MVP-003 and the approved inbound-integration credential decision.
 - **Commit:** `feat(identity): add inbound integration credentials`
 

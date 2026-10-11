@@ -582,6 +582,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /api/v1/admin/integrations/{integrationId}/credentials:
     get:
       operationId: listIntegrationCredentials
@@ -613,6 +615,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
     post:
       operationId: createIntegrationCredential
       tags: [Integrations]

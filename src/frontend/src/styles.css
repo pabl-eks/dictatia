@@ -54,6 +54,26 @@ button:disabled { cursor: wait; opacity: .65; }
 .admin-list-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; min-width: 0; padding: .75rem .85rem; border: 1px solid #2d4858; border-radius: .65rem; background: #10202b88; }
 .admin-list-content { min-width: 0; flex: 1 1 12rem; overflow-wrap: anywhere; }
 .admin-list-action { flex: 0 0 auto; margin-top: 0; padding: .5rem .7rem; white-space: nowrap; }
+.integration-form { padding: .9rem; border: 1px solid #2d4858; border-radius: .65rem; background: #10202b55; }
+.integration-form button, .credential-form button { align-self: flex-start; }
+.checkbox-label { flex-direction: row !important; align-items: center; gap: .5rem !important; font-weight: 500 !important; }
+.checkbox-label input { width: auto; }
+.integration-item { align-items: flex-start; }
+.integration-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
+.integration-details { flex: 1 1 100%; margin-top: .75rem; padding-top: .75rem; border-top: 1px solid #2d4858; }
+.integration-details h4 { margin: 0 0 .75rem; }
+.credential-form { padding: .75rem; border: 1px solid #2d4858; border-radius: .55rem; }
+.admin-empty { color: #8ea5b4; }
+.danger-action { color: #fff; background: #a95353; }
+.pagination { display: flex; align-items: center; justify-content: center; gap: .8rem; margin: .75rem 0 1.5rem; color: #b4c4d0; }
+.pagination button { margin: 0; padding: .45rem .7rem; }
+.secret-overlay { position: fixed; inset: 0; z-index: 1100; display: grid; place-items: center; padding: 1.5rem; background: #081018d9; backdrop-filter: blur(3px); }
+.secret-dialog { width: min(100%, 42rem); padding: 1.75rem; border: 1px solid #78d5c5; border-radius: 1rem; color: #e8edf4; background: #172631; box-shadow: 0 1.5rem 4rem #0008; }
+.secret-dialog h2 { margin-top: 0; }
+.secret-dialog p { color: #b4c4d0; line-height: 1.5; }
+.secret-value { display: block; overflow-wrap: anywhere; padding: .9rem; border: 1px solid #527085; border-radius: .45rem; color: #e8edf4; background: #10202b; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; user-select: all; }
+.secret-actions { display: flex; flex-wrap: wrap; gap: .75rem; }
+.secret-actions button { margin-top: 1rem; }
 
 .email-send-overlay { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 1.5rem; background: #081018c7; backdrop-filter: blur(3px); }
 .email-send-dialog { display: grid; justify-items: center; gap: .8rem; width: min(100%, 24rem); padding: 2rem; border: 1px solid #527085; border-radius: 1rem; color: #e8edf4; background: #172631; box-shadow: 0 1.5rem 4rem #0008; text-align: center; }
