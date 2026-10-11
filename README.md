@@ -2,7 +2,7 @@
 
 > **A CRM that remembers for you.** Open-source, voice-first customer visit management with privacy-conscious AI.
 
-**Status:** MVP-003 administrative invitations and email OTP registration implemented and under review. **Name:** provisional pending trademark, domain and repository checks.
+**Status:** MVP-003 administrative invitations and email OTP registration implemented and under review. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
 
 ## Why
 Traditional CRMs require manual data entry after every customer interaction. Dictatia aims to capture a visit in seconds: dictate or upload audio, review a structured AI-generated summary, and save reliable follow-ups and customer context in a shared team workspace.
@@ -83,11 +83,16 @@ Audio and transcripts can contain personal and commercially sensitive data. Clou
 Access to CRM and AI data follows active workspace membership, role and personal API-token scope. Record creators are retained for attribution, but do not exclusively own or hide shared customer information. AI-generated changes always require an authorized user to review and confirm them.
 
 ## Contributing
-Before implementing a feature, read `SPECS.md` and `AGENTS.md`. Each pull request should include acceptance criteria, relevant tests, a security impact check and an explanation of any new dependency. Prefer focused, reviewable changes.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow, validation expectations, security reporting guidance and licensing terms. Before implementing a feature, read `SPECS.md` and `AGENTS.md`.
 
-## License
-Dictatia is licensed under the Apache License, Version 2.0.
-See the [LICENSE](LICENSE) file for the full license text.
+## License, copyright and trademarks
+The source code is licensed under the Apache License, Version 2.0 (`Apache-2.0`). See [LICENSE](LICENSE) for the full license text and [NOTICE](NOTICE) for project and applicable third-party attribution notices.
+
+Copyright (c) 2026 Pablo Colón Simón for original Dictatia material in this repository, subject to third-party notices and contributions. Third-party components remain under their own licenses.
+
+The source code is licensed under Apache License 2.0. The Dictatia name and branding are subject to a separate trademark policy.
+
+See [TRADEMARKS.md](TRADEMARKS.md) for the current policy. The Dictatia trademark application is pending in Spain; this README does not claim a registered mark. See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution terms.
 
 ## API-first integration strategy
 Dictatia is **API-first**, not merely an application that happens to expose endpoints. All core workflows (customers, contacts, activities, visits, commitments, AI drafts and confirmation) must be usable by external clients without the web interface.

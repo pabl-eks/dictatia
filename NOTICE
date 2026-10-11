@@ -1,0 +1,21 @@
+Dictatia
+Copyright (c) 2026 Pablo Colón Simón
+
+Dictatia is distributed under the Apache License, Version 2.0.
+See the accompanying LICENSE file or
+https://www.apache.org/licenses/LICENSE-2.0.
+
+This NOTICE file is provided for attribution purposes. It does not modify
+the Apache License, Version 2.0, or grant trademark rights.
+
+Third-party attribution
+-----------------------
+The frontend dependency metadata currently identifies caniuse-lite,
+Copyright (c) Ben Briggs, licensed under the Creative Commons Attribution
+4.0 International license (CC BY 4.0).
+Project: https://github.com/browserslist/caniuse-lite
+License: https://creativecommons.org/licenses/by/4.0/
+
+Other third-party components retain their respective copyright and license
+notices. Their licenses are not replaced by this NOTICE file. Distributors
+should preserve the notices supplied with each dependency.
