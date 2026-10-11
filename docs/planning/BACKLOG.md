@@ -118,7 +118,7 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 
 ### MVP-003.1 - Password lifecycle and account recovery
 
-- **Status:** IN_REVIEW
+- **Status:** DONE
 - **Value:** Users can recover access safely when they forget a password, while administrators retain the existing membership and session controls.
 - **Scope:** Anonymous password-reset request with generic responses; six-digit OTP delivery through the existing `IEmailSender`; independent `PasswordRecoveryChallenge` persistence; one-time recovery confirmation and password replacement; authenticated change-password flow; centralized security-stamp validation; security-stamp rotation after a successful reset or password change; reset-email template in HTML and plain text.
 - **Excludes:** Multi-factor authentication, trusted devices, advanced session-management UI, account enumeration, automatic login after reset, external identity providers and a new delivery worker or outbox.
@@ -138,8 +138,37 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
   - **AC-09 - Contract and error compatibility:** Given the approved OpenAPI contract, when the recovery operations are implemented, then schemas, authorization, CSRF requirements, no-`Idempotency-Key` confirmation, status codes, RFC 9457 errors and documented rate-limit/concurrency behavior match the runtime behavior.
 - **Manual demonstration:** In a fictional deployment, request recovery for existing, inactive and unknown addresses, verify identical generic `202` responses, receive an OTP through a local SMTP test server, complete the reset from the normal application page, verify old sessions are rejected, retry the consumed code, exercise rate limits and repeat with SMTP unavailable.
 - **Dependencies:** MVP-003 DONE; recovery transport, persistence, lifetime/rate-limit, no-`Idempotency-Key` confirmation and centralized session-validation decisions approved; OpenAPI reviewed before endpoint implementation.
-- **Readiness note:** Definition of Ready was satisfied before implementation. The implementation is complete and is now `IN_REVIEW` pending human approval; no later increment is authorized.
+- **Readiness note:** Definition of Ready was satisfied before implementation. The implementation and reported checks were reviewed and approved by the product owner; MVP-003.1 is complete. MVP-003.2 remains `PLANNED` until separately approved.
 - **Commit:** `feat(identity): add password lifecycle and account recovery`
+
+### MVP-003.2 - Invitation email notification
+
+- **Status:** PLANNED
+- **Value:** Invited recipients receive clear, non-secret instructions after an Admin creates an invitation, while the existing normal-URL OTP flow remains the authentication proof.
+- **Dependencies:** MVP-003 DONE; MVP-003.1 must be human-approved before this increment becomes READY. This proposal does not authorize implementation.
+- **Affected module:** Identity. Keep invitations, OTP challenges and the existing `IEmailSender`/MailKit adapter in the current module; do not introduce a notification framework or a new module boundary.
+- **Scope:** After a valid invitation is committed, make one best-effort informational email attempt; retain the latest attempt/outcome; expose it in the existing Admin invitation representation; add an Admin-only resend operation for an open invitation; render status and resend in the Admin UI.
+- **Email contract:** Use the subject `You have been invited to join Dictatia`. Plain-text and HTML bodies contain the generic invitation message, public application URL, normal “Complete registration by invitation” instructions, invited address and expiration. They contain no OTP, password, invitation bearer secret, personalized token, database identifier or secret-bearing URL. The initial template is English.
+- **Failure semantics:** SMTP acceptance means only that the configured server accepted the message; it does not prove mailbox delivery. SMTP disabled, unavailable, rejected or timed-out sends leave the persisted invitation usable, return `201 Created` for a successful create, and retain only a bounded safe `FAILED` outcome. Public OTP and registration responses remain generic and do not expose SMTP details.
+- **Idempotency and lifecycle:** Replaying invitation creation with the same `Idempotency-Key` does not send another notification. Resend has an independent idempotency scope and never creates an invitation or OTP challenge, extends expiration, consumes or revokes the invitation, or changes OTP state. A successful SMTP acceptance is not resent. Concurrent resend attempts must not systematically duplicate a send; no exactly-once guarantee is claimed across an SMTP/process crash boundary.
+- **API contract:** Preserve `POST /api/v1/admin/invitations` (`createInvitation`) with Admin authorization, CSRF and `Idempotency-Key`, and extend `InvitationSummary` with latest invitation-email attempt metadata and derived `PENDING`, `SENT` or `FAILED` status. Add `POST /api/v1/admin/invitations/{invitationId}/resend` (`resendInvitationEmail`) with cookie authentication, active Admin membership, CSRF, required scoped `Idempotency-Key`, bounded rate limits and RFC 9457 errors. The public OTP request and invitation acceptance operations remain unchanged.
+- **Persistence:** Extend `dictatia.Invitations` with nullable `InvitationEmailLastAttemptAtUtc`, `InvitationEmailSentAtUtc`, `InvitationEmailDeliveryFailedAtUtc` and bounded `InvitationEmailFailureCode`. Derive public delivery state from timestamps; retain latest-attempt state only while the invitation exists. A minimal resend-idempotency marker may be added only if required to enforce the independent scope; do not add an attempt-history table, provider message IDs, bounce processing, receipts, queue, outbox, worker or periodic retry process.
+- **Frontend:** After creation, state that the invitation was created, an email attempt was made and the recipient must still request an OTP from the normal sign-in page. Show latest status/attempt time in the invitation list and expose `Resend invitation email` only for an eligible open invitation. Never show SMTP credentials, provider exceptions or invitation secrets.
+- **Security and privacy:** Authorize creation and resend server-side as active `ADMIN`; retain CSRF and generic anti-enumeration behavior; rate-limit invitation email sends to limit SMTP abuse; use only configured `Email:FromAddress`; escape dynamic HTML/plain-text values; redact credentials, full message content, full addresses and sensitive provider responses from logs; bound SMTP execution with a deployment-safe timeout; preserve the rule that AI-proposed CRM changes require explicit human confirmation.
+- **Acceptance criteria:**
+  - **AC-01 - Automatic attempt:** A valid Admin create persists first, then makes exactly one notification attempt and returns the invitation summary.
+  - **AC-02 - Safe message:** The message contains public URL and expiration guidance but no OTP, password, token, database ID or secret-bearing URL, with equivalent HTML/plain-text essentials.
+  - **AC-03 - Failure isolation:** SMTP failure leaves the invitation persisted and usable, returns `201`, and records a bounded `FAILED` outcome without provider details.
+  - **AC-04 - Create idempotency:** Replaying the same create key does not create another invitation or send another notification.
+  - **AC-05 - Resend authorization:** Anonymous callers, Members and inactive users cannot resend; only an active Admin can do so and CSRF is required.
+  - **AC-06 - Resend lifecycle:** Resend does not create an OTP, extend expiration, consume/revoke the invitation or alter OTP state; a successful send is not resent.
+  - **AC-07 - Resend idempotency and abuse limits:** Duplicate resend retries are deduplicated and bounded IP/Admin/workspace limits prevent unbounded SMTP sends.
+  - **AC-08 - Public compatibility:** OTP request, OTP acceptance, generic responses, anti-enumeration and CSRF behavior remain unchanged.
+  - **AC-09 - Persistence and concurrency:** Delivery metadata survives restart, concurrent state updates do not overwrite a newer attempt with a stale result, and no recoverable secret is stored.
+- **Required tests:** Application/template tests; PostgreSQL migration, persistence, create/resend idempotency and concurrency tests; SMTP success/disabled/rejection/timeout tests; Admin/Member/anonymous/inactive/CSRF/rate-limit negative tests; OpenAPI contract tests; frontend status/resend tests; and regressions for OTP, registration, expiry, revocation, password recovery and cookie authentication.
+- **Explicit exclusions:** Secret-bearing invitation links, sending the OTP during invitation creation, outbox/queues/workers/automatic retries, delivery receipts/bounces/provider webhooks, arbitrary sender addresses, password-recovery notification changes, OAuth and third-party email APIs.
+- **Documentation impact if approved:** Update `SPECS.md`, the authoritative OpenAPI contract, the accepted invitation ADR (rather than creating the reserved MVP-004 ADR), implementation/deployment guidance and this backlog item. Keep the item `PLANNED` until the prerequisite and this proposal are explicitly approved.
+- **Commit:** `feat(identity): add invitation email notifications`
 
 ### MVP-004 — Scoped personal API tokens
 
@@ -312,3 +341,4 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 | 2026-10-10 | Documented the proposed MVP-003.1 password lifecycle and account recovery extension. It remains PLANNED; no implementation or OpenAPI operations were authorized. |
 | 2026-10-10 | Approved MVP-003.1 OTP recovery decisions, centralized security-stamp validation, no-Idempotency-Key confirmation and contract-first operations; moved MVP-003.1 to READY. Runtime implementation remains unauthorized. |
 | 2026-10-10 | Implemented MVP-003.1 password recovery, authenticated password change, centralized security-stamp validation, persistence, frontend flows and tests; moved MVP-003.1 to IN_REVIEW pending human approval. |
+| 2026-10-11 | Human review approved the MVP-003.1 implementation and reported verification; moved MVP-003.1 from IN_REVIEW to DONE. |
