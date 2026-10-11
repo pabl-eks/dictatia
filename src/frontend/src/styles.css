@@ -55,6 +55,20 @@ button:disabled { cursor: wait; opacity: .65; }
 .admin-list-content { min-width: 0; flex: 1 1 12rem; overflow-wrap: anywhere; }
 .admin-list-action { flex: 0 0 auto; margin-top: 0; padding: .5rem .7rem; white-space: nowrap; }
 
+.email-send-overlay { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 1.5rem; background: #081018c7; backdrop-filter: blur(3px); }
+.email-send-dialog { display: grid; justify-items: center; gap: .8rem; width: min(100%, 24rem); padding: 2rem; border: 1px solid #527085; border-radius: 1rem; color: #e8edf4; background: #172631; box-shadow: 0 1.5rem 4rem #0008; text-align: center; }
+.email-spinner { width: 2.25rem; height: 2.25rem; border: .25rem solid #345164; border-top-color: #78d5c5; border-radius: 50%; animation: email-send-spin .8s linear infinite; }
+.email-send-message { margin: 0; font-weight: 700; }
+.email-send-hint { margin: 0; color: #b4c4d0; font-size: .9rem; line-height: 1.45; }
+
+@keyframes email-send-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .email-spinner { animation-duration: 1.6s; }
+}
+
 @media (max-width: 40rem) {
   .card { padding: 2rem 1.25rem; }
   .session-actions { flex-direction: column; align-items: stretch; }

@@ -376,8 +376,9 @@ paths:
         it matches, the latest stored result is returned without another send,
         even when that result is SENT. A new key for an invitation whose
         notification is already accepted by SMTP returns 409 Conflict. A new
-        key can otherwise be used only while the invitation is open. Resend
-        does not create an OTP, extend expiration, consume or revoke the
+        key can otherwise be used only while the invitation is open and its
+        latest notification status is FAILED or stale PENDING. Resend does
+        not create an OTP, extend expiration, consume or revoke the
         invitation, or change OTP state. Only the latest resend key and result
         are retained; this is not an indefinite idempotency guarantee. A
         PENDING attempt older than 60 seconds may be manually recovered and
@@ -768,15 +769,13 @@ components:
           type: string
           format: date-time
         lastInvitationEmailAttemptAtUtc:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
           description: Timestamp of the latest invitation-email attempt; null means no attempt has been recorded.
         lastInvitationEmailDeliveryStatus:
-          type: string
-          nullable: true
+          type: [string, 'null']
           description: Status of the latest invitation-email attempt only; null means no attempt has been recorded.
-          enum: [PENDING, SENT, FAILED]
+          enum: [PENDING, SENT, FAILED, null]
         lastOtpAttemptAtUtc:
           type: string
           format: date-time

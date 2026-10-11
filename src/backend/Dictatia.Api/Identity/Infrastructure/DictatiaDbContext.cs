@@ -69,6 +69,11 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.Property(invitation => invitation.RevokedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(invitation => invitation.ConsumedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(invitation => invitation.ClosedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(invitation => invitation.InvitationEmailLastAttemptAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(invitation => invitation.InvitationEmailSentAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(invitation => invitation.InvitationEmailDeliveryFailedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(invitation => invitation.InvitationEmailFailureCode).HasMaxLength(64);
+            entity.Property(invitation => invitation.InvitationEmailIdempotencyKey).HasMaxLength(128);
             entity.Property(invitation => invitation.IdempotencyKey).HasMaxLength(128).IsRequired();
             entity.Property(invitation => invitation.RequestFingerprint).HasMaxLength(128).IsRequired();
             entity.Property(invitation => invitation.ConcurrencyToken).IsConcurrencyToken();

@@ -13,37 +13,56 @@ public sealed class AuthRateLimiter(IMemoryCache cache)
         int ipLimit = 30,
         int identityLimit = 5)
     {
-        var keys = new[]
-        {
-            $"auth:{operation}:ip:{remoteIp}",
-            normalizedIdentity is null ? null : $"auth:{operation}:identity:{normalizedIdentity}"
-        }.Where(key => key is not null).Cast<string>().ToArray();
+        var ipBucket = GetBucket($"auth:{operation}:ip:{remoteIp}");
+        var identityBucket = normalizedIdentity is null
+            ? null
+            : GetBucket($"auth:{operation}:identity:{normalizedIdentity}");
 
+        lock (ipBucket)
+        {
+            if (identityBucket is null)
+            {
+                return ConsumeIfAvailable([(ipBucket, ipLimit)]);
+            }
+
+            lock (identityBucket)
+            {
+                return ConsumeIfAvailable([(ipBucket, ipLimit), (identityBucket, identityLimit)]);
+            }
+        }
+    }
+
+    private Bucket GetBucket(string key) => cache.GetOrCreate(key, entry =>
+    {
+        entry.AbsoluteExpirationRelativeToNow = Window;
+        entry.Size = 1;
+        return new Bucket();
+    })!;
+
+    private static RateLimitDecision ConsumeIfAvailable((Bucket Bucket, int Limit)[] buckets)
+    {
         var retryAfter = 0;
-        foreach (var key in keys)
+        foreach (var (bucket, limit) in buckets)
         {
-            var limit = key.Contains(":ip:", StringComparison.Ordinal) ? ipLimit : identityLimit;
-            var bucket = cache.GetOrCreate(key, entry =>
+            if (bucket.Count >= limit)
             {
-                entry.AbsoluteExpirationRelativeToNow = Window;
-                entry.Size = 1;
-                return new Bucket();
-            })!;
-
-            lock (bucket)
-            {
-                if (bucket.Count >= limit)
-                {
-                    retryAfter = Math.Max(retryAfter, Math.Max(1, (int)Math.Ceiling((bucket.ExpiresAtUtc - DateTime.UtcNow).TotalSeconds)));
-                    continue;
-                }
-
-                bucket.Count++;
-                bucket.ExpiresAtUtc = bucket.ExpiresAtUtc == default ? DateTime.UtcNow.Add(Window) : bucket.ExpiresAtUtc;
+                retryAfter = Math.Max(retryAfter, Math.Max(1, (int)Math.Ceiling((bucket.ExpiresAtUtc - DateTime.UtcNow).TotalSeconds)));
             }
         }
 
-        return retryAfter > 0 ? new RateLimitDecision(false, retryAfter) : new RateLimitDecision(true, 0);
+        if (retryAfter > 0)
+        {
+            return new RateLimitDecision(false, retryAfter);
+        }
+
+        var expiresAtUtc = DateTime.UtcNow.Add(Window);
+        foreach (var (bucket, _) in buckets)
+        {
+            bucket.Count++;
+            bucket.ExpiresAtUtc = bucket.ExpiresAtUtc == default ? expiresAtUtc : bucket.ExpiresAtUtc;
+        }
+
+        return new RateLimitDecision(true, 0);
     }
 
     private sealed class Bucket

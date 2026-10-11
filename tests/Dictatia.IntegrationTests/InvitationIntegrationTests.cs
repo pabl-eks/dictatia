@@ -35,7 +35,7 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
         Assert.Equal(HttpStatusCode.Accepted, otpResponse.StatusCode);
         var tooSoon = await PostAsync(publicClient, "/api/v1/auth/invitations/otp/request", await GetCsrfAsync(publicClient), new InvitationOtpRequest("member@example.com"));
         Assert.Equal(HttpStatusCode.TooManyRequests, tooSoon.StatusCode);
-        var message = factory.Services.GetRequiredService<FakeEmailSender>().Messages.Single();
+        var message = factory.Services.GetRequiredService<FakeEmailSender>().OtpMessages.Single();
         var code = Regex.Match(message.TextBody, "code (\\d{6})").Groups[1].Value;
         Assert.Equal("Dictatia verification code", message.Subject);
         Assert.Contains(code, message.TextBody, StringComparison.Ordinal);
@@ -59,6 +59,258 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
         Assert.Equal(1, await db.Memberships.CountAsync(membership => membership.Role == WorkspaceRole.MEMBER));
         Assert.True(await db.Invitations.AnyAsync(invitation => invitation.ConsumedAtUtc != null));
         Assert.True(await db.OtpChallenges.AnyAsync(challenge => challenge.ConsumedAtUtc != null));
+    }
+
+    [Fact]
+    public async Task New_invitation_sends_safe_notification_and_records_sent_state()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+
+        var response = await PostWithHeadersAsync(
+            admin,
+            "/api/v1/admin/invitations",
+            await GetCsrfAsync(admin),
+            new CreateInvitationRequest("member@example.com"),
+            ("Idempotency-Key", "invite-key-email-1234"));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var summary = await response.Content.ReadFromJsonAsync<InvitationSummaryResponse>();
+        Assert.NotNull(summary);
+        Assert.Equal("SENT", summary!.LastInvitationEmailDeliveryStatus);
+        Assert.NotNull(summary.LastInvitationEmailAttemptAtUtc);
+
+        var message = factory.Services.GetRequiredService<FakeEmailSender>().InvitationMessages.Single();
+        Assert.Equal("You have been invited to join Dictatia", message.Subject);
+        const string invitationRegistrationUrl = "http://localhost:5173/?flow=invitation-registration#email=member%40example.com";
+        Assert.Contains(invitationRegistrationUrl, message.TextBody, StringComparison.Ordinal);
+        Assert.Contains($"href=\"{invitationRegistrationUrl}\"", message.HtmlBody, StringComparison.Ordinal);
+        Assert.Contains("Complete registration by invitation", message.HtmlBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("pre-filled", message.TextBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("pre-filled", message.HtmlBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("123456", message.TextBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("password", message.TextBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("token", message.HtmlBody, StringComparison.OrdinalIgnoreCase);
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        var invitation = await db.Invitations.SingleAsync();
+        Assert.NotNull(invitation.InvitationEmailLastAttemptAtUtc);
+        Assert.NotNull(invitation.InvitationEmailSentAtUtc);
+        Assert.Null(invitation.InvitationEmailDeliveryFailedAtUtc);
+        Assert.Null(invitation.InvitationEmailFailureCode);
+        Assert.Null(invitation.InvitationEmailIdempotencyKey);
+    }
+
+    [Fact]
+    public async Task Invitation_smtp_failure_keeps_invitation_and_returns_created()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+        factory.Services.GetRequiredService<FakeEmailSender>().FailDelivery = true;
+
+        var response = await PostWithHeadersAsync(
+            admin,
+            "/api/v1/admin/invitations",
+            await GetCsrfAsync(admin),
+            new CreateInvitationRequest("member@example.com"),
+            ("Idempotency-Key", "invite-key-email-fail1"));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var summary = await response.Content.ReadFromJsonAsync<InvitationSummaryResponse>();
+        Assert.Equal("FAILED", summary!.LastInvitationEmailDeliveryStatus);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        var invitation = await db.Invitations.SingleAsync();
+        Assert.True(invitation.IsOpen(DateTime.UtcNow));
+        Assert.Null(invitation.InvitationEmailSentAtUtc);
+        Assert.Equal("smtp_delivery_failed", invitation.InvitationEmailFailureCode);
+    }
+
+    [Fact]
+    public async Task Invitation_smtp_timeout_keeps_invitation_and_records_safe_failure()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+        factory.Services.GetRequiredService<FakeEmailSender>().TimeoutDelivery = true;
+
+        var response = await PostWithHeadersAsync(admin, "/api/v1/admin/invitations", await GetCsrfAsync(admin), new CreateInvitationRequest("member@example.com"), ("Idempotency-Key", "invite-key-email-timeout"));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        var invitation = await db.Invitations.SingleAsync();
+        Assert.Equal("smtp_timeout", invitation.InvitationEmailFailureCode);
+        Assert.Equal("FAILED", invitation.GetInvitationEmailDeliveryStatus());
+    }
+
+    [Fact]
+    public async Task Replaying_invitation_creation_does_not_send_a_second_notification()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+        const string key = "invite-key-email-replay";
+
+        var first = await PostWithHeadersAsync(admin, "/api/v1/admin/invitations", await GetCsrfAsync(admin), new CreateInvitationRequest("member@example.com"), ("Idempotency-Key", key));
+        var replay = await PostWithHeadersAsync(admin, "/api/v1/admin/invitations", await GetCsrfAsync(admin), new CreateInvitationRequest("member@example.com"), ("Idempotency-Key", key));
+
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, replay.StatusCode);
+        Assert.Single(factory.Services.GetRequiredService<FakeEmailSender>().InvitationMessages);
+    }
+
+    [Fact]
+    public async Task Resend_replay_returns_the_latest_result_before_sent_conflict()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+        var sender = factory.Services.GetRequiredService<FakeEmailSender>();
+        sender.FailDelivery = true;
+        await CreateInvitationAsync(admin, "member@example.com", "invite-key-email-resend");
+        sender.FailDelivery = false;
+
+        Guid invitationId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            invitationId = await scope.ServiceProvider.GetRequiredService<DictatiaDbContext>().Invitations.Select(invitation => invitation.Id).SingleAsync();
+        }
+
+        using var anonymous = factory.CreateClient();
+        var anonymousResponse = await PostWithHeadersAsync(anonymous, $"/api/v1/admin/invitations/{invitationId}/resend", await GetCsrfAsync(anonymous), new { }, ("Idempotency-Key", "resend-key-anonymous-1"));
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymousResponse.StatusCode);
+        var missingCsrf = await PostWithHeadersAsync(admin, $"/api/v1/admin/invitations/{invitationId}/resend", string.Empty, new { }, ("Idempotency-Key", "resend-key-csrf-1234"));
+        Assert.Equal(HttpStatusCode.Forbidden, missingCsrf.StatusCode);
+
+        const string resendKey = "resend-key-email-1234";
+        var first = await PostWithHeadersAsync(admin, $"/api/v1/admin/invitations/{invitationId}/resend", await GetCsrfAsync(admin), new { }, ("Idempotency-Key", resendKey));
+        var replay = await PostWithHeadersAsync(admin, $"/api/v1/admin/invitations/{invitationId}/resend", await GetCsrfAsync(admin), new { }, ("Idempotency-Key", resendKey));
+        var newOperation = await PostWithHeadersAsync(admin, $"/api/v1/admin/invitations/{invitationId}/resend", await GetCsrfAsync(admin), new { }, ("Idempotency-Key", "resend-key-email-5678"));
+
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, newOperation.StatusCode);
+        Assert.Single(sender.InvitationMessages);
+        Assert.Contains("SENT", await replay.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Resend_requires_a_failed_or_stale_pending_attempt()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+        await CreateInvitationAsync(admin, "member@example.com", "invite-key-email-null-state");
+
+        Guid invitationId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            invitationId = await db.Invitations.Select(invitation => invitation.Id).SingleAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE dictatia."Invitations"
+                SET "InvitationEmailLastAttemptAtUtc" = NULL,
+                    "InvitationEmailSentAtUtc" = NULL,
+                    "InvitationEmailDeliveryFailedAtUtc" = NULL,
+                    "InvitationEmailFailureCode" = NULL,
+                    "InvitationEmailIdempotencyKey" = NULL
+                WHERE "Id" = {invitationId}
+                """);
+        }
+
+        var response = await PostWithHeadersAsync(
+            admin,
+            $"/api/v1/admin/invitations/{invitationId}/resend",
+            await GetCsrfAsync(admin),
+            new { },
+            ("Idempotency-Key", "resend-key-email-null-1"));
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Resend_can_recover_stale_pending_and_preserves_newer_concurrent_result()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+        var sender = factory.Services.GetRequiredService<FakeEmailSender>();
+        sender.FailDelivery = true;
+        await CreateInvitationAsync(admin, "member@example.com", "invite-key-email-stale1");
+        sender.FailDelivery = false;
+
+        Guid invitationId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            invitationId = await scope.ServiceProvider.GetRequiredService<DictatiaDbContext>().Invitations.Select(invitation => invitation.Id).SingleAsync();
+        }
+
+        sender.BlockDelivery = true;
+        var firstTask = PostWithHeadersAsync(admin, $"/api/v1/admin/invitations/{invitationId}/resend", await GetCsrfAsync(admin), new { }, ("Idempotency-Key", "resend-key-stale-1111"));
+        await sender.DeliveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE dictatia.\"Invitations\" SET \"InvitationEmailLastAttemptAtUtc\" = {DateTime.UtcNow.AddSeconds(-61)} WHERE \"Id\" = {invitationId}");
+        }
+
+        var secondTask = PostWithHeadersAsync(admin, $"/api/v1/admin/invitations/{invitationId}/resend", await GetCsrfAsync(admin), new { }, ("Idempotency-Key", "resend-key-stale-2222"));
+        await Task.Delay(100);
+        sender.ReleaseDelivery.TrySetResult(true);
+        var responses = await Task.WhenAll(firstTask, secondTask);
+
+        Assert.All(responses, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+        using var finalScope = factory.Services.CreateScope();
+        var finalDb = finalScope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        var invitation = await finalDb.Invitations.SingleAsync();
+        Assert.Equal("resend-key-stale-2222", invitation.InvitationEmailIdempotencyKey);
+        Assert.Equal("SENT", invitation.GetInvitationEmailDeliveryStatus());
+    }
+
+    [Fact]
+    public async Task Invitation_creation_and_resend_limits_are_separate_and_bounded()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+        var sender = factory.Services.GetRequiredService<FakeEmailSender>();
+        sender.FailDelivery = true;
+
+        for (var index = 0; index < 5; index++)
+        {
+            var response = await PostWithHeadersAsync(admin, "/api/v1/admin/invitations", await GetCsrfAsync(admin), new CreateInvitationRequest($"member{index}@example.com"), ("Idempotency-Key", $"invite-key-limit-{index:0000}"));
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        }
+
+        var sixthCreate = await PostWithHeadersAsync(admin, "/api/v1/admin/invitations", await GetCsrfAsync(admin), new CreateInvitationRequest("member6@example.com"), ("Idempotency-Key", "invite-key-limit-0006"));
+        Assert.Equal(HttpStatusCode.TooManyRequests, sixthCreate.StatusCode);
+
+        List<Guid> invitationIds;
+        using (var scope = factory.Services.CreateScope())
+        {
+            invitationIds = await scope.ServiceProvider.GetRequiredService<DictatiaDbContext>().Invitations.Select(invitation => invitation.Id).ToListAsync();
+        }
+        foreach (var invitationId in invitationIds)
+        {
+            var response = await PostWithHeadersAsync(admin, $"/api/v1/admin/invitations/{invitationId}/resend", await GetCsrfAsync(admin), new { }, ("Idempotency-Key", $"resend-key-limit-{invitationId:N}"));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        var sixthResend = await PostWithHeadersAsync(admin, $"/api/v1/admin/invitations/{invitationIds[0]}/resend", await GetCsrfAsync(admin), new { }, ("Idempotency-Key", "resend-key-limit-sixth"));
+        Assert.Equal(HttpStatusCode.TooManyRequests, sixthResend.StatusCode);
     }
 
     [Fact]
@@ -114,7 +366,7 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
         using var publicClient = factory.CreateClient();
         await RequestOtpAsync(publicClient, "member@example.com");
         var sender = factory.Services.GetRequiredService<FakeEmailSender>();
-        var code = Regex.Match(sender.Messages.Single().TextBody, "code (\\d{6})").Groups[1].Value;
+        var code = Regex.Match(sender.OtpMessages.Single().TextBody, "code (\\d{6})").Groups[1].Value;
 
         var wrongClients = Enumerable.Range(0, 5).Select(_ => factory.CreateClient()).ToArray();
         var wrongRequests = new List<Task<HttpResponseMessage>>();
@@ -149,7 +401,7 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
         using var publicClient = factory.CreateClient();
         await RequestOtpAsync(publicClient, "member@example.com");
         var sender = factory.Services.GetRequiredService<FakeEmailSender>();
-        var code = Regex.Match(sender.Messages.Single().TextBody, "code (\\d{6})").Groups[1].Value;
+        var code = Regex.Match(sender.OtpMessages.Single().TextBody, "code (\\d{6})").Groups[1].Value;
 
         using var first = factory.CreateClient();
         using var second = factory.CreateClient();
@@ -176,10 +428,10 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
 
         await RequestOtpAsync(publicClient, "member@example.com");
         var sender = factory.Services.GetRequiredService<FakeEmailSender>();
-        var firstCode = Regex.Match(sender.Messages.Single().TextBody, "code (\\d{6})").Groups[1].Value;
+        var firstCode = Regex.Match(sender.OtpMessages.Single().TextBody, "code (\\d{6})").Groups[1].Value;
         await Task.Delay(TimeSpan.FromSeconds(1.1));
         await RequestOtpAsync(publicClient, "member@example.com");
-        var secondCode = sender.Messages.ToArray().Select(message => Regex.Match(message.TextBody, "code (\\d{6})").Groups[1].Value).Last();
+        var secondCode = sender.OtpMessages.Select(message => Regex.Match(message.TextBody, "code (\\d{6})").Groups[1].Value).Last();
         Assert.NotEqual(firstCode, secondCode);
 
         var stale = await PostAsync(publicClient, "/api/v1/auth/invitations/accept", await GetCsrfAsync(publicClient), new InvitationRegistrationRequest("member@example.com", firstCode, "Member User", "Password123!"));
@@ -199,7 +451,7 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
         using var publicClient = factory.CreateClient();
         await RequestOtpAsync(publicClient, "member@example.com");
         var sender = factory.Services.GetRequiredService<FakeEmailSender>();
-        var code = Regex.Match(sender.Messages.Single().TextBody, "code (\\d{6})").Groups[1].Value;
+        var code = Regex.Match(sender.OtpMessages.Single().TextBody, "code (\\d{6})").Groups[1].Value;
 
         var invalidPassword = await PostAsync(publicClient, "/api/v1/auth/invitations/accept", await GetCsrfAsync(publicClient), new InvitationRegistrationRequest("member@example.com", code, "Member User", "lowercasepassword1"));
         Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidPassword.StatusCode);
@@ -293,7 +545,7 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
         using var publicClient = factory.CreateClient();
         var otp = await PostAsync(publicClient, "/api/v1/auth/invitations/otp/request", await GetCsrfAsync(publicClient), new InvitationOtpRequest("member@example.com"));
         Assert.Equal(HttpStatusCode.Accepted, otp.StatusCode);
-        Assert.Empty(factory.Services.GetRequiredService<FakeEmailSender>().Messages);
+        Assert.Empty(factory.Services.GetRequiredService<FakeEmailSender>().OtpMessages);
     }
 
     [Fact]
@@ -308,12 +560,14 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
         using var publicClient = factory.CreateClient();
         await RequestOtpAsync(publicClient, "member@example.com");
         var sender = factory.Services.GetRequiredService<FakeEmailSender>();
-        var code = Regex.Match(sender.Messages.Single().TextBody, "code (\\d{6})").Groups[1].Value;
+        var code = Regex.Match(sender.OtpMessages.Single().TextBody, "code (\\d{6})").Groups[1].Value;
         var registration = await PostAsync(publicClient, "/api/v1/auth/invitations/accept", await GetCsrfAsync(publicClient), new InvitationRegistrationRequest("member@example.com", code, "Member User", "Password123!"));
         Assert.Equal(HttpStatusCode.Created, registration.StatusCode);
 
         var forbidden = await publicClient.GetAsync("/api/v1/admin/invitations");
         Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        var resendForbidden = await PostWithHeadersAsync(publicClient, "/api/v1/admin/invitations/00000000-0000-0000-0000-000000000001/resend", await GetCsrfAsync(publicClient), new { }, ("Idempotency-Key", "resend-key-member-1234"));
+        Assert.Equal(HttpStatusCode.Forbidden, resendForbidden.StatusCode);
     }
 
     [Fact]
@@ -342,7 +596,7 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
         sender.FailDelivery = false;
         var recovered = await PostAsync(publicClient, "/api/v1/auth/invitations/otp/request", await GetCsrfAsync(publicClient), new InvitationOtpRequest("member@example.com"));
         Assert.Equal(HttpStatusCode.Accepted, recovered.StatusCode);
-        Assert.Single(sender.Messages);
+        Assert.Single(sender.OtpMessages);
     }
 
     [Fact]
@@ -358,7 +612,7 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
         using var firstPublic = firstFactory.CreateClient();
         await RequestOtpAsync(firstPublic, "member@example.com");
         var sender = firstFactory.Services.GetRequiredService<FakeEmailSender>();
-        var code = Regex.Match(sender.Messages.Single().TextBody, "code (\\d{6})").Groups[1].Value;
+        var code = Regex.Match(sender.OtpMessages.Single().TextBody, "code (\\d{6})").Groups[1].Value;
 
         using var secondFactory = CreateFactory(keyDirectory);
         using var secondPublic = secondFactory.CreateClient();
@@ -378,7 +632,7 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
         using var member = factory.CreateClient();
         await RequestOtpAsync(member, "member@example.com");
         var sender = factory.Services.GetRequiredService<FakeEmailSender>();
-        var code = Regex.Match(sender.Messages.Single().TextBody, "code (\\d{6})").Groups[1].Value;
+        var code = Regex.Match(sender.OtpMessages.Single().TextBody, "code (\\d{6})").Groups[1].Value;
         var registration = await PostAsync(member, "/api/v1/auth/invitations/accept", await GetCsrfAsync(member), new InvitationRegistrationRequest("member@example.com", code, "Member User", "Password123!"));
         var memberResponse = await registration.Content.ReadFromJsonAsync<AuthenticatedUserResponse>();
         Assert.NotNull(memberResponse);
@@ -480,14 +734,25 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
 public sealed class FakeEmailSender : IEmailSender
 {
     public ConcurrentQueue<EmailMessage> Messages { get; } = new();
+    public IEnumerable<EmailMessage> InvitationMessages => Messages.Where(message => message.Subject == "You have been invited to join Dictatia");
+    public IEnumerable<EmailMessage> OtpMessages => Messages.Where(message => message.Subject == "Dictatia verification code");
+    public IEnumerable<EmailMessage> PasswordRecoveryMessages => Messages.Where(message => message.Subject == "Dictatia password recovery code");
     public bool FailDelivery { get; set; }
     public bool TimeoutDelivery { get; set; }
+    public bool BlockDelivery { get; set; }
+    public TaskCompletionSource<bool> DeliveryStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource<bool> ReleaseDelivery { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public Task SendAsync(EmailMessage message, CancellationToken cancellationToken)
+    public async Task SendAsync(EmailMessage message, CancellationToken cancellationToken)
     {
         if (TimeoutDelivery) throw new EmailDeliveryException("smtp_timeout");
         if (FailDelivery) throw new EmailDeliveryException("smtp_delivery_failed");
+        if (BlockDelivery)
+        {
+            DeliveryStarted.TrySetResult(true);
+            await ReleaseDelivery.Task.WaitAsync(cancellationToken);
+        }
+
         Messages.Enqueue(message);
-        return Task.CompletedTask;
     }
 }

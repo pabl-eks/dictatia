@@ -12,12 +12,14 @@ public sealed class InvitationService(
     DictatiaDbContext db,
     UserManager<ApplicationUser> userManager,
     IOptions<InvitationOptions> invitationOptions,
-    IOptions<EmailVerificationOptions> verificationOptions)
+    IOptions<EmailVerificationOptions> verificationOptions,
+    AuthRateLimiter rateLimiter)
 {
     public async Task<InvitationCommandResult> CreateAsync(
         Guid adminUserId,
         string email,
         string idempotencyKey,
+        string remoteIp,
         CancellationToken cancellationToken)
     {
         var emailAddress = email.Trim();
@@ -33,8 +35,19 @@ public sealed class InvitationService(
         if (previousByKey is not null)
         {
             return previousByKey.RequestFingerprint == fingerprint
-                ? InvitationCommandResult.Created(previousByKey)
+                ? InvitationCommandResult.Created(previousByKey, isNew: false)
                 : InvitationCommandResult.Conflict;
+        }
+
+        var rate = rateLimiter.TryConsume(
+            "invitation-create",
+            remoteIp,
+            adminUserId.ToString("N"),
+            ipLimit: 20,
+            identityLimit: 5);
+        if (!rate.Allowed)
+        {
+            return InvitationCommandResult.RateLimited(rate.RetryAfterSeconds);
         }
 
         if (await db.Users.AnyAsync(user => user.NormalizedEmail == normalizedEmail, cancellationToken))
@@ -74,7 +87,7 @@ public sealed class InvitationService(
         db.Invitations.Add(invitation);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return InvitationCommandResult.Created(invitation);
+        return InvitationCommandResult.Created(invitation, isNew: true);
     }
 
     public async Task<InvitationListResponseModel> ListAsync(int page, int pageSize, CancellationToken cancellationToken)
@@ -142,13 +155,14 @@ public sealed class InvitationService(
     }
 }
 
-public sealed record InvitationCommandResult(InvitationCommandKind Kind, Invitation? Invitation)
+public sealed record InvitationCommandResult(InvitationCommandKind Kind, Invitation? Invitation, int RetryAfterSeconds = 0, bool IsNew = false)
 {
-    public static InvitationCommandResult Created(Invitation invitation) => new(InvitationCommandKind.Created, invitation);
+    public static InvitationCommandResult Created(Invitation invitation, bool isNew) => new(InvitationCommandKind.Created, invitation, IsNew: isNew);
     public static InvitationCommandResult Conflict { get; } = new(InvitationCommandKind.Conflict, null);
     public static InvitationCommandResult ExistingUser { get; } = new(InvitationCommandKind.ExistingUser, null);
     public static InvitationCommandResult NotFound { get; } = new(InvitationCommandKind.NotFound, null);
     public static InvitationCommandResult Revoked { get; } = new(InvitationCommandKind.Revoked, null);
+    public static InvitationCommandResult RateLimited(int seconds) => new(InvitationCommandKind.RateLimited, null, Math.Max(1, seconds));
 }
 
 public enum InvitationCommandKind
@@ -157,7 +171,8 @@ public enum InvitationCommandKind
     Conflict,
     ExistingUser,
     NotFound,
-    Revoked
+    Revoked,
+    RateLimited
 }
 
 public sealed record InvitationListResponseModel(
@@ -173,7 +188,9 @@ public sealed record InvitationSummaryModel(
     DateTime CreatedAtUtc,
     DateTime ExpiresAtUtc,
     DateTime? LastOtpAttemptAtUtc,
-    string? LastOtpDeliveryStatus)
+    string? LastOtpDeliveryStatus,
+    DateTime? LastInvitationEmailAttemptAtUtc,
+    string? LastInvitationEmailDeliveryStatus)
 {
     public static InvitationSummaryModel From(Invitation invitation, OtpChallenge? challenge, DateTime nowUtc, int maxAttempts)
     {
@@ -197,6 +214,15 @@ public sealed record InvitationSummaryModel(
                             : challenge.FailedAttemptCount >= maxAttempts
                                 ? "EXHAUSTED"
                                 : challenge.SentAtUtc is not null ? "SENT" : "PENDING";
-        return new(invitation.Id, invitation.EmailAddress, status, invitation.CreatedAtUtc, invitation.ExpiresAtUtc, challenge?.LastAttemptAtUtc, challengeStatus);
+        return new(
+            invitation.Id,
+            invitation.EmailAddress,
+            status,
+            invitation.CreatedAtUtc,
+            invitation.ExpiresAtUtc,
+            challenge?.LastAttemptAtUtc,
+            challengeStatus,
+            invitation.InvitationEmailLastAttemptAtUtc,
+            invitation.GetInvitationEmailDeliveryStatus());
     }
 }

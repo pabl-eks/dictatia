@@ -21,7 +21,14 @@ public sealed record InvitationSummaryResponse(
     DateTime CreatedAtUtc,
     DateTime ExpiresAtUtc,
     DateTime? LastOtpAttemptAtUtc,
-    string? LastOtpDeliveryStatus);
+    string? LastOtpDeliveryStatus,
+    DateTime? LastInvitationEmailAttemptAtUtc,
+    string? LastInvitationEmailDeliveryStatus);
+
+public sealed record InvitationEmailDeliveryResponse(
+    Guid InvitationId,
+    string Status,
+    DateTime LastAttemptAtUtc);
 
 public sealed record InvitationListResponse(
     IReadOnlyCollection<InvitationSummaryResponse> Items,
