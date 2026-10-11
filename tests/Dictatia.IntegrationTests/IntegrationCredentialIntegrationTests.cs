@@ -703,12 +703,12 @@ public sealed class IntegrationCredentialIntegrationTests(IdentityPostgresFixtur
         {
             var settings = new Dictionary<string, string?>
             {
-            ["ConnectionStrings:Postgres"] = postgres.Container.GetConnectionString(),
-            ["Database:ApplyMigrations"] = "true",
-            ["Smtp:Enabled"] = "false",
-            ["Email:FromAddress"] = "noreply@example.test",
-            ["PublicAppUrl"] = "http://localhost:5173",
-            ["DataProtection:KeyDirectory"] = Path.Combine(Path.GetTempPath(), "dictatia-tests", Guid.NewGuid().ToString("N"))
+                ["ConnectionStrings:Postgres"] = postgres.Container.GetConnectionString(),
+                ["Database:ApplyMigrations"] = "true",
+                ["Smtp:Enabled"] = "false",
+                ["Email:FromAddress"] = "noreply@example.test",
+                ["PublicAppUrl"] = "http://localhost:5173",
+                ["DataProtection:KeyDirectory"] = Path.Combine(Path.GetTempPath(), "dictatia-tests", Guid.NewGuid().ToString("N"))
             };
             if (extraConfiguration is not null)
             {
