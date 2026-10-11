@@ -5,6 +5,7 @@ import App from './App'
 describe('App', () => {
   afterEach(() => {
     cleanup()
+    window.history.replaceState({}, '', '/')
     vi.restoreAllMocks()
   })
 
@@ -59,13 +60,77 @@ describe('App', () => {
     expect(screen.getByLabelText('Email')).toBeInTheDocument()
   })
 
+  it('opens the invitation form from an invitation email link with the email pre-filled', async () => {
+    window.history.replaceState({}, '', '/?flow=invitation-registration#email=member%40example.com')
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+
+    render(<App />)
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Request invitation code' })).toBeInTheDocument())
+    expect(screen.getByLabelText('Email')).toHaveValue('member@example.com')
+  })
+
+  it('shows an email spinner while requesting an invitation code', async () => {
+    let resolveOtpRequest!: (response: Response) => void
+    const otpRequest = new Promise<Response>(resolve => { resolveOtpRequest = resolve })
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'csrf-otp' }), { status: 200 }))
+      .mockReturnValueOnce(otpRequest)
+
+    render(<App />)
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in to Dictatia' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Complete registration by invitation' }).click()
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'member@example.com' } })
+    fireEvent.submit(screen.getByRole('button', { name: 'Send verification code' }).closest('form')!)
+
+    expect(await screen.findByRole('status', { name: 'Sending invitation verification email...' })).toBeInTheDocument()
+    resolveOtpRequest(new Response(JSON.stringify({ message: 'If the address has a valid invitation, a verification code has been sent.' }), { status: 202 }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Complete your registration' })).toBeInTheDocument())
+    expect(screen.getByLabelText('Retype password')).toBeInTheDocument()
+  })
+
+  it('rejects mismatched invitation passwords before submitting registration', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'csrf-otp' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ message: 'If the address has a valid invitation, a verification code has been sent.' }), { status: 202 }))
+
+    render(<App />)
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in to Dictatia' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Complete registration by invitation' }).click()
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'member@example.com' } })
+    fireEvent.submit(screen.getByRole('button', { name: 'Send verification code' }).closest('form')!)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Complete your registration' })).toBeInTheDocument())
+
+    fireEvent.change(screen.getByLabelText('Verification code'), { target: { value: '123456' } })
+    fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Member User' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'Password123!' } })
+    fireEvent.change(screen.getByLabelText('Retype password'), { target: { value: 'DifferentPassword123!' } })
+    fireEvent.submit(screen.getByRole('button', { name: 'Create member account' }).closest('form')!)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('New passwords do not match.')
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => input === '/api/v1/auth/invitations/accept')).toBe(false)
+  })
+
   it('completes password recovery from the login screen and returns to login', async () => {
+    let resolveRecoveryRequest!: (response: Response) => void
+    const recoveryRequest = new Promise<Response>(resolve => { resolveRecoveryRequest = resolve })
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'csrf-request' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ message: 'If the address is eligible, recovery instructions have been sent.' }), { status: 202 }))
+      .mockReturnValueOnce(recoveryRequest)
       .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'csrf-confirm' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
 
@@ -76,6 +141,8 @@ describe('App', () => {
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'member@example.com' } })
     fireEvent.submit(screen.getByRole('button', { name: 'Send recovery code' }).closest('form')!)
 
+    expect(await screen.findByRole('status', { name: 'Sending password recovery email...' })).toBeInTheDocument()
+    resolveRecoveryRequest(new Response(JSON.stringify({ message: 'If the address is eligible, recovery instructions have been sent.' }), { status: 202 }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Reset your password' })).toBeInTheDocument())
     fireEvent.change(screen.getByLabelText('Recovery code'), { target: { value: '123456' } })
     fireEvent.change(screen.getByLabelText('New password'), { target: { value: 'NewPassword123!' } })
@@ -172,8 +239,55 @@ describe('App', () => {
     expect(revokeCall).toBeDefined()
   })
 
+  it('shows the failed invitation notification and allows an administrator to resend it', async () => {
+    const invitationId = '00000000-0000-0000-0000-000000000003'
+    let resolveResend!: (response: Response) => void
+    const resend = new Promise<Response>(resolve => { resolveResend = resolve })
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [{ id: invitationId, email: 'member@example.com', status: 'PENDING', createdAtUtc: '2026-01-01T00:00:00Z', expiresAtUtc: '2026-01-31T00:00:00Z', lastInvitationEmailAttemptAtUtc: '2026-01-01T00:00:00Z', lastInvitationEmailDeliveryStatus: 'FAILED' }] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'csrf-token' }), { status: 200 }))
+      .mockReturnValueOnce(resend)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] }), { status: 200 }))
+
+    render(<App />)
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Admin' })).toBeInTheDocument())
+    const resendButton = await screen.findByRole('button', { name: 'Resend invitation email' })
+    expect(resendButton).toBeInTheDocument()
+    await resendButton.click()
+
+    expect(await screen.findByRole('status', { name: 'Resending invitation email...' })).toBeInTheDocument()
+    resolveResend(new Response(JSON.stringify({ invitationId, status: 'SENT', lastAttemptAtUtc: '2026-01-01T00:01:00Z' }), { status: 200 }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('accepted by the configured SMTP server'))
+    expect(fetchMock.mock.calls.some(([input]) => input === `/api/v1/admin/invitations/${invitationId}/resend`)).toBe(true)
+  })
+
+  it('warns when a pending invitation notification is stale and may be duplicated', async () => {
+    const invitationId = '00000000-0000-0000-0000-000000000004'
+    const staleAttempt = new Date(Date.now() - 61_000).toISOString()
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [{ id: invitationId, email: 'member@example.com', status: 'PENDING', createdAtUtc: '2026-01-01T00:00:00Z', expiresAtUtc: '2026-01-31T00:00:00Z', lastInvitationEmailAttemptAtUtc: staleAttempt, lastInvitationEmailDeliveryStatus: 'PENDING' }] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] }), { status: 200 }))
+
+    render(<App />)
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Admin' })).toBeInTheDocument())
+    expect(screen.getByRole('note')).toHaveTextContent('resending may produce a duplicate email')
+    expect(screen.getByRole('button', { name: 'Resend invitation email' })).toBeInTheDocument()
+  })
+
   it('clears the invitation form after a successful creation without showing an error', async () => {
     const invitationId = '00000000-0000-0000-0000-000000000002'
+    let resolveInvitationCreation!: (response: Response) => void
+    const invitationCreation = new Promise<Response>(resolve => { resolveInvitationCreation = resolve })
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
@@ -181,18 +295,21 @@ describe('App', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'csrf-token' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ id: invitationId }), { status: 201 }))
+      .mockReturnValueOnce(invitationCreation)
       .mockResolvedValueOnce(new Response(JSON.stringify({ items: [{ id: invitationId, email: 'member@example.com', status: 'PENDING', createdAtUtc: '2026-01-01T00:00:00Z', expiresAtUtc: '2026-01-31T00:00:00Z' }] }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] }), { status: 200 }))
 
     render(<App />)
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Admin' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Invitations' })).toBeInTheDocument())
     const emailInput = screen.getByLabelText('Invite email')
     fireEvent.change(emailInput, { target: { value: 'member@example.com' } })
     fireEvent.submit(emailInput.closest('form')!)
 
-    await waitFor(() => expect(screen.getByText('The invitation was created. The recipient can request an OTP from the normal sign-in page.')).toBeInTheDocument())
+    expect(await screen.findByRole('status', { name: 'Sending invitation email...' })).toBeInTheDocument()
+    resolveInvitationCreation(new Response(JSON.stringify({ id: invitationId }), { status: 201 }))
+    await waitFor(() => expect(screen.getByText('The invitation was created. An email delivery attempt was made; the recipient can open the email link and request an OTP.')).toBeInTheDocument())
     expect(emailInput).toHaveValue('')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })

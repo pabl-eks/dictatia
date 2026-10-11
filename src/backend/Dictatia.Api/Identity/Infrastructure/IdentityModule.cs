@@ -102,6 +102,7 @@ public static class IdentityModule
         services.AddScoped<BootstrapService>();
         services.AddScoped<Dictatia.Api.Identity.Application.AuthenticationService>();
         services.AddScoped<InvitationService>();
+        services.AddScoped<InvitationEmailNotificationService>();
         services.AddScoped<InvitationCryptoService>();
         services.AddScoped<OtpService>();
         services.AddScoped<PasswordRecoveryService>();

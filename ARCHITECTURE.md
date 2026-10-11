@@ -167,7 +167,7 @@ dictatia/
 ### Administrative invitations and email OTP
 
 - Identity owns `Invitation` and `OtpChallenge`; no other module may query or update these tables directly.
-- An invitation is an administrative authorization for a normalized email address. It does not contain a bearer token and is not represented by a personalized URL.
+- An invitation is an administrative authorization for a normalized email address. It does not contain a bearer token and is not represented by a personalized bearer URL. Invitation notifications may carry a non-secret navigation hint in the URL fragment to select the registration form and pre-fill the invited email; the server still requires the normal OTP flow.
 - The normal application URL starts an anonymous, CSRF-protected OTP request flow. Public responses remain generic for unknown, expired, revoked, consumed and existing-user addresses.
 - `Invitation.ExpiresAtUtc` is fixed when the invitation is created from the per-instance `InvitationOptions.LifetimeDays` value (default 30, range 1..365). Public invitation state is derived from expiration, revocation, consumption and a transactional closure marker; no periodic expiration job is required.
 - `OtpChallenge` is a separate lifecycle entity. It stores only an HMAC digest protected by a per-instance secret, expires after `EmailVerificationOptions.CodeLifetimeMinutes` (default 15), permits at most `MaxAttempts` failed verifications (default 5), and enforces a minimum request interval of 60 seconds per normalized email. Challenge state is derived from timestamps, counters and delivery markers rather than a persisted status enum.

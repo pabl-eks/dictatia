@@ -20,7 +20,8 @@ public static class InvitationEndpoints
             .ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status403Forbidden)
             .ProducesProblem(StatusCodes.Status409Conflict)
-            .ProducesProblem(StatusCodes.Status422UnprocessableEntity);
+            .ProducesProblem(StatusCodes.Status422UnprocessableEntity)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests);
         admin.MapGet("/invitations", ListInvitations)
             .WithName("listInvitations")
             .WithTags("Invitations")
@@ -28,6 +29,16 @@ public static class InvitationEndpoints
             .ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status403Forbidden)
             .ProducesProblem(StatusCodes.Status422UnprocessableEntity);
+        admin.MapPost("/invitations/{invitationId:guid}/resend", ResendInvitationEmail)
+            .WithName("resendInvitationEmail")
+            .WithTags("Invitations")
+            .Produces<InvitationEmailDeliveryResponse>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status422UnprocessableEntity)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests);
         admin.MapPost("/invitations/{invitationId:guid}/revoke", RevokeInvitation)
             .WithName("revokeInvitation")
             .WithTags("Invitations")
@@ -78,6 +89,7 @@ public static class InvitationEndpoints
         IAntiforgery antiforgery,
         AuthenticationService authenticationService,
         InvitationService invitations,
+        InvitationEmailNotificationService notifications,
         CancellationToken cancellationToken)
     {
         if (!await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
@@ -87,13 +99,24 @@ public static class InvitationEndpoints
         var idempotencyKey = context.Request.Headers["Idempotency-Key"].ToString();
         if (idempotencyKey.Length is < 16 or > 128) return await ProblemAsync(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
         var userId = GetUserId(context.User);
-        var result = await invitations.CreateAsync(userId, request!.Email, idempotencyKey, cancellationToken);
+        var result = await invitations.CreateAsync(userId, request!.Email, idempotencyKey, RemoteIp(context), cancellationToken);
+        if (result.Kind == InvitationCommandKind.RateLimited)
+        {
+            return await ProblemAsync(context, StatusCodes.Status429TooManyRequests, "Too Many Requests", "rate_limited", result.RetryAfterSeconds);
+        }
+
         if (result.Kind is InvitationCommandKind.Conflict or InvitationCommandKind.ExistingUser)
         {
             return await ProblemAsync(context, StatusCodes.Status409Conflict, "Invitation Conflict", "invitation_conflict");
         }
 
-        var response = ToResponse(result.Invitation!, DateTime.UtcNow);
+        InvitationEmailDeliveryModel? delivery = null;
+        if (result.IsNew)
+        {
+            delivery = await notifications.SendInitialAsync(result.Invitation!.Id, cancellationToken);
+        }
+
+        var response = ToResponse(result.Invitation!, DateTime.UtcNow, delivery);
         context.Response.Headers.Location = $"/api/v1/admin/invitations/{response.Id}";
         return Results.Created(context.Response.Headers.Location.ToString(), response);
     }
@@ -110,10 +133,43 @@ public static class InvitationEndpoints
         if (page < 1 || pageSize is < 1 or > 100) return await ProblemAsync(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
         var result = await invitations.ListAsync(page, pageSize, cancellationToken);
         return Results.Ok(new InvitationListResponse(
-            result.Items.Select(item => new InvitationSummaryResponse(item.Id, item.Email, item.Status, item.CreatedAtUtc, item.ExpiresAtUtc, item.LastOtpAttemptAtUtc, item.LastOtpDeliveryStatus)).ToArray(),
+            result.Items.Select(item => new InvitationSummaryResponse(item.Id, item.Email, item.Status, item.CreatedAtUtc, item.ExpiresAtUtc, item.LastOtpAttemptAtUtc, item.LastOtpDeliveryStatus, item.LastInvitationEmailAttemptAtUtc, item.LastInvitationEmailDeliveryStatus)).ToArray(),
             result.Page,
             result.PageSize,
             result.TotalCount));
+    }
+
+    private static async Task<IResult> ResendInvitationEmail(
+        Guid invitationId,
+        HttpContext context,
+        IAntiforgery antiforgery,
+        AuthenticationService authenticationService,
+        InvitationEmailNotificationService notifications,
+        CancellationToken cancellationToken)
+    {
+        if (!await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
+        if (!await TryRequireAdminAsync(context, authenticationService, cancellationToken)) return Results.Empty;
+
+        var idempotencyKey = context.Request.Headers["Idempotency-Key"].ToString();
+        if (idempotencyKey.Length is < 16 or > 128)
+        {
+            return await ProblemAsync(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
+        }
+
+        var result = await notifications.ResendAsync(
+            invitationId,
+            GetUserId(context.User),
+            idempotencyKey,
+            RemoteIp(context),
+            cancellationToken);
+        return result.Kind switch
+        {
+            InvitationEmailResendKind.NotFound => await ProblemAsync(context, StatusCodes.Status404NotFound, "Not Found", "not_found"),
+            InvitationEmailResendKind.Conflict => await ProblemAsync(context, StatusCodes.Status409Conflict, "Invitation Conflict", "invitation_conflict"),
+            InvitationEmailResendKind.Unavailable => await ProblemAsync(context, StatusCodes.Status422UnprocessableEntity, "Invitation Unavailable", "invitation_unavailable"),
+            InvitationEmailResendKind.RateLimited => await ProblemAsync(context, StatusCodes.Status429TooManyRequests, "Too Many Requests", "rate_limited", result.RetryAfterSeconds),
+            _ => Results.Ok(ToResponse(result.Delivery!))
+        };
     }
 
     private static async Task<IResult> RevokeInvitation(
@@ -274,6 +330,30 @@ public static class InvitationEndpoints
 
     private static string RemoteIp(HttpContext context) => context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
-    private static InvitationSummaryResponse ToResponse(Invitation invitation, DateTime nowUtc) =>
-        new(invitation.Id, invitation.EmailAddress, invitation.IsExpired(nowUtc) ? "EXPIRED" : "PENDING", invitation.CreatedAtUtc, invitation.ExpiresAtUtc, null, null);
+    private static InvitationSummaryResponse ToResponse(
+        Invitation invitation,
+        DateTime nowUtc,
+        InvitationEmailDeliveryModel? delivery = null) =>
+        new(
+            invitation.Id,
+            invitation.EmailAddress,
+            invitation.ConsumedAtUtc is not null
+                ? "CONSUMED"
+                : invitation.RevokedAtUtc is not null
+                    ? "REVOKED"
+                    : invitation.IsExpired(nowUtc) || invitation.ClosedAtUtc is not null
+                        ? "EXPIRED"
+                        : "PENDING",
+            invitation.CreatedAtUtc,
+            invitation.ExpiresAtUtc,
+            null,
+            null,
+            delivery?.LastAttemptAtUtc ?? invitation.InvitationEmailLastAttemptAtUtc,
+            delivery?.Status ?? invitation.GetInvitationEmailDeliveryStatus());
+
+    private static InvitationEmailDeliveryResponse ToResponse(InvitationEmailDeliveryModel delivery) =>
+        new(
+            delivery.InvitationId,
+            delivery.Status ?? "PENDING",
+            delivery.LastAttemptAtUtc ?? DateTime.UtcNow);
 }

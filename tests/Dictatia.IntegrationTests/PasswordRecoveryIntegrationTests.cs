@@ -130,7 +130,7 @@ public sealed class PasswordRecoveryIntegrationTests(IdentityPostgresFixture pos
 
         Assert.Equal(HttpStatusCode.Accepted, (await RequestRecoveryAsync(publicClient, "admin@example.com")).StatusCode);
         var sender = factory.Services.GetRequiredService<FakeEmailSender>();
-        var oldCode = ExtractCode(sender.Messages.Single());
+        var oldCode = ExtractCode(sender.PasswordRecoveryMessages.Single());
 
         Guid oldChallengeId;
         using (var scope = factory.Services.CreateScope())
@@ -143,7 +143,7 @@ public sealed class PasswordRecoveryIntegrationTests(IdentityPostgresFixture pos
 
         await Task.Delay(TimeSpan.FromSeconds(1.1));
         Assert.Equal(HttpStatusCode.Accepted, (await RequestRecoveryAsync(publicClient, "admin@example.com")).StatusCode);
-        var newCode = sender.Messages.Skip(1).Single() is { } message ? ExtractCode(message) : string.Empty;
+        var newCode = sender.PasswordRecoveryMessages.Skip(1).Single() is { } message ? ExtractCode(message) : string.Empty;
         Assert.NotEqual(oldCode, newCode);
 
         using (var scope = factory.Services.CreateScope())
@@ -176,7 +176,7 @@ public sealed class PasswordRecoveryIntegrationTests(IdentityPostgresFixture pos
         var request = await RequestRecoveryAsync(publicClient, "admin@example.com");
         Assert.Equal(HttpStatusCode.Accepted, request.StatusCode);
         var sender = factory.Services.GetRequiredService<FakeEmailSender>();
-        var code = ExtractCode(sender.Messages.Single());
+        var code = ExtractCode(sender.PasswordRecoveryMessages.Single());
 
         var confirmed = await ConfirmRecoveryAsync(publicClient, "admin@example.com", code, "NewPassword123!");
         Assert.Equal(HttpStatusCode.NoContent, confirmed.StatusCode);
@@ -228,7 +228,7 @@ public sealed class PasswordRecoveryIntegrationTests(IdentityPostgresFixture pos
         using var requester = factory.CreateClient();
         await RequestRecoveryAsync(requester, "admin@example.com");
         var sender = factory.Services.GetRequiredService<FakeEmailSender>();
-        var code = ExtractCode(sender.Messages.Single());
+        var code = ExtractCode(sender.PasswordRecoveryMessages.Single());
         using var first = factory.CreateClient();
         using var second = factory.CreateClient();
 
@@ -265,7 +265,7 @@ public sealed class PasswordRecoveryIntegrationTests(IdentityPostgresFixture pos
         sender.FailDelivery = false;
         var recovered = await RequestRecoveryAsync(publicClient, "admin@example.com");
         Assert.Equal(HttpStatusCode.Accepted, recovered.StatusCode);
-        Assert.Single(sender.Messages);
+        Assert.Single(sender.PasswordRecoveryMessages);
     }
 
     [Fact]
@@ -321,7 +321,7 @@ public sealed class PasswordRecoveryIntegrationTests(IdentityPostgresFixture pos
         using var publicClient = factory.CreateClient();
         await RequestRecoveryAsync(publicClient, "admin@example.com");
         var sender = factory.Services.GetRequiredService<FakeEmailSender>();
-        var code = ExtractCode(sender.Messages.Single());
+        var code = ExtractCode(sender.PasswordRecoveryMessages.Single());
 
         var invalid = await ConfirmRecoveryAsync(publicClient, "admin@example.com", code, "lowercasepassword1");
         Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
@@ -346,7 +346,7 @@ public sealed class PasswordRecoveryIntegrationTests(IdentityPostgresFixture pos
         await BootstrapAsync(admin);
         using var requester = firstFactory.CreateClient();
         await RequestRecoveryAsync(requester, "admin@example.com");
-        var code = ExtractCode(firstFactory.Services.GetRequiredService<FakeEmailSender>().Messages.Single());
+        var code = ExtractCode(firstFactory.Services.GetRequiredService<FakeEmailSender>().PasswordRecoveryMessages.Single());
 
         using var secondFactory = CreateFactory(keyDirectory: keyDirectory);
         using var confirmer = secondFactory.CreateClient();

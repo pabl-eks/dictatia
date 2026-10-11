@@ -42,6 +42,7 @@ public sealed class OpenApiContractTests
         foreach (var path in new[]
                  {
                      "/api/v1/admin/invitations",
+                     "/api/v1/admin/invitations/{invitationId}/resend",
                      "/api/v1/admin/invitations/{invitationId}/revoke",
                      "/api/v1/admin/users",
                      "/api/v1/admin/users/{userId}",
@@ -78,6 +79,17 @@ public sealed class OpenApiContractTests
         var invitationSummary = Mapping(schemas, "InvitationSummary");
         var summaryProperties = Mapping(invitationSummary, "properties");
         Assert.DoesNotContain("token", summaryProperties.Children.Keys.Select(key => key.ToString()), StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(summaryProperties.Children.Keys, key => key.ToString() == "lastInvitationEmailAttemptAtUtc");
+        Assert.Contains(summaryProperties.Children.Keys, key => key.ToString() == "lastInvitationEmailDeliveryStatus");
+
+        var resendOperation = Mapping(Mapping(paths, "/api/v1/admin/invitations/{invitationId}/resend"), "post");
+        Assert.Equal("resendInvitationEmail", Scalar(resendOperation, "operationId"));
+        var resendParameters = Sequence(resendOperation, "parameters");
+        Assert.Contains(resendParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CsrfHeader");
+        Assert.Contains(resendParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/IdempotencyKey");
+        var resendResponses = Mapping(resendOperation, "responses");
+        var resendSchema = Mapping(Mapping(Mapping(Mapping(resendResponses, "200"), "content"), "application/json"), "schema");
+        Assert.Equal("#/components/schemas/InvitationEmailDeliveryResult", Scalar(resendSchema, "$ref"));
     }
 
     [Fact]

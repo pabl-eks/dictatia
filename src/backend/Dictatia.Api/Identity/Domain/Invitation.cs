@@ -34,6 +34,11 @@ public sealed class Invitation
     public DateTime? RevokedAtUtc { get; private set; }
     public DateTime? ConsumedAtUtc { get; private set; }
     public DateTime? ClosedAtUtc { get; private set; }
+    public DateTime? InvitationEmailLastAttemptAtUtc { get; private set; }
+    public DateTime? InvitationEmailSentAtUtc { get; private set; }
+    public DateTime? InvitationEmailDeliveryFailedAtUtc { get; private set; }
+    public string? InvitationEmailFailureCode { get; private set; }
+    public string? InvitationEmailIdempotencyKey { get; private set; }
     public string IdempotencyKey { get; private set; } = string.Empty;
     public string RequestFingerprint { get; private set; } = string.Empty;
     public Guid ConcurrencyToken { get; private set; } = Guid.NewGuid();
@@ -75,5 +80,45 @@ public sealed class Invitation
 
         ConsumedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         ConcurrencyToken = Guid.NewGuid();
+    }
+
+    public void BeginInvitationEmailAttempt(DateTime nowUtc, string? idempotencyKey)
+    {
+        InvitationEmailLastAttemptAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        InvitationEmailSentAtUtc = null;
+        InvitationEmailDeliveryFailedAtUtc = null;
+        InvitationEmailFailureCode = null;
+        InvitationEmailIdempotencyKey = idempotencyKey;
+        ConcurrencyToken = Guid.NewGuid();
+    }
+
+    public void MarkInvitationEmailSent(DateTime nowUtc)
+    {
+        InvitationEmailSentAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        InvitationEmailDeliveryFailedAtUtc = null;
+        InvitationEmailFailureCode = null;
+        ConcurrencyToken = Guid.NewGuid();
+    }
+
+    public void MarkInvitationEmailDeliveryFailed(DateTime nowUtc, string failureCode)
+    {
+        InvitationEmailSentAtUtc = null;
+        InvitationEmailDeliveryFailedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        InvitationEmailFailureCode = failureCode[..Math.Min(failureCode.Length, 64)];
+        ConcurrencyToken = Guid.NewGuid();
+    }
+
+    public string? GetInvitationEmailDeliveryStatus()
+    {
+        if (InvitationEmailLastAttemptAtUtc is null)
+        {
+            return null;
+        }
+
+        return InvitationEmailSentAtUtc is not null
+            ? "SENT"
+            : InvitationEmailDeliveryFailedAtUtc is not null
+                ? "FAILED"
+                : "PENDING";
     }
 }
