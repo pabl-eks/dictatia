@@ -298,7 +298,16 @@ paths:
       operationId: createInvitation
       tags: [Invitations]
       summary: Create an administrative invitation for an email address
-      description: The invitation expiration is calculated from the configured per-instance lifetime. No OTP or invitation secret is returned.
+      description: >-
+        The invitation expiration is calculated from the configured per-instance
+        lifetime. After persistence commits, Dictatia makes one synchronous,
+        best-effort informational email attempt using the configured sender.
+        SMTP failure does not roll back or revoke the invitation. No OTP,
+        password, invitation secret or secret-bearing URL is returned or sent.
+        The latest invitation-email delivery metadata is optional and nullable;
+        null means that no notification attempt has been recorded. Creation is
+        limited to five operations per Admin and twenty per IP in each
+        fifteen-minute window.
       security:
         - cookieAuth: []
       parameters:
@@ -330,6 +339,8 @@ paths:
           $ref: '#/components/responses/InvitationConflict'
         '422':
           $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
     get:
       operationId: listInvitations
       tags: [Invitations]
@@ -352,6 +363,52 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '422':
           $ref: '#/components/responses/ValidationProblem'
+  /api/v1/admin/invitations/{invitationId}/resend:
+    post:
+      operationId: resendInvitationEmail
+      tags: [Invitations]
+      summary: Resend the informational email for an open invitation
+      description: >-
+        Sends the informational invitation email synchronously using the
+        existing configured sender. The request requires an active Admin,
+        CSRF protection and an Idempotency-Key. The key is compared with the
+        latest recorded resend key before invitation state is evaluated. When
+        it matches, the latest stored result is returned without another send,
+        even when that result is SENT. A new key for an invitation whose
+        notification is already accepted by SMTP returns 409 Conflict. A new
+        key can otherwise be used only while the invitation is open. Resend
+        does not create an OTP, extend expiration, consume or revoke the
+        invitation, or change OTP state. Only the latest resend key and result
+        are retained; this is not an indefinite idempotency guarantee. A
+        PENDING attempt older than 60 seconds may be manually recovered and
+        can produce a duplicate email. Resend is limited to five operations per
+        Admin and twenty per IP in each fifteen-minute window, and the initial
+        SMTP timeout is 15 seconds.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/InvitationId'
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The latest invitation-email delivery result for this idempotency scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationEmailDeliveryResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/InvitationConflict'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /api/v1/admin/invitations/{invitationId}/revoke:
     post:
       operationId: revokeInvitation
@@ -501,7 +558,7 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      description: Client-generated key for safely retrying invitation creation.
+      description: Client-generated key scoped to the current invitation operation. For resend, only the latest key and result are retained; this is not an indefinite idempotency guarantee.
       schema:
         type: string
         minLength: 16
@@ -710,6 +767,16 @@ components:
         expiresAtUtc:
           type: string
           format: date-time
+        lastInvitationEmailAttemptAtUtc:
+          type: string
+          format: date-time
+          nullable: true
+          description: Timestamp of the latest invitation-email attempt; null means no attempt has been recorded.
+        lastInvitationEmailDeliveryStatus:
+          type: string
+          nullable: true
+          description: Status of the latest invitation-email attempt only; null means no attempt has been recorded.
+          enum: [PENDING, SENT, FAILED]
         lastOtpAttemptAtUtc:
           type: string
           format: date-time
@@ -717,6 +784,22 @@ components:
           type: string
           description: Derived from challenge delivery and lifecycle timestamps; it is not a persisted status enum.
           enum: [PENDING, SENT, FAILED, SUPERSEDED, EXPIRED, EXHAUSTED, CONSUMED]
+    InvitationEmailDeliveryResult:
+      type: object
+      additionalProperties: false
+      required: [invitationId, status, lastAttemptAtUtc]
+      properties:
+        invitationId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          description: Status of the latest invitation-email attempt returned by this operation.
+          enum: [PENDING, SENT, FAILED]
+        lastAttemptAtUtc:
+          type: string
+          format: date-time
+          description: Timestamp of the latest invitation-email attempt.
     InvitationListResponse:
       type: object
       additionalProperties: false
