@@ -385,10 +385,14 @@ public static class IntegrationEndpoints
         return true;
     }
 
-    private static bool IsAllowedPermissions(IEnumerable<string>? permissions) =>
-        permissions is not null &&
-        permissions.Count() == 1 &&
-        permissions.SingleOrDefault() == IntegrationPermissions.SelfRead;
+    private static bool IsAllowedPermissions(IEnumerable<string>? permissions)
+    {
+        if (permissions is null) return false;
+        var values = permissions.Where(permission => !string.IsNullOrWhiteSpace(permission)).ToArray();
+        return values.Length is >= 1 and <= 8 &&
+               values.Distinct(StringComparer.Ordinal).Count() == values.Length &&
+               values.All(permission => permission is IntegrationPermissions.SelfRead or IntegrationPermissions.CustomersRead or IntegrationPermissions.CustomersWrite);
+    }
 
     private static bool TryGetIdempotencyKey(HttpContext context, out string key)
     {

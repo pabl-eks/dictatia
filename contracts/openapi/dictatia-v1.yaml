@@ -29,6 +29,10 @@ tags:
     description: Administrative user activation and deactivation
   - name: Integrations
     description: Administrative integration credentials and technical identity verification
+  - name: Customers
+    description: Shared customer records and initial addresses
+  - name: Reference
+    description: Authenticated reference data used by the application
 paths:
   /health/live:
     get:
@@ -185,6 +189,8 @@ paths:
           description: The current browser cookie was cleared; logout is not a server-side ticket revocation.
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '403':
           $ref: '#/components/responses/CsrfFailure'
   /api/v1/auth/me:
@@ -842,6 +848,149 @@ paths:
           $ref: '#/components/responses/InvitationUnavailable'
         '429':
           $ref: '#/components/responses/RateLimited'
+  /api/v1/customers:
+    post:
+      operationId: createCustomer
+      tags: [Customers]
+      summary: Create a shared customer with optional initial addresses
+      description: >-
+        Creates a shared customer and zero to 100 initial addresses in one
+        PostgreSQL transaction. Cookie callers must be active workspace
+        members and provide the CSRF header; Bearer callers must have the
+        explicit customers.write permission. The request body is limited to
+        262144 bytes. Idempotency-Key is required for both authentication
+        modes and is scoped to the authenticated actor and canonical payload.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/CustomerIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCustomerRequest'
+      responses:
+        '201':
+          description: The customer and its initial addresses were created.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+        '200':
+          description: The original response was replayed for an identical idempotent request.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/CustomerConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/customers/{customerId}:
+    get:
+      operationId: getCustomer
+      tags: [Customers]
+      summary: Get a shared customer and its addresses
+      description: >-
+        Returns a shared customer after active-membership authorization for
+        cookie callers or the explicit customers.read permission for Bearer
+        callers. The response includes stable audit identifiers and a strong
+        opaque ETag. Bearer customers.write does not imply read access.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+      responses:
+        '200':
+          description: The customer and its addresses.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /api/v1/reference/countries:
+    get:
+      operationId: listReferenceCountries
+      tags: [Reference]
+      summary: List the authenticated ISO country catalogue
+      description: >-
+        Returns the versioned ISO 3166-1 alpha-2 catalogue with English names.
+        Any valid authenticated cookie or Bearer identity may read it; no
+        customers.read or customers.write permission is required. Authentication
+        is evaluated before conditional-cache handling.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IfNoneMatch'
+      responses:
+        '200':
+          description: Countries sorted by English name and then code.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              schema:
+                type: string
+                const: private, no-cache
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CountryReference'
+        '304':
+          description: The authenticated client already has the current catalogue.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              schema:
+                type: string
+                const: private, no-cache
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
 components:
   parameters:
     IdempotencyKey:
@@ -915,6 +1064,37 @@ components:
       schema:
         type: string
         minLength: 1
+    ConditionalCsrfHeader:
+      name: X-CSRF-TOKEN
+      in: header
+      required: false
+      description: Required when the request is authenticated with the browser cookie; not required for Bearer authentication.
+      schema:
+        type: string
+        minLength: 1
+    CustomerIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated key scoped to the authenticated actor, customer.create operation and canonical request payload. Retained for seven days.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+    CustomerId:
+      name: customerId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IfNoneMatch:
+      name: If-None-Match
+      in: header
+      required: false
+      schema:
+        type: string
+        minLength: 1
   responses:
     Forbidden:
       description: The authenticated principal lacks the required active membership or Admin role.
@@ -960,6 +1140,18 @@ components:
             $ref: '#/components/schemas/ProblemDetails'
     IntegrationConflict:
       description: The integration operation conflicts with an existing identifier, idempotency fingerprint or concurrent state transition.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    CustomerConflict:
+      description: The customer conflicts with an existing fiscal identity or idempotency fingerprint.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    PayloadTooLarge:
+      description: The request body exceeds the maximum accepted size.
       content:
         application/problem+json:
           schema:
@@ -1011,6 +1203,13 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+  headers:
+    ETag:
+      description: Strong opaque representation version used by later optimistic-concurrency mutations.
+      schema:
+        type: string
+        pattern: '^"[^"]+"$'
+
   securitySchemes:
     cookieAuth:
       type: apiKey
@@ -1021,6 +1220,222 @@ components:
       scheme: bearer
       bearerFormat: dtia_<key-id>.<secret>
   schemas:
+    CreateCustomerRequest:
+      type: object
+      additionalProperties: false
+      required: [legalName]
+      properties:
+        legalName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        tradeName:
+          type: [string, 'null']
+          maxLength: 100
+        taxIdentifier:
+          type: [string, 'null']
+          maxLength: 20
+        taxCountryCode:
+          type: string
+          pattern: '^[A-Z]{2}$'
+          default: ES
+        email:
+          type: [string, 'null']
+          format: email
+          maxLength: 254
+        phone:
+          type: [string, 'null']
+          maxLength: 32
+        website:
+          type: [string, 'null']
+          format: uri
+          maxLength: 255
+          description: Absolute HTTP or HTTPS URL only.
+        notes:
+          type: [string, 'null']
+          maxLength: 4000
+        addresses:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/CreateCustomerAddressRequest'
+    CreateCustomerAddressRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        label:
+          type: [string, 'null']
+          maxLength: 50
+        addressLine1:
+          type: [string, 'null']
+          maxLength: 50
+        addressLine2:
+          type: [string, 'null']
+          maxLength: 50
+        addressLine3:
+          type: [string, 'null']
+          maxLength: 50
+        postalCode:
+          type: [string, 'null']
+          maxLength: 10
+          pattern: '^[A-Za-z0-9 -]*$'
+        locality:
+          type: [string, 'null']
+          maxLength: 50
+        province:
+          type: [string, 'null']
+          maxLength: 50
+        countryCode:
+          type: string
+          pattern: '^[A-Z]{2}$'
+          default: ES
+        isPrimary:
+          type: boolean
+          description: The first address defaults to primary when omitted; later addresses default to non-primary.
+    Customer:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - legalName
+        - tradeName
+        - taxIdentifier
+        - taxCountryCode
+        - email
+        - phone
+        - website
+        - notes
+        - isActive
+        - createdAtUtc
+        - updatedAtUtc
+        - createdByUserId
+        - createdByIntegrationId
+        - updatedByUserId
+        - updatedByIntegrationId
+        - addresses
+      properties:
+        id:
+          type: string
+          format: uuid
+        legalName:
+          type: string
+        tradeName:
+          type: [string, 'null']
+        taxIdentifier:
+          type: [string, 'null']
+        taxCountryCode:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        email:
+          type: [string, 'null']
+          format: email
+        phone:
+          type: [string, 'null']
+        website:
+          type: [string, 'null']
+          format: uri
+        notes:
+          type: [string, 'null']
+        isActive:
+          type: boolean
+        createdAtUtc:
+          type: string
+          format: date-time
+        updatedAtUtc:
+          type: string
+          format: date-time
+        createdByUserId:
+          type: [string, 'null']
+          format: uuid
+        createdByIntegrationId:
+          type: [string, 'null']
+          format: uuid
+        updatedByUserId:
+          type: [string, 'null']
+          format: uuid
+        updatedByIntegrationId:
+          type: [string, 'null']
+          format: uuid
+        addresses:
+          type: array
+          items:
+            $ref: '#/components/schemas/CustomerAddress'
+    CustomerAddress:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - customerId
+        - label
+        - addressLine1
+        - addressLine2
+        - addressLine3
+        - postalCode
+        - locality
+        - province
+        - countryCode
+        - isPrimary
+        - createdAtUtc
+        - updatedAtUtc
+        - createdByUserId
+        - createdByIntegrationId
+        - updatedByUserId
+        - updatedByIntegrationId
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        label:
+          type: [string, 'null']
+        addressLine1:
+          type: [string, 'null']
+        addressLine2:
+          type: [string, 'null']
+        addressLine3:
+          type: [string, 'null']
+        postalCode:
+          type: [string, 'null']
+        locality:
+          type: [string, 'null']
+        province:
+          type: [string, 'null']
+        countryCode:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        isPrimary:
+          type: boolean
+        createdAtUtc:
+          type: string
+          format: date-time
+        updatedAtUtc:
+          type: string
+          format: date-time
+        createdByUserId:
+          type: [string, 'null']
+          format: uuid
+        createdByIntegrationId:
+          type: [string, 'null']
+          format: uuid
+        updatedByUserId:
+          type: [string, 'null']
+          format: uuid
+        updatedByIntegrationId:
+          type: [string, 'null']
+          format: uuid
+    CountryReference:
+      type: object
+      additionalProperties: false
+      required: [code, name]
+      properties:
+        code:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        name:
+          type: string
+          minLength: 1
     CreateIntegrationRequest:
       type: object
       additionalProperties: false
@@ -1077,8 +1492,8 @@ components:
           description: Credential lifetime from creation. The resulting expiration is immutable.
     IntegrationPermission:
       type: string
-      enum: [integration.self.read]
-      description: The only permission implemented by MVP-004. Resource permissions are added with their resource increment.
+      enum: [integration.self.read, customers.read, customers.write]
+      description: Permissions are independent; customers.write does not imply customers.read.
     IntegrationSummary:
       type: object
       additionalProperties: false

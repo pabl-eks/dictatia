@@ -26,6 +26,8 @@ public static class IntegrationAuthenticationDefaults
 public static class IntegrationPermissions
 {
     public const string SelfRead = "integration.self.read";
+    public const string CustomersRead = "customers.read";
+    public const string CustomersWrite = "customers.write";
 }
 
 public static class IntegrationAuthorizationPolicies

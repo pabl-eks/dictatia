@@ -200,6 +200,31 @@ public sealed class OpenApiContractTests
         Assert.Equal("integer", Scalar(Mapping(retryAfter, "schema"), "type"));
     }
 
+    [Fact]
+    public void Mvp0051_customer_foundation_contract_exposes_only_slice_one_operations()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var components = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]);
+        var schemas = Assert.IsType<YamlMappingNode>(components[new YamlScalarNode("schemas")]);
+        foreach (var path in new[] { "/api/v1/customers", "/api/v1/customers/{customerId}", "/api/v1/reference/countries" })
+            Assert.Contains(paths.Children.Keys, candidate => candidate.ToString() == path);
+        Assert.Equal("createCustomer", Scalar(Mapping(Mapping(paths, "/api/v1/customers"), "post"), "operationId"));
+        Assert.Equal("getCustomer", Scalar(Mapping(Mapping(paths, "/api/v1/customers/{customerId}"), "get"), "operationId"));
+        Assert.Equal("listReferenceCountries", Scalar(Mapping(Mapping(paths, "/api/v1/reference/countries"), "get"), "operationId"));
+        var createResponses = Mapping(Mapping(paths, "/api/v1/customers"), "post");
+        Assert.Equal("#/components/responses/PayloadTooLarge", Scalar(Assert.IsType<YamlMappingNode>(Mapping(createResponses, "responses")[new YamlScalarNode("413")]), "$ref"));
+        var permissions = Mapping(schemas, "IntegrationPermission");
+        var enumValues = Sequence(permissions, "enum").Children.Select(node => node.ToString()).ToArray();
+        Assert.Contains("customers.read", enumValues);
+        Assert.Contains("customers.write", enumValues);
+
+        var addressProperties = Mapping(Mapping(schemas, "CreateCustomerAddressRequest"), "properties");
+        var primaryProperty = Mapping(addressProperties, "isPrimary");
+        Assert.Null(Scalar(primaryProperty, "default"));
+        Assert.Contains("first address defaults to primary", Scalar(primaryProperty, "description"), StringComparison.OrdinalIgnoreCase);
+    }
+
     private static YamlMappingNode LoadContract()
     {
         var root = FindRepositoryRoot();

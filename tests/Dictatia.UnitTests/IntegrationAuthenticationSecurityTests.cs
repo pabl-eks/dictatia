@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Security.Claims;
 using Dictatia.Api.Identity.Application;
 using Dictatia.Api.Identity.Infrastructure.Security;
 using Microsoft.AspNetCore.Http;
@@ -90,5 +91,22 @@ public sealed class IntegrationAuthenticationSecurityTests
         Assert.Equal(
             IntegrationAuthenticationDefaults.AuthenticationScheme,
             IntegrationAuthenticationSchemeSelector.Select(context));
+    }
+
+    [Fact]
+    public void Customer_permissions_are_explicit_and_independent()
+    {
+        Assert.Equal("customers.read", IntegrationPermissions.CustomersRead);
+        Assert.Equal("customers.write", IntegrationPermissions.CustomersWrite);
+        Assert.NotEqual(IntegrationPermissions.CustomersRead, IntegrationPermissions.CustomersWrite);
+        Assert.NotEqual(IntegrationPermissions.SelfRead, IntegrationPermissions.CustomersRead);
+
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(IntegrationAuthenticationDefaults.AuthKindClaim, IntegrationAuthenticationDefaults.IntegrationAuthKind),
+            new Claim(IntegrationAuthenticationDefaults.PermissionClaim, IntegrationPermissions.CustomersWrite)
+        ], IntegrationAuthenticationDefaults.AuthenticationScheme));
+        Assert.True(principal.HasIntegrationPermission(IntegrationPermissions.CustomersWrite));
+        Assert.False(principal.HasIntegrationPermission(IntegrationPermissions.CustomersRead));
     }
 }
