@@ -15,7 +15,7 @@ Each self-hosted deployment contains exactly one shared CRM workspace.
 
 - The first successful bootstrap creates the singleton instance and first user atomically; that user receives the Owner/Admin role and public registration closes.
 - Additional users join through Admin-created invitations and the email OTP registration flow defined by [ADR-002](ADR-002-email-otp-invitation-registration.md).
-- MVP roles are Owner/Admin and Member. Active Members may view, create and update shared CRM records. Hard deletion, user administration and instance settings are Owner/Admin-only.
+- MVP roles are Owner/Admin and Member. Active Members may view, create and update shared CRM records. Physical deletion of customers and other protected business entities, user administration and instance settings are Owner/Admin-only. The Customers module explicitly permits Admins, Members and Bearer integrations with `customers.write` to delete customer addresses, subject to its ETag, object-authorization, CSRF and protected-reference rules; this exception does not permit customer deletion.
 - Customers and contacts belong to the shared workspace, not exclusively to their creators.
 - Creation, modification, responsibility, assignment, visibility and authorization are distinct concepts. Relevant records retain creator, modifier, responsible and confirming-user attribution.
 - An assigned commercial representative expresses responsibility but does not automatically restrict visibility.
@@ -23,6 +23,18 @@ Each self-hosted deployment contains exactly one shared CRM workspace.
 - Server-side active-membership, role and integration-permission checks protect every applicable endpoint and ID-based lookup. Technical integration credentials are independent from personal users and never imply an administrative role.
 - Collaborative edits use optimistic concurrency where lost updates matter.
 - AI jobs, drafts, search and future retrieval follow the same authorization rules as their source CRM records. AI changes require an authorized human confirmation and record the confirming user.
+
+### MVP-005.1 scope clarification
+
+The Admin-only hard-deletion rule applies to physical customer deletion and
+other protected business entities. A customer address is a customer-data
+management child resource, so the Customers module may authorize its physical
+deletion for active Admin and Member sessions and for Bearer integrations with
+the explicit `customers.write` permission. Address deletion requires the parent
+customer's `If-Match` precondition, applies CSRF to cookie requests, checks
+protected references and never cascades into commercial records. The exception
+does not grant customer deletion and `customers.write` does not imply
+`customers.read`.
 
 ## Consequences
 
@@ -59,6 +71,7 @@ Rejected because record ownership, attribution and authorization choices made fo
 - Do not use OwnerUserId as a universal isolation mechanism.
 - Do not infer authorization from CreatedByUserId, UpdatedByUserId or ResponsibleUserId.
 - Keep Admin-only operations explicit in application use cases and OpenAPI documentation.
+- Record any resource-specific deletion exception explicitly in the owning module's contract and tests. The MVP-005.1 address-deletion exception does not weaken the Admin-only rule for customers or other protected business entities.
 - Test collaboration between different active Members as well as anonymous, inactive, role and integration-permission denials.
 - Use ETag/If-Match or an equivalent version field where collaborative updates could be lost.
 - Do not introduce teams, organizational hierarchies, granular RBAC, real-time collaboration or multi-tenancy without an approved requirement and architectural review.

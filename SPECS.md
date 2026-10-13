@@ -47,7 +47,7 @@ Build a small, self-hostable, mobile-first CRM that makes recording customer vis
 - OTP delivery uses a minimal `IEmailSender` port with a MailKit SMTP adapter. SMTP configuration and credentials are supplied by deployment environment variables or secret mounts; SMTP provider failures produce generic public responses and are recoverable through a later OTP request without periodic retry infrastructure.
 - OTP verification, user creation, active `MEMBER` membership creation and invitation consumption are one transaction. Invitation and OTP lifecycle data remain auditable, while expiration is derived from stored UTC timestamps and does not require a periodic cleanup process.
 - Authenticated active Members collaborate on shared CRM records. Server-side membership, role and integration-permission checks apply to every protected endpoint and ID-based lookup. Integration credentials never imply a user identity or an administrative role.
-- Hard deletion, user administration and instance settings are Owner/Admin-only. Deactivation and reactivation rotate the Identity security stamp to invalidate older tickets; protected requests also revalidate active membership and no advanced session-management UI is introduced. Session and credential handling follow platform security recommendations; HTTPS is required for non-local deployments.
+- Physical deletion of customers and other protected business entities, user administration and instance settings are Owner/Admin-only. MVP-005.1 explicitly permits active Admins and Members, plus Bearer integrations with `customers.write`, to delete customer addresses under the Customers contract; this does not permit customer deletion, and `customers.write` does not imply `customers.read`. Deactivation and reactivation rotate the Identity security stamp to invalidate older tickets; protected requests also revalidate active membership and no advanced session-management UI is introduced. Session and credential handling follow platform security recommendations; HTTPS is required for non-local deployments.
 
 Password lifecycle and account recovery are approved as extension `MVP-003.1`, without reopening the completed MVP-003 acceptance criteria. `POST /api/v1/auth/password-recovery/request` uses a six-digit SMTP OTP on the normal application URL; `POST /api/v1/auth/password-recovery/confirm` consumes it once; and `POST /api/v1/auth/password/change` requires the current password from an authenticated session. No secret is placed in a URL, referrer, log or response. For syntactically valid email requests, the service returns the exact generic `202 Accepted` response when within the interval and quotas, or the same `429`/`rate_limited`/bounded `Retry-After` semantics for every email state when limits are exhausted. Confirmation does not require `Idempotency-Key`; PostgreSQL locks, constraints and transactions guarantee single use. All authenticated cookie requests use centralized security-stamp and active-membership validation, and successful reset, change, deactivation or reactivation invalidates older tickets. No post-change notification, MFA, OAuth/OIDC, password history or new infrastructure is included.
 
@@ -82,12 +82,42 @@ MVP-004 implements the technical authentication and permission infrastructure on
 - Integration creation and credential creation require scoped idempotency. A replay returns existing metadata without re-exposing a secret; a reused key with a different request conflicts. There is no rotation endpoint and no rotation-specific idempotency state: operational replacement is create, configure and revoke.
 - The contract defines separate one-time-secret and metadata representations, explicit `401`/`403`/`404`/`409`/`422`/`429` responses, idempotent integration and credential creation semantics and compatibility with the existing cookie-authenticated API. Repeating credential revocation or integration deactivation returns the current safe representation successfully; `409 Conflict` is reserved for real identifier, idempotency-fingerprint or concurrent-state conflicts.
 
-### M2. Customers and contacts
-- CRUD, list, search and pagination for customers and their contacts.
-- Customer fields: ID, name, optional external code, address, city, postal code, country, optional latitude/longitude, notes, creator/modifier IDs, timestamps and concurrency version.
-- Contact fields: ID, customer ID, name, role, email, phone, creator/modifier IDs, timestamps and concurrency version.
-- Customers and contacts belong to the shared workspace. Assigned representatives express responsibility, not exclusive ownership or visibility.
-- Duplicate customer name is a warning, not a hard unique constraint. Validate email formats, input lengths and coordinates.
+### M2. Customers and addresses (MVP-005.1)
+MVP-005.1 is approved for planning; its endpoints remain unimplemented until
+the implementation slice receives explicit human authorization.
+
+- Shared Customer CRUD, list, search, filters, stable pagination and
+  active/inactive lifecycle, with multiple Address records per customer.
+- Customer fields include legal/trade names, optional general tax identifier and
+  required country code, contact fields, notes, UTC timestamps, stable creator /
+  modifier attribution and an opaque strong concurrency token.
+- Addresses use ISO alpha-2 country codes, bounded text fields and an optional
+  primary flag with a PostgreSQL partial uniqueness constraint. Customer and
+  address writes are transactional.
+- Spain uses strict NIF/NIE/CIF validation. Other EU countries use a versioned
+  structural catalogue for all 27 member states without non-Spanish national
+  check-digit algorithms. Non-EU identifiers receive bounded basic validation;
+  no VIES or official-verification claim is made.
+- Fiscal uniqueness is enforced by PostgreSQL. Duplicate-name checking is
+  advisory only and never replaces the fiscal constraint.
+- Customer and address creation require scoped `Idempotency-Key` values with
+  seven-day retention. Edits use strong `ETag`/`If-Match` and RFC 7396 Merge
+  Patch semantics; no-op changes preserve the version and attribution.
+- Active Members collaborate on shared records. Customer deletion is
+  interactive Admin-only; address deletion is allowed to Admins, Members and
+  Bearer integrations with explicit `customers.write`, with the parent ETag,
+  CSRF and protected-reference checks.
+- Text search uses PostgreSQL `pg_trgm` and `unaccent`, provisioned by the EF
+  migration before dependent indexes. The responsive PWA consumes the same
+  versioned API as external clients.
+
+### M2.1. Contacts (subsequent increment)
+- Contact CRUD and customer association remain planned future functionality;
+  they are not part of MVP-005.1.
+- Contact fields remain ID, customer ID, name, role, email, phone,
+  creator/modifier IDs, timestamps and concurrency version when the contacts
+  increment is authorized.
+- Contacts stay shared workspace records with no private creator ownership.
 
 ### M3. Activities, visits and commitments
 - Activity types: VISIT, CALL; status: PLANNED, COMPLETED, CANCELLED; start/end UTC timestamps with timezone-aware UI.
@@ -211,7 +241,9 @@ Not in MVP: Kubernetes, microservices, message broker, event sourcing, CQRS fram
 
 ## 11. Suggested delivery sequence
 1. Repository skeleton, local Compose, identity and test harness.
-2. Customers/contacts CRUD, shared collaboration, attribution, role and concurrency tests.
+2. MVP-005.1 Customers and Addresses CRUD, shared collaboration, fiscal rules,
+   attribution, role/scope and concurrency tests; Contacts follow in a separate
+   increment.
 3. Activities/calendar timeline and map.
 4. AI transcription/extraction draft with fake provider, then real adapter.
 5. Upload hardening, privacy controls, end-to-end workflow and release checks.

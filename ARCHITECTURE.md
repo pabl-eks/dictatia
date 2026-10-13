@@ -44,7 +44,7 @@ flowchart LR
   API --> MAP[Map tiles/geocoding provider]
 ```
 
-The browser calls the API for all business operations. Each deployment contains one shared CRM workspace: active Members collaborate on business records, while Admin-only operations remain restricted server-side. Mapping libraries may request public map tiles directly, subject to provider policies; customer data must not be disclosed to geocoding providers without an explicit privacy decision. Integrations never access the database directly.
+The browser calls the API for all business operations. Each deployment contains one shared CRM workspace: active Members collaborate on business records, while Admin-only operations remain restricted server-side. MVP-005.1 defines a narrow exception for physical address deletion: active Members and `customers.write` integrations may delete addresses when the Customers contract's ETag, object-authorization, CSRF and protected-reference checks pass; customer deletion and other protected business-entity deletion remain Admin-only. Mapping libraries may request public map tiles directly, subject to provider policies; customer data must not be disclosed to geocoding providers without an explicit privacy decision. Integrations never access the database directly.
 
 ## 4. Technology decisions
 
@@ -159,7 +159,7 @@ dictatia/
 - Browser: secure server-managed session or equivalent proven authentication mechanism; prefer HttpOnly, Secure and SameSite cookies with CSRF protection for state-changing requests.
 - External integrations: Admin-managed `Integration` identities with one or more independent `IntegrationCredential` records, displayed once, stored as hashes, revocable and expiring; use `Authorization: Bearer` over HTTPS. Credentials expire after a required lifetime of 1 to 1,825 days, defaulting to 365 days, and the lifetime is immutable after creation.
 - Check active workspace membership, **role**, integration credential **permission** and resource access on every protected endpoint and ID-based lookup, including nested resources, downloads and AI jobs. Resource-specific permissions are introduced with the resource increment that owns the endpoint.
-- Members may create and update shared CRM data. Hard deletion, user administration and instance settings are Admin-only.
+- Members may create and update shared CRM data. Physical deletion of customers and other protected business entities, user administration and instance settings are Admin-only. The Customers module's documented address-deletion exception is explicit and does not grant customer deletion or implicit read scope.
 - Integration and credential management endpoints require an active Admin cookie session and CSRF protection. Bearer credentials cannot manage credentials, invoke interactive-only operations or confirm AI-proposed changes. Integration and credential creation are idempotent within the authenticated Admin/operation/integration scope and a replay never re-exposes a secret; operational replacement is create, configure and revoke, with no rotation endpoint. Repeated revocation or deactivation is successful without a further mutation; `409 Conflict` is reserved for real conflicts.
 - Authentication selection gives precedence to an `Authorization` header. An invalid or malformed Bearer credential fails rather than falling back to a valid browser cookie. Deactivating an integration invalidates all of its credentials immediately; the creating Admin is audit metadata and not an authentication dependency.
 - MVP-004 exposes only `integration.self.read` through `GET /api/v1/integrations/self`; CRM permissions are introduced by their resource-owning increments. Rate limit technical use at 60 requests per minute per credential and 120 per source IP, and management at five operations per Admin and twenty per source IP per fifteen-minute window, with malformed/unknown Bearer attempts charged only to the IP bucket. Cap request sizes and enforce per-user quotas for expensive AI operations.
@@ -235,6 +235,10 @@ sequenceDiagram
 
 - PostgreSQL is the source of truth. Start with one database and module-specific schemas or clear table ownership; avoid separate databases per module.
 - Use EF Core migrations committed to source control; test forward migrations and backup/restore.
+- MVP-005.1 customer search migrations create PostgreSQL `pg_trgm` and `unaccent`
+  idempotently before dependent indexes. Restricted database operators may
+  pre-provision them, but the migration must fail clearly when either extension
+  is unavailable rather than silently degrading search.
 - Store one singleton Instance record and user memberships; do not add a speculative WorkspaceId to every business table. Enforce active membership, role and integration permission in application authorization. Integration credentials belong to technical identities, not to ASP.NET Identity users; persist only hashes, immutable 1..1,825-day expiration metadata and scoped creation-idempotency data. Do not persist rotation lineage or LastUsedAtUtc for MVP-004.
 - Shared business records store creator/modifier attribution and, where applicable, responsible or confirming users. Use optimistic concurrency where collaborative edits could otherwise be lost.
 - Store files outside the web root with generated storage keys, strict access control and authenticated download endpoints. Keep audio metadata in PostgreSQL.

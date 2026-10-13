@@ -17,7 +17,7 @@ Only one next increment should normally be `READY`. Completing one increment doe
 
 The authoritative OpenAPI contract is expanded incrementally. **Approved decision:** add only operations implemented by the current approved increment while preserving the global API conventions, versioning, security, error, pagination, idempotency and concurrency rules.
 
-- Identity targets: `/api/v1/auth/bootstrap/status`, `/api/v1/auth/csrf`, `/api/v1/auth/bootstrap`, `/api/v1/auth/login`, `/api/v1/auth/logout`, `/api/v1/auth/me`, `/api/v1/admin/invitations`, `/api/v1/admin/invitations/{invitationId}/revoke`, `/api/v1/auth/invitations/otp/request`, `/api/v1/auth/invitations/accept`, `/api/v1/admin/users` and `/api/v1/admin/users/{userId}`. MVP-004 integration-management and minimal technical-identity verification operations remain planned and are not yet part of the authoritative OpenAPI contract.
+- Identity targets: `/api/v1/auth/bootstrap/status`, `/api/v1/auth/csrf`, `/api/v1/auth/bootstrap`, `/api/v1/auth/login`, `/api/v1/auth/logout`, `/api/v1/auth/me`, `/api/v1/admin/invitations`, `/api/v1/admin/invitations/{invitationId}/revoke`, `/api/v1/auth/invitations/otp/request`, `/api/v1/auth/invitations/accept`, `/api/v1/admin/users` and `/api/v1/admin/users/{userId}`. MVP-004 integration-management and minimal technical-identity verification operations are implemented and documented by the integrated increment; resource-specific permissions remain owned by their later increments.
 - `MVP-003.1` adds the approved password lifecycle operations `/api/v1/auth/password-recovery/request`, `/api/v1/auth/password-recovery/confirm` and `/api/v1/auth/password/change`. They follow the same global API conventions and are implemented through the authoritative contract.
 - CRM targets: `/api/v1/customers`, customer contacts, `/activities`, timeline queries and `/commitments`.
 - Voice/AI targets: `/api/v1/recordings`, `/ai-jobs`, `/ai-drafts/{id}` and `/ai-drafts/{id}/confirm`.
@@ -113,7 +113,7 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
   - **AC-14 — Contract compatibility:** Given the authoritative OpenAPI document, when contract tests inspect the new operations, then request schemas, CSRF requirements, authorization, idempotency, status codes and RFC 9457 errors match the documented behavior and no personalized-token operation exists.
 - **Manual demonstration:** In a fictional Compose deployment, an Admin creates an invitation, the user requests an OTP from the normal URL, receives it through a configured local SMTP test server, completes registration, signs in as `MEMBER`, and cannot access Admin operations. Repeat with an expired invitation, a revoked invitation, a fifth failed OTP attempt, an SMTP failure and a concurrent submission.
 - **Dependencies:** MVP-002.
-- **Readiness note:** Implementation is complete, the reported automated, contract, frontend, security, Compose and real SMTP checks are passing, and human review approved the acceptance criteria and end-to-end flow. MVP-004 remains PLANNED and no later increment is authorized.
+- **Readiness note:** Implementation is complete, the reported automated, contract, frontend, security, Compose and real SMTP checks are passing, and human review approved the acceptance criteria and end-to-end flow. MVP-004 is now DONE; no later increment is authorized by this completed item.
 - **Commit:** `feat(identity): add administrative invitations with email OTP registration`
 
 ### MVP-003.1 - Password lifecycle and account recovery
@@ -189,10 +189,11 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 
 - **Status:** PLANNED
 - **Value:** Members collaborate on one customer directory.
-- **Scope:** Contract-first CRUD, list, search, pagination, customer UI, attribution and concurrency.
-- **Excludes:** Contacts and soft-delete framework.
-- **Security/tests:** Members create/read/update; Admin hard-deletes when referential rules allow. Add and test the `customers.read`/`customers.write` integration permissions for supported operations. Validate bounds, sorts and coordinates; test cross-creator collaboration, Member delete denial, stale ETag and duplicate-name warning.
-- **Acceptance/demo:** Member B reads and updates a customer created by Member A; a stale edit is rejected.
+- **Scope:** Contract-first customer and multi-address management, fiscal validation, activation/deactivation, textual search, filters, pagination, responsive UI, attribution, ETag concurrency, creation idempotency, minimal deletion audit and controlled physical deletion.
+- **Excludes:** Groups (MVP-005.2), CSV import, contacts, activities, semantic search, edit locks, full history and soft-delete framework.
+- **Security/tests:** Members create/read/update shared customers; customer deletion remains Admin-only. Admins, Members and Bearer integrations with explicit `customers.write` may delete addresses, subject to `If-Match`, object authorization, CSRF for cookies and protected-reference checks. `customers.read` remains independent from write access. Validate strict Spanish fiscal algorithms, structural rules for all other EU countries, basic non-EU validation, bounds, search/sorts, same-address filters, atomic address changes, cross-creator collaboration, stale ETag, idempotency and duplicate suggestions. EF migrations must provision `pg_trgm` and `unaccent` before dependent objects.
+- **Acceptance/demo:** Member B reads and updates a customer created by Member A; a stale edit is rejected; customer and address writes are atomic; fiscal uniqueness and authorization are enforced server-side; customer deletion is impossible through Bearer; address deletion follows the approved exception; all criteria are covered by the slice test plan.
+- **Detailed plan:** [MVP-005.1 — Customers and Addresses](MVP-005.1-CUSTOMERS-ADDRESSES.md). Planning is reconciled and ready for explicit Slice 1 authorization; implementation remains unauthorized and the item stays `PLANNED`.
 - **Dependencies:** MVP-004.
 - **Commit:** `feat(customers): add shared customer management`
 
@@ -346,4 +347,6 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 | 2026-10-10 | Approved MVP-003.1 OTP recovery decisions, centralized security-stamp validation, no-Idempotency-Key confirmation and contract-first operations; moved MVP-003.1 to READY. Runtime implementation remains unauthorized. |
 | 2026-10-10 | Implemented MVP-003.1 password recovery, authenticated password change, centralized security-stamp validation, persistence, frontend flows and tests; moved MVP-003.1 to IN_REVIEW pending human approval. |
 | 2026-10-11 | Human review approved the MVP-003.1 implementation and reported verification; moved MVP-003.1 from IN_REVIEW to DONE. |
-| 2026-10-11 | Aligned MVP-004 documentation with Admin-managed inbound `IntegrationCredential` records, 365-day default immutable expiration, create-and-revoke replacement, creation idempotency, integration deactivation invalidation and resource-specific permissions added by later increments. MVP-004 remains PLANNED. |
+| 2026-10-11 | Aligned MVP-004 documentation with Admin-managed inbound `IntegrationCredential` records, 365-day default immutable expiration, create-and-revoke replacement, creation idempotency, integration deactivation invalidation and resource-specific permissions added by later increments. At that review point MVP-004 remained PLANNED. |
+| 2026-10-13 | Recorded MVP-004 as integrated and DONE after implementation, security remediation and regression verification; added the consolidated MVP-005.1 Customers and Addresses planning document. At that review point MVP-005 remained PLANNED pending reconciliation. |
+| 2026-10-13 | Reconciled MVP-005.1 address deletion, EU fiscal validation and PostgreSQL extension decisions across planning and architecture documents. Planning is ready for explicit Slice 1 authorization; MVP-005 remains PLANNED and unimplemented. |
