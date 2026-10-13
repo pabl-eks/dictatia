@@ -1,0 +1,37 @@
+namespace Dictatia.Api.Customers.Api;
+
+public sealed record CreateCustomerRequest(
+    string? LegalName,
+    string? TradeName,
+    string? TaxIdentifier,
+    string? TaxCountryCode,
+    string? Email,
+    string? Phone,
+    string? Website,
+    string? Notes,
+    IReadOnlyList<CreateCustomerAddressRequest>? Addresses);
+
+public sealed record CreateCustomerAddressRequest(
+    string? Label,
+    string? AddressLine1,
+    string? AddressLine2,
+    string? AddressLine3,
+    string? PostalCode,
+    string? Locality,
+    string? Province,
+    string? CountryCode,
+    bool? IsPrimary);
+
+public sealed record CustomerResponse(
+    Guid Id, string LegalName, string? TradeName, string? TaxIdentifier, string TaxCountryCode,
+    string? Email, string? Phone, string? Website, string? Notes, bool IsActive,
+    DateTime CreatedAtUtc, DateTime UpdatedAtUtc, Guid? CreatedByUserId, Guid? CreatedByIntegrationId,
+    Guid? UpdatedByUserId, Guid? UpdatedByIntegrationId, IReadOnlyList<CustomerAddressResponse> Addresses);
+
+public sealed record CustomerAddressResponse(
+    Guid Id, Guid CustomerId, string? Label, string? AddressLine1, string? AddressLine2, string? AddressLine3,
+    string? PostalCode, string? Locality, string? Province, string CountryCode, bool IsPrimary,
+    DateTime CreatedAtUtc, DateTime UpdatedAtUtc, Guid? CreatedByUserId, Guid? CreatedByIntegrationId,
+    Guid? UpdatedByUserId, Guid? UpdatedByIntegrationId);
+
+public sealed record CountryReferenceResponse(string Code, string Name);

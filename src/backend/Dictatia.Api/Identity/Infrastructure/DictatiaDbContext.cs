@@ -1,4 +1,5 @@
 using Dictatia.Api.Identity.Domain;
+using Dictatia.Api.Customers.Domain;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
@@ -14,6 +15,9 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
     public DbSet<PasswordRecoveryChallenge> PasswordRecoveryChallenges => Set<PasswordRecoveryChallenge>();
     public DbSet<Integration> Integrations => Set<Integration>();
     public DbSet<IntegrationCredential> IntegrationCredentials => Set<IntegrationCredential>();
+    public DbSet<Customer> Customers => Set<Customer>();
+    public DbSet<CustomerAddress> CustomerAddresses => Set<CustomerAddress>();
+    public DbSet<CustomerCreationOperation> CustomerCreationOperations => Set<CustomerCreationOperation>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -208,6 +212,79 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 .WithMany()
                 .HasForeignKey(credential => credential.RevokedByUserId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        builder.Entity<Customer>(entity =>
+        {
+            entity.ToTable("Customers", table =>
+            {
+                table.HasCheckConstraint("CK_Customers_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
+                table.HasCheckConstraint("CK_Customers_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
+            });
+            entity.HasKey(customer => customer.Id);
+            entity.Property(customer => customer.LegalName).HasMaxLength(100).IsRequired();
+            entity.Property(customer => customer.TradeName).HasMaxLength(100);
+            entity.Property(customer => customer.TaxIdentifier).HasMaxLength(20);
+            entity.Property(customer => customer.TaxCountryCode).HasMaxLength(2).IsRequired();
+            entity.Property(customer => customer.NormalizedLegalName).HasMaxLength(100).IsRequired();
+            entity.Property(customer => customer.NormalizedTaxIdentifier).HasMaxLength(20);
+            entity.Property(customer => customer.Email).HasMaxLength(254);
+            entity.Property(customer => customer.Phone).HasMaxLength(32);
+            entity.Property(customer => customer.Website).HasMaxLength(255);
+            entity.Property(customer => customer.Notes).HasMaxLength(4000);
+            entity.Property(customer => customer.CreatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(customer => customer.UpdatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(customer => customer.ConcurrencyToken).IsConcurrencyToken();
+            entity.HasIndex(customer => new { customer.TaxCountryCode, customer.NormalizedLegalName, customer.NormalizedTaxIdentifier })
+                .HasDatabaseName("UX_Customers_FiscalIdentity")
+                .HasFilter("\"NormalizedTaxIdentifier\" IS NOT NULL")
+                .IsUnique();
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(customer => customer.CreatedByUserId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(customer => customer.UpdatedByUserId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<Integration>().WithMany().HasForeignKey(customer => customer.CreatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<Integration>().WithMany().HasForeignKey(customer => customer.UpdatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        builder.Entity<CustomerAddress>(entity =>
+        {
+            entity.ToTable("CustomerAddresses", table =>
+            {
+                table.HasCheckConstraint("CK_CustomerAddresses_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
+                table.HasCheckConstraint("CK_CustomerAddresses_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
+            });
+            entity.HasKey(address => address.Id);
+            entity.Property(address => address.Label).HasMaxLength(50);
+            entity.Property(address => address.AddressLine1).HasMaxLength(50);
+            entity.Property(address => address.AddressLine2).HasMaxLength(50);
+            entity.Property(address => address.AddressLine3).HasMaxLength(50);
+            entity.Property(address => address.PostalCode).HasMaxLength(10);
+            entity.Property(address => address.Locality).HasMaxLength(50);
+            entity.Property(address => address.Province).HasMaxLength(50);
+            entity.Property(address => address.CountryCode).HasMaxLength(2).IsRequired();
+            entity.Property(address => address.CreatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(address => address.UpdatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.HasIndex(address => address.CustomerId).HasDatabaseName("IX_CustomerAddresses_CustomerId");
+            entity.HasIndex(address => address.CustomerId).HasDatabaseName("UX_CustomerAddresses_Primary")
+                .HasFilter("\"IsPrimary\" = TRUE").IsUnique();
+            entity.HasOne<Customer>().WithMany(customer => customer.Addresses).HasForeignKey(address => address.CustomerId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(address => address.CreatedByUserId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(address => address.UpdatedByUserId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<Integration>().WithMany().HasForeignKey(address => address.CreatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<Integration>().WithMany().HasForeignKey(address => address.UpdatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        builder.Entity<CustomerCreationOperation>(entity =>
+        {
+            entity.ToTable("CustomerCreationOperations");
+            entity.HasKey(operation => operation.Id);
+            entity.Property(operation => operation.ActorKind).HasMaxLength(16).IsRequired();
+            entity.Property(operation => operation.Operation).HasMaxLength(64).IsRequired();
+            entity.Property(operation => operation.IdempotencyKey).HasMaxLength(128).IsRequired();
+            entity.Property(operation => operation.RequestFingerprint).HasMaxLength(128).IsRequired();
+            entity.Property(operation => operation.CreatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(operation => operation.ExpiresAtUtc).HasColumnType("timestamp with time zone");
+            entity.HasIndex(operation => new { operation.ActorKind, operation.ActorId, operation.Operation, operation.IdempotencyKey })
+                .HasDatabaseName("UX_CustomerCreationOperations_Scope").IsUnique();
         });
     }
 }

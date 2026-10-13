@@ -1,6 +1,7 @@
 using Dictatia.Api.Infrastructure;
 using Dictatia.Api.Identity.Api;
 using Dictatia.Api.Identity.Infrastructure;
+using Dictatia.Api.Customers.Api;
 using Microsoft.OpenApi;
 using Microsoft.AspNetCore.HttpOverrides;
 using System.Net;
@@ -44,7 +45,10 @@ builder.Services.AddOpenApi("v1", options =>
 
             foreach (var operation in operations.Values)
             {
-                var scheme = path == "/api/v1/integrations/self"
+                var customerOrReference = path.StartsWith("/api/v1/customers", StringComparison.Ordinal) || path == "/api/v1/reference/countries";
+                var scheme = customerOrReference
+                    ? null
+                    : path == "/api/v1/integrations/self"
                     ? "bearerAuth"
                     : path.StartsWith("/api/v1/admin/", StringComparison.Ordinal) ||
                       path is "/api/v1/auth/me" or "/api/v1/auth/logout" or "/api/v1/auth/password/change"
@@ -52,6 +56,20 @@ builder.Services.AddOpenApi("v1", options =>
                         : null;
                 if (scheme is null)
                 {
+                    if (customerOrReference)
+                    {
+                        operation.Security =
+                        [
+                            new OpenApiSecurityRequirement
+                            {
+                                [new OpenApiSecuritySchemeReference("cookieAuth", document, null)] = []
+                            },
+                            new OpenApiSecurityRequirement
+                            {
+                                [new OpenApiSecuritySchemeReference("bearerAuth", document, null)] = []
+                            }
+                        ];
+                    }
                     continue;
                 }
 
@@ -177,6 +195,7 @@ app.MapGet("/health/ready", HealthEndpointHandlers.GetReadiness)
 app.MapIdentityEndpoints();
 app.MapInvitationEndpoints();
 app.MapIntegrationEndpoints();
+app.MapCustomerEndpoints();
 
 if (app.Environment.IsEnvironment("Testing"))
 {
