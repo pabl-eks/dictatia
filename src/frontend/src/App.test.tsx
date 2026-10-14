@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 
@@ -336,6 +336,717 @@ describe('App', () => {
     await screen.getByRole('button', { name: /Acme Services/ }).click()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
     expect(screen.getByDisplayValue('Acme Services')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete customer' })).not.toBeInTheDocument()
+  })
+
+  it.each(['MEMBER', 'ADMIN'] as const)('opens the customer list after logging in as %s from a persisted customer detail route', async role => {
+    const customerId = '00000000-0000-0000-0000-000000000031'
+    const customer = { id: customerId, legalName: 'Persisted Customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', email: null, phone: null, website: null, notes: null, isActive: true, addresses: [] }
+    let meCalls = 0
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') {
+        meCalls++
+        return meCalls === 1
+          ? new Response(JSON.stringify({ title: 'Unauthorized' }), { status: 401 })
+          : new Response(JSON.stringify({ id: role.toLowerCase(), email: `${role.toLowerCase()}@example.com`, displayName: role === 'ADMIN' ? 'Admin' : 'Member', role }), { status: 200 })
+      }
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-login-route' }), { status: 200 })
+      if (path === '/api/v1/auth/login' && init?.method === 'POST') return new Response(null, { status: 204 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ ...customer, updatedAtUtc: '2026-01-01T00:00:00Z' }], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      if (path === '/api/v1/admin/invitations?page=1&pageSize=25' || path === '/api/v1/admin/users?page=1&pageSize=25') return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in to Dictatia' })).toBeInTheDocument())
+    const form = screen.getByRole('button', { name: 'Sign in' }).closest('form')!
+    fireEvent.change(within(form).getByLabelText('Email'), { target: { value: `${role.toLowerCase()}@example.com` } })
+    fireEvent.change(within(form).getByLabelText('Password'), { target: { value: 'Valid password' } })
+    await act(async () => { fireEvent.submit(form); await Promise.resolve(); await Promise.resolve() })
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Customers' })).toBeInTheDocument())
+    expect(window.location.pathname).toBe('/customers')
+    expect(screen.queryByRole('heading', { name: 'Customer detail' })).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: /Persisted Customer/ })).toBeInTheDocument())
+    expect(fetchMock.mock.calls.some(([input]) => String(input).startsWith('/api/v1/customers?'))).toBe(true)
+  })
+
+  it('submits customer changes from the header action group', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000032'
+    const customer = { id: customerId, legalName: 'Editable Customer', tradeName: 'Editable', taxIdentifier: '12345678Z', taxCountryCode: 'ES', email: 'editable@example.com', phone: null, website: null, notes: null, isActive: true, addresses: [] }
+    let currentCustomer = customer
+    let currentEtag = '"customer-save-etag-1"'
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ ...currentCustomer, updatedAtUtc: '2026-01-01T00:00:00Z' }], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify(currentCustomer), { status: 200, headers: { ETag: currentEtag } })
+      if (path === '/api/v1/admin/invitations?page=1&pageSize=25' || path === '/api/v1/admin/users?page=1&pageSize=25') return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-save-customer' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}` && init?.method === 'PATCH') {
+        const body = JSON.parse(init.body as string) as Partial<typeof customer>
+        currentCustomer = { ...currentCustomer, ...body }
+        currentEtag = '"customer-save-etag-2"'
+        return new Response(JSON.stringify(currentCustomer), { status: 200, headers: { ETag: currentEtag } })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', '/customers')
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Customers' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: /Editable Customer/ })).toBeInTheDocument())
+    await screen.getByRole('button', { name: /Editable Customer/ }).click()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
+    expect(screen.getByLabelText('Tax ID (CIF/NIF)')).toHaveValue('12345678Z')
+
+    const saveButton = screen.getByRole('button', { name: 'Save customer' })
+    expect(saveButton.closest('.customer-detail-actions')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Delete customer' }).closest('.customer-detail-actions')).toBe(saveButton.closest('.customer-detail-actions'))
+    expect(screen.getByRole('button', { name: 'Back to customers' }).closest('.customer-detail-actions')).toBe(saveButton.closest('.customer-detail-actions'))
+    expect(saveButton).toHaveAttribute('form', 'customer-detail-form')
+
+    fireEvent.change(screen.getByLabelText('Legal name'), { target: { value: 'Updated Customer' } })
+    fireEvent.change(screen.getByLabelText('Tax ID (CIF/NIF)'), { target: { value: 'B12345678' } })
+    await saveButton.click()
+    await waitFor(() => expect(screen.getByDisplayValue('Updated Customer')).toBeInTheDocument())
+    const patchCall = fetchMock.mock.calls.find(([input, request]) => String(input) === `/api/v1/customers/${customerId}` && request?.method === 'PATCH')
+    expect(patchCall).toBeDefined()
+    expect((patchCall?.[1] as RequestInit).headers).toEqual({ 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': 'csrf-save-customer', 'If-Match': '"customer-save-etag-1"' })
+    expect(JSON.parse((patchCall?.[1] as RequestInit).body as string)).toEqual({ legalName: 'Updated Customer', tradeName: 'Editable', taxIdentifier: 'B12345678', email: 'editable@example.com', phone: null, website: null, notes: null })
+  })
+
+  it('preserves the edited tax ID when fiscal validation fails', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000033'
+    const customer = { id: customerId, legalName: 'Fiscal Customer', tradeName: null, taxIdentifier: '12345678Z', taxCountryCode: 'ES', email: null, phone: null, website: null, notes: null, isActive: true, addresses: [] }
+    let patchAttempts = 0
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"fiscal-etag"' } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-fiscal' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}` && init?.method === 'PATCH') {
+        patchAttempts++
+        return patchAttempts === 1
+          ? new Response(JSON.stringify({ code: 'validation_error', detail: 'The tax identifier has an invalid structural format.' }), { status: 422, headers: { 'Content-Type': 'application/problem+json' } })
+          : new Response(JSON.stringify({ code: 'precondition_failed', detail: 'The customer was changed by another user.' }), { status: 412, headers: { 'Content-Type': 'application/problem+json' } })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
+
+    const taxId = screen.getByLabelText('Tax ID (CIF/NIF)')
+    fireEvent.change(taxId, { target: { value: 'INVALID' } })
+    await screen.getByRole('button', { name: 'Save customer' }).click()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('The tax identifier has an invalid structural format.')
+    expect(taxId).toHaveValue('INVALID')
+    const patchCall = fetchMock.mock.calls.find(([input, request]) => String(input) === `/api/v1/customers/${customerId}` && request?.method === 'PATCH')
+    expect(JSON.parse((patchCall?.[1] as RequestInit).body as string)).toMatchObject({ taxIdentifier: 'INVALID' })
+
+    fireEvent.change(taxId, { target: { value: 'B12345678' } })
+    await screen.getByRole('button', { name: 'Save customer' }).click()
+    expect(await screen.findByRole('alert')).toHaveTextContent('The customer was changed by another user.')
+    expect(taxId).toHaveValue('B12345678')
+  })
+
+  it('creates a customer with its initial address and opens the created detail', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000013'
+    const createdCustomer = {
+      id: customerId, legalName: 'Created Customer', tradeName: 'Created', taxIdentifier: null, taxCountryCode: 'ES',
+      email: 'created@example.com', phone: null, website: null, notes: null, isActive: true,
+      addresses: [{ id: '00000000-0000-0000-0000-000000000014', customerId, label: 'Head office', addressLine1: 'Main street', addressLine2: null, addressLine3: null, postalCode: null, locality: 'Madrid', province: null, countryCode: 'ES', isPrimary: true }],
+    }
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [], page: 1, pageSize: 25, total: 0 }), { status: 200 })
+      if (path.startsWith('/api/v1/customers/duplicate-check?')) return new Response(JSON.stringify([]), { status: 200 })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-create' }), { status: 200 })
+      if (path === '/api/v1/customers' && init?.method === 'POST') return new Response(JSON.stringify(createdCustomer), { status: 201, headers: { ETag: '"created-etag"' } })
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(createdCustomer), { status: 200, headers: { ETag: '"created-etag"' } })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', '/customers')
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Customers' })).toBeInTheDocument())
+    expect(screen.getByLabelText('Filter by city')).toBeInTheDocument()
+    await screen.getByRole('button', { name: 'New customer' }).click()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'New customer' })).toBeInTheDocument())
+
+    fireEvent.change(screen.getByLabelText('Legal name'), { target: { value: 'Created Customer' } })
+    fireEvent.change(screen.getByLabelText('Trade name'), { target: { value: 'Created' } })
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'created@example.com' } })
+    fireEvent.change(screen.getByLabelText('Label *'), { target: { value: 'Head office' } })
+    fireEvent.change(screen.getByLabelText('Address line 1 *'), { target: { value: 'Main street' } })
+    fireEvent.change(screen.getByLabelText('City'), { target: { value: 'Madrid' } })
+    const form = screen.getByRole('button', { name: 'Create customer' }).closest('form')!
+    await act(async () => { fireEvent.submit(form); await Promise.resolve(); await Promise.resolve() })
+
+    await waitFor(() => expect(window.location.pathname).toBe(`/customers/${customerId}`))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
+    expect(screen.getByDisplayValue('Created Customer')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /Addresses 1/ })).toBeInTheDocument()
+
+    const creation = fetchMock.mock.calls.find(([input, request]) => String(input) === '/api/v1/customers' && request?.method === 'POST')
+    expect(creation).toBeDefined()
+    const request = creation?.[1] as RequestInit
+    expect(request.credentials).toBe('include')
+    expect(request.headers).toEqual(expect.objectContaining({ 'Content-Type': 'application/json', 'X-CSRF-TOKEN': 'csrf-create' }))
+    expect((request.headers as Record<string, string>)['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/i)
+    expect(JSON.parse(request.body as string)).toEqual(expect.objectContaining({
+      legalName: 'Created Customer', tradeName: 'Created', email: 'created@example.com',
+      addresses: [{ label: 'Head office', addressLine1: 'Main street', addressLine2: null, addressLine3: null, locality: 'Madrid', province: null, postalCode: null, countryCode: null, isPrimary: true }],
+    }))
+  })
+
+  it('uses an in-app confirmation when duplicate checking finds a customer', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000019'
+    const createdCustomer = { id: customerId, legalName: 'Potential Duplicate', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', email: null, phone: null, website: null, notes: null, isActive: true, addresses: [] }
+    let duplicateChecks = 0
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/customers/duplicate-check?')) { duplicateChecks++; return new Response(JSON.stringify([{ legalName: 'Existing Customer' }]), { status: 200 }) }
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-duplicate' }), { status: 200 })
+      if (path === '/api/v1/customers' && init?.method === 'POST') return new Response(JSON.stringify(createdCustomer), { status: 201, headers: { ETag: '"created-etag"' } })
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(createdCustomer), { status: 200, headers: { ETag: '"created-etag"' } })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', '/customers/new')
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'New customer' })).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText('Legal name'), { target: { value: 'Potential Duplicate' } })
+    const form = screen.getByRole('button', { name: 'Create customer' }).closest('form')!
+
+    await act(async () => { fireEvent.submit(form); await Promise.resolve(); await Promise.resolve() })
+    const dialog = await screen.findByRole('dialog', { name: 'Possible duplicate customer: Existing Customer. Continue?' })
+    expect(dialog).toHaveTextContent('A matching customer was found.')
+    expect(fetchMock.mock.calls.some(([input, request]) => String(input) === '/api/v1/customers' && request?.method === 'POST')).toBe(false)
+    await within(dialog).getByRole('button', { name: 'Cancel' }).click()
+    expect(screen.queryByRole('dialog', { name: 'Possible duplicate customer: Existing Customer. Continue?' })).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([input, request]) => String(input) === '/api/v1/customers' && request?.method === 'POST')).toBe(false)
+
+    await act(async () => { fireEvent.submit(form); await Promise.resolve(); await Promise.resolve() })
+    const secondDialog = await screen.findByRole('dialog', { name: 'Possible duplicate customer: Existing Customer. Continue?' })
+    await within(secondDialog).getByRole('button', { name: 'Continue' }).click()
+    await waitFor(() => expect(window.location.pathname).toBe(`/customers/${customerId}`))
+    expect(duplicateChecks).toBe(2)
+    expect(fetchMock.mock.calls.filter(([input, request]) => String(input) === '/api/v1/customers' && request?.method === 'POST')).toHaveLength(1)
+  })
+
+  it('creates a new address from the customer Addresses tab and refreshes the detail', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000015'
+    const address = { id: '00000000-0000-0000-0000-000000000016', customerId, label: 'Office', addressLine1: 'Second street', addressLine2: null, addressLine3: null, postalCode: null, locality: 'Barcelona', province: null, countryCode: 'ES', isPrimary: false }
+    const customer = { id: customerId, legalName: 'Existing Customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', email: null, phone: null, website: null, notes: null, isActive: true, addresses: [] }
+    let addressCreated = false
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) {
+        const currentCustomer = addressCreated ? { ...customer, addresses: [address] } : customer
+        return new Response(JSON.stringify(currentCustomer), { status: 200, headers: { ETag: addressCreated ? '"address-etag-2"' : '"address-etag-1"' } })
+      }
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-address' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/addresses` && init?.method === 'POST') {
+        addressCreated = true
+        return new Response(JSON.stringify(address), { status: 201 })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
+    await screen.getByRole('tab', { name: /Addresses 0/ }).click()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Addresses' })).toBeInTheDocument())
+
+    expect(screen.queryByLabelText('Label *')).not.toBeInTheDocument()
+    const addAddressButton = screen.getByRole('button', { name: 'Add address' })
+    await addAddressButton.click()
+    const addressForm = screen.getByRole('button', { name: 'Add address' }).closest('form')!
+    await waitFor(() => expect(screen.getByLabelText('Label *')).toHaveFocus())
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Save customer' })).toBeDisabled()
+      expect(screen.queryByRole('button', { name: 'Delete customer' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Back to customers' })).toBeDisabled()
+      expect(screen.getByRole('tab', { name: 'General' })).toBeDisabled()
+      expect(screen.getByRole('tab', { name: /Addresses 0/ })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Change password' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Sign out' })).toBeDisabled()
+    })
+    expect(screen.getByRole('button', { name: 'Save customer' })).toHaveAttribute('title', 'Finish editing the address to continue.')
+    const attemptedPath = `${window.location.pathname}${window.location.search}`
+    window.history.pushState({}, '', '/customers')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect(`${window.location.pathname}${window.location.search}`).toBe(attemptedPath)
+    const primaryCheckbox = within(addressForm).getByLabelText('Primary')
+    expect(within(addressForm).getByText('Primary').closest('label')).toHaveAttribute('for', primaryCheckbox.getAttribute('id'))
+    fireEvent.click(within(addressForm).getByText('Primary'))
+    expect(primaryCheckbox).toBeChecked()
+    fireEvent.click(within(addressForm).getByText('Primary'))
+    expect(primaryCheckbox).not.toBeChecked()
+    fireEvent.change(within(addressForm).getByLabelText('Label *'), { target: { value: 'Office' } })
+    fireEvent.change(within(addressForm).getByLabelText('Address line 1 *'), { target: { value: 'Second street' } })
+    fireEvent.change(within(addressForm).getByLabelText('City'), { target: { value: 'Barcelona' } })
+    await act(async () => { fireEvent.submit(addressForm); await Promise.resolve(); await Promise.resolve() })
+
+    await waitFor(() => expect(screen.getByText('Second street')).toBeInTheDocument())
+    expect(screen.getByRole('tab', { name: /Addresses 1/ })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Label *')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add address' })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled())
+    expect(screen.getByRole('button', { name: 'Back to customers' })).not.toBeDisabled()
+    expect(screen.getByRole('tab', { name: 'General' })).not.toBeDisabled()
+    const creation = fetchMock.mock.calls.find(([input, request]) => String(input) === `/api/v1/customers/${customerId}/addresses` && request?.method === 'POST')
+    expect(creation).toBeDefined()
+    const request = creation?.[1] as RequestInit
+    expect(request.credentials).toBe('include')
+    expect(request.headers).toEqual(expect.objectContaining({ 'Content-Type': 'application/json', 'X-CSRF-TOKEN': 'csrf-address', 'If-Match': '"address-etag-1"' }))
+    expect((request.headers as Record<string, string>)['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/i)
+    expect(JSON.parse(request.body as string)).toEqual({ label: 'Office', addressLine1: 'Second street', addressLine2: null, addressLine3: null, locality: 'Barcelona', province: null, postalCode: null, countryCode: null, isPrimary: false })
+  })
+
+  it('cancels address creation without writing and keeps rejected drafts open', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000030'
+    const customer = { id: customerId, legalName: 'Address Draft Customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', email: null, phone: null, website: null, notes: null, isActive: true, addresses: [] }
+    let postCount = 0
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"draft-etag"' } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-draft' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/addresses` && init?.method === 'POST') {
+        postCount++
+        return new Response(JSON.stringify({ title: 'Validation failed', detail: 'The address could not be created.' }), { status: 422, headers: { 'Content-Type': 'application/problem+json' } })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=addresses`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Addresses' })).toBeInTheDocument())
+    const addAddressButton = screen.getByRole('button', { name: 'Add address' })
+    await addAddressButton.click()
+    const form = screen.getByRole('button', { name: 'Add address' }).closest('form')!
+    fireEvent.change(within(form).getByLabelText('Label *'), { target: { value: 'Discarded office' } })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled())
+    await within(form).getByRole('button', { name: 'Cancel' }).click()
+    expect(screen.queryByLabelText('Label *')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add address' })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled())
+    expect(postCount).toBe(0)
+
+    await screen.getByRole('button', { name: 'Add address' }).click()
+    const retryForm = screen.getByRole('button', { name: 'Add address' }).closest('form')!
+    fireEvent.change(within(retryForm).getByLabelText('Label *'), { target: { value: 'Retained office' } })
+    fireEvent.change(within(retryForm).getByLabelText('Address line 1 *'), { target: { value: 'Retained street' } })
+    fireEvent.submit(retryForm)
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The address could not be created.'))
+    expect(screen.getByLabelText('Label *')).toHaveValue('Retained office')
+    expect(screen.getByLabelText('Address line 1 *')).toHaveValue('Retained street')
+    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Back to customers' })).toBeDisabled()
+    expect(screen.getByRole('tab', { name: 'General' })).toBeDisabled()
+    expect(postCount).toBe(1)
+    expect(fetchMock.mock.calls.filter(([input, request]) => String(input) === `/api/v1/customers/${customerId}/addresses` && request?.method === 'POST')).toHaveLength(1)
+    await within(screen.getByRole('button', { name: 'Add address' }).closest('form')!).getByRole('button', { name: 'Cancel' }).click()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled())
+  })
+
+  it('creates multiple addresses sequentially and preserves the complete collection', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000017'
+    type AddressFixture = { id: string; customerId: string; label: string | null; addressLine1: string | null; addressLine2: string | null; addressLine3: string | null; postalCode: string | null; locality: string | null; province: string | null; countryCode: string; isPrimary: boolean }
+    const initialAddress: AddressFixture = { id: '00000000-0000-0000-0000-000000000018', customerId, label: 'Head office', addressLine1: 'Initial street', addressLine2: null, addressLine3: null, postalCode: '28001', locality: 'Madrid', province: null, countryCode: 'ES', isPrimary: true }
+    const customer = { id: customerId, legalName: 'Multi Address Customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', email: null, phone: null, website: null, notes: null, isActive: true, addresses: [initialAddress] }
+    let currentAddresses = [initialAddress]
+    let currentEtag = '"multi-etag-1"'
+    const addressPayloads: Array<{ path: string; request: RequestInit; body: Record<string, unknown> }> = []
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify({ ...customer, addresses: currentAddresses }), { status: 200, headers: { ETag: currentEtag } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-multi' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/addresses` && init?.method === 'POST') {
+        const body = JSON.parse(init.body as string) as Record<string, unknown>
+      const nextAddress: AddressFixture = { id: `00000000-0000-0000-0000-0000000000${19 + currentAddresses.length}`, customerId, label: body.label as string | null, addressLine1: body.addressLine1 as string | null, addressLine2: body.addressLine2 as string | null, addressLine3: body.addressLine3 as string | null, postalCode: body.postalCode as string | null, locality: body.locality as string | null, province: body.province as string | null, countryCode: body.countryCode as string, isPrimary: body.isPrimary as boolean }
+        addressPayloads.push({ path, request: init, body })
+        currentAddresses = [...currentAddresses, nextAddress]
+        currentEtag = `"multi-etag-${currentAddresses.length}"`
+        return new Response(JSON.stringify(nextAddress), { status: 201, headers: { ETag: currentEtag } })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
+    await screen.getByRole('tab', { name: /Addresses 1/ }).click()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Addresses' })).toBeInTheDocument())
+
+    const createAddress = async (label: string, addressLine: string, locality: string, count: number) => {
+      await screen.getByRole('button', { name: 'Add address' }).click()
+      const form = screen.getByRole('button', { name: 'Add address' }).closest('form')!
+      fireEvent.change(within(form).getByLabelText('Label *'), { target: { value: label } })
+      fireEvent.change(within(form).getByLabelText('Address line 1 *'), { target: { value: addressLine } })
+      fireEvent.change(within(form).getByLabelText('City'), { target: { value: locality } })
+      await act(async () => { fireEvent.submit(form); await Promise.resolve(); await Promise.resolve() })
+      await waitFor(() => expect(screen.getByRole('tab', { name: new RegExp(`Addresses ${count}`) })).toBeInTheDocument())
+      expect(screen.queryByLabelText('Label *')).not.toBeInTheDocument()
+    }
+
+    await createAddress('Warehouse', 'Second street', 'Barcelona', 2)
+    await createAddress('Branch', 'Third street', 'Valencia', 3)
+    await screen.getByRole('tab', { name: 'General' }).click()
+    await screen.getByRole('tab', { name: /Addresses 3/ }).click()
+    await waitFor(() => expect(screen.getByText('Initial street')).toBeInTheDocument())
+    expect(screen.getAllByText('Initial street')).toHaveLength(1)
+    expect(screen.getAllByText('Second street')).toHaveLength(1)
+    expect(screen.getAllByText('Third street')).toHaveLength(1)
+
+    expect(addressPayloads).toHaveLength(2)
+    expect(addressPayloads.map(item => item.path)).toEqual([`/api/v1/customers/${customerId}/addresses`, `/api/v1/customers/${customerId}/addresses`])
+    expect(addressPayloads.map(item => item.request.headers && (item.request.headers as Record<string, string>)['If-Match'])).toEqual(['"multi-etag-1"', '"multi-etag-2"'])
+    expect(addressPayloads.map(item => item.body)).toEqual([
+      { label: 'Warehouse', addressLine1: 'Second street', addressLine2: null, addressLine3: null, locality: 'Barcelona', province: null, postalCode: null, countryCode: null, isPrimary: false },
+      { label: 'Branch', addressLine1: 'Third street', addressLine2: null, addressLine3: null, locality: 'Valencia', province: null, postalCode: null, countryCode: null, isPrimary: false },
+    ])
+    expect(new Set(addressPayloads.map(item => (item.request.headers as Record<string, string>)['Idempotency-Key']).filter(Boolean)).size).toBe(2)
+    expect(fetchMock.mock.calls.filter(([input, request]) => String(input) === `/api/v1/customers/${customerId}` && (!request || request.method === undefined))).toHaveLength(3)
+  })
+
+  it('keeps the collection intact after a failed address deletion and removes only the selected address after retry', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000020'
+    const addresses = [
+      { id: '00000000-0000-0000-0000-000000000021', customerId, label: 'Head office', addressLine1: 'Initial street', addressLine2: null, addressLine3: null, postalCode: null, locality: 'Madrid', province: null, countryCode: 'ES', isPrimary: true },
+      { id: '00000000-0000-0000-0000-000000000022', customerId, label: 'Warehouse', addressLine1: 'Second street', addressLine2: null, addressLine3: null, postalCode: null, locality: 'Barcelona', province: null, countryCode: 'ES', isPrimary: false },
+      { id: '00000000-0000-0000-0000-000000000023', customerId, label: 'Branch', addressLine1: 'Third street', addressLine2: null, addressLine3: null, postalCode: null, locality: 'Valencia', province: null, countryCode: 'ES', isPrimary: false },
+    ]
+    const customer = { id: customerId, legalName: 'Deletion Customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', email: null, phone: null, website: null, notes: null, isActive: true, addresses }
+    let currentAddresses = addresses
+    let currentEtag = '"delete-etag-1"'
+    let deleteAttempts = 0
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify({ ...customer, addresses: currentAddresses }), { status: 200, headers: { ETag: currentEtag } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-delete' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/addresses/${addresses[1].id}` && init?.method === 'DELETE') {
+        deleteAttempts++
+        if (deleteAttempts === 1) return new Response(JSON.stringify({ title: 'Precondition Failed', detail: 'The customer has changed. Reload and retry.' }), { status: 412, headers: { 'Content-Type': 'application/problem+json' } })
+        currentAddresses = currentAddresses.filter(address => address.id !== addresses[1].id)
+        currentEtag = '"delete-etag-2"'
+        return new Response(null, { status: 204, headers: { ETag: currentEtag } })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=addresses`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Addresses' })).toBeInTheDocument())
+    const secondAddressCard = screen.getByText('Second street').closest('li')!
+    await within(secondAddressCard).getByRole('button', { name: 'Delete address' }).click()
+    const firstDialog = screen.getByRole('dialog', { name: 'Delete this address?' })
+    expect(firstDialog).toHaveTextContent('This action cannot be undone.')
+    expect(document.activeElement).toBe(within(firstDialog).getByRole('button', { name: 'Cancel' }))
+    expect(deleteAttempts).toBe(0)
+    await within(firstDialog).getByRole('button', { name: 'Cancel' }).click()
+    expect(screen.queryByRole('dialog', { name: 'Delete this address?' })).not.toBeInTheDocument()
+    expect(deleteAttempts).toBe(0)
+
+    await within(secondAddressCard).getByRole('button', { name: 'Delete address' }).click()
+    await within(screen.getByRole('dialog', { name: 'Delete this address?' })).getByRole('button', { name: 'Delete' }).click()
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The customer has changed. Reload and retry.'))
+    expect(screen.getByText('Initial street')).toBeInTheDocument()
+    expect(screen.getByText('Second street')).toBeInTheDocument()
+    expect(screen.getByText('Third street')).toBeInTheDocument()
+
+    const retryCard = screen.getByText('Second street').closest('li')!
+    await within(retryCard).getByRole('button', { name: 'Delete address' }).click()
+    await within(screen.getByRole('dialog', { name: 'Delete this address?' })).getByRole('button', { name: 'Delete' }).click()
+    await waitFor(() => expect(screen.queryByText('Second street')).not.toBeInTheDocument())
+    expect(screen.getByText('Initial street')).toBeInTheDocument()
+    expect(screen.getByText('Third street')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /Addresses 2/ })).toBeInTheDocument()
+    const deleteCalls = fetchMock.mock.calls.filter(([input, request]) => String(input) === `/api/v1/customers/${customerId}/addresses/${addresses[1].id}` && request?.method === 'DELETE')
+    expect(deleteCalls).toHaveLength(2)
+    expect((deleteCalls[0][1] as RequestInit).headers).toEqual({ 'X-CSRF-TOKEN': 'csrf-delete', 'If-Match': '"delete-etag-1"' })
+  })
+
+  it('edits one address without changing the other addresses', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000024'
+    const addEventListenerSpy = vi.spyOn(window, 'addEventListener')
+    const addresses = [
+      { id: '00000000-0000-0000-0000-000000000025', customerId, label: 'Head office', addressLine1: 'Initial street', addressLine2: null, addressLine3: null, postalCode: null, locality: 'Madrid', province: null, countryCode: 'ES', isPrimary: true },
+      { id: '00000000-0000-0000-0000-000000000026', customerId, label: 'Warehouse', addressLine1: 'Second street', addressLine2: 'Suite 4', addressLine3: 'Building B', postalCode: '08001', locality: 'Barcelona', province: 'Barcelona', countryCode: 'ES', isPrimary: false },
+      { id: '00000000-0000-0000-0000-000000000027', customerId, label: 'Branch', addressLine1: 'Third street', addressLine2: null, addressLine3: null, postalCode: null, locality: 'Valencia', province: null, countryCode: 'ES', isPrimary: false },
+    ]
+    const customer = { id: customerId, legalName: 'Edit Customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', email: null, phone: null, website: null, notes: null, isActive: true, addresses }
+    let currentAddresses = addresses
+    let currentEtag = '"edit-etag-1"'
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }, { code: 'FR', name: 'France' }]), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify({ ...customer, addresses: currentAddresses }), { status: 200, headers: { ETag: currentEtag } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-edit' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/addresses/${addresses[1].id}` && init?.method === 'PATCH') {
+        const body = JSON.parse(init.body as string) as Record<string, string | boolean | null>
+        currentAddresses = currentAddresses.map(address => address.id === addresses[1].id ? { ...address, ...body } : address)
+        currentEtag = '"edit-etag-2"'
+        return new Response(JSON.stringify(currentAddresses[1]), { status: 200, headers: { ETag: currentEtag } })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=addresses`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Addresses' })).toBeInTheDocument())
+    const secondAddressCard = screen.getByText('Second street').closest('li')!
+    const addressColumns = secondAddressCard.querySelectorAll('.address-lines-column')
+    expect(addressColumns).toHaveLength(2)
+    expect(addressColumns[0]).toHaveTextContent('Second street')
+    expect(addressColumns[0]).toHaveTextContent('Suite 4')
+    expect(addressColumns[0]).toHaveTextContent('Building B')
+    expect(addressColumns[1]).toHaveTextContent('City: Barcelona')
+    expect(addressColumns[1]).toHaveTextContent('Province: Barcelona')
+    expect(addressColumns[1]).toHaveTextContent('Postal code: 08001')
+    expect(addressColumns[1]).toHaveTextContent('Country: Spain')
+    await within(secondAddressCard).getByRole('button', { name: 'Edit address' }).click()
+    const secondAddressForm = screen.getByDisplayValue('Second street').closest('form')!
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save customer' })).toBeDisabled())
+    expect(screen.getByRole('button', { name: 'Back to customers' })).toBeDisabled()
+    expect(screen.getByRole('tab', { name: 'General' })).toBeDisabled()
+    expect(screen.getByRole('tab', { name: /Addresses/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Add address' })).toBeDisabled()
+    expect(within(screen.getByText('Head office').closest('li')!).getByRole('button', { name: 'Edit address' })).toBeDisabled()
+    expect(within(screen.getByText('Head office').closest('li')!).getByRole('button', { name: 'Delete address' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Change password' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save customer' })).toHaveAttribute('title', 'Finish editing the address to continue.')
+    expect(within(secondAddressForm).getByRole('button', { name: 'Delete address' })).toBeDisabled()
+    const attemptedPath = `${window.location.pathname}${window.location.search}`
+    window.history.pushState({}, '', '/customers')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect(`${window.location.pathname}${window.location.search}`).toBe(attemptedPath)
+    await waitFor(() => expect(addEventListenerSpy.mock.calls.some(([type]) => type === 'beforeunload')).toBe(true))
+    const beforeUnloadRegistration = addEventListenerSpy.mock.calls.filter(([type]) => type === 'beforeunload').at(-1)
+    expect(beforeUnloadRegistration).toBeDefined()
+    const beforeUnloadEvent = { preventDefault: vi.fn(), returnValue: '' } as unknown as BeforeUnloadEvent
+    ;(beforeUnloadRegistration?.[1] as EventListener)(beforeUnloadEvent)
+    expect(beforeUnloadEvent.preventDefault).toHaveBeenCalled()
+    expect(within(secondAddressForm).getByLabelText('Label *')).toHaveValue('Warehouse')
+    expect(within(secondAddressForm).getByLabelText('Address line 2')).toHaveValue('Suite 4')
+    expect(within(secondAddressForm).getByLabelText('Address line 3')).toHaveValue('Building B')
+    expect(within(secondAddressForm).getByLabelText('Province')).toHaveValue('Barcelona')
+    expect(within(secondAddressForm).getByLabelText('Postal code')).toHaveValue('08001')
+    const primaryCheckbox = within(secondAddressForm).getByLabelText('Primary')
+    expect(primaryCheckbox).toHaveAttribute('id')
+    expect(within(secondAddressForm).getByText('Primary').closest('label')).toHaveAttribute('for', primaryCheckbox.getAttribute('id'))
+    fireEvent.click(within(secondAddressForm).getByText('Primary'))
+    expect(primaryCheckbox).toBeChecked()
+    fireEvent.click(within(secondAddressForm).getByText('Primary'))
+    expect(primaryCheckbox).not.toBeChecked()
+    expect(within(secondAddressForm).getByLabelText('Country')).toHaveProperty('tagName', 'SELECT')
+    expect(within(secondAddressForm).getByLabelText('Country').closest('form')).toHaveClass('address-edit-form')
+    fireEvent.change(within(secondAddressForm).getByLabelText('Label *'), { target: { value: 'Warehouse updated' } })
+    fireEvent.change(within(secondAddressForm).getByLabelText('Address line 1 *'), { target: { value: 'Updated street' } })
+    fireEvent.change(within(secondAddressForm).getByLabelText('Address line 2'), { target: { value: 'Suite 5' } })
+    fireEvent.change(within(secondAddressForm).getByLabelText('Address line 3'), { target: { value: 'Building C' } })
+    fireEvent.change(within(secondAddressForm).getByLabelText('City'), { target: { value: 'Girona' } })
+    fireEvent.change(within(secondAddressForm).getByLabelText('Province'), { target: { value: 'Girona' } })
+    fireEvent.change(within(secondAddressForm).getByLabelText('Postal code'), { target: { value: '17001' } })
+    fireEvent.change(within(secondAddressForm).getByLabelText('Country'), { target: { value: 'FR' } })
+    await within(secondAddressForm).getByRole('button', { name: 'Save address' }).click()
+    await waitFor(() => expect(screen.getByText('Updated street')).toBeInTheDocument())
+    expect(screen.getByText('Initial street')).toBeInTheDocument()
+    expect(screen.getByText('Third street')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'General' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Add address' })).not.toBeDisabled()
+    const patchCall = fetchMock.mock.calls.find(([input, request]) => String(input) === `/api/v1/customers/${customerId}/addresses/${addresses[1].id}` && request?.method === 'PATCH')
+    expect(patchCall).toBeDefined()
+    const request = patchCall?.[1] as RequestInit
+    expect(request.headers).toEqual({ 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': 'csrf-edit', 'If-Match': '"edit-etag-1"' })
+    expect(JSON.parse(request.body as string)).toEqual({ label: 'Warehouse updated', addressLine1: 'Updated street', addressLine2: 'Suite 5', addressLine3: 'Building C', locality: 'Girona', province: 'Girona', postalCode: '17001', countryCode: 'FR', isPrimary: false })
+
+    const thirdAddressCard = screen.getByText('Third street').closest('li')!
+    await within(thirdAddressCard).getByRole('button', { name: 'Edit address' }).click()
+    const thirdAddressForm = screen.getByDisplayValue('Third street').closest('form')!
+    fireEvent.change(within(thirdAddressForm).getByLabelText('Label *'), { target: { value: '' } })
+    fireEvent.submit(thirdAddressForm)
+    expect(screen.getByRole('alert')).toHaveTextContent('Label and address line 1 are required.')
+    expect(fetchMock.mock.calls.filter(([input, call]) => String(input).includes('/addresses/') && call?.method === 'PATCH')).toHaveLength(1)
+    await within(thirdAddressForm).getByRole('button', { name: 'Cancel' }).click()
+    expect(screen.getByText('Third street')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'General' })).not.toBeDisabled())
+    expect(screen.getByRole('button', { name: 'Add address' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled()
+  })
+
+  it('keeps address editing active after a failed save and blocks duplicate admin writes', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000030'
+    const address = { id: '00000000-0000-0000-0000-000000000031', customerId, label: 'Office', addressLine1: 'Initial street', addressLine2: null, addressLine3: null, postalCode: null, locality: 'Madrid', province: null, countryCode: 'ES', isPrimary: true }
+    const customer = { id: customerId, legalName: 'Admin Edit Customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', email: null, phone: null, website: null, notes: null, isActive: true, addresses: [address] }
+    let patchCount = 0
+    let resolveFirstPatch!: (response: Response) => void
+    const firstPatch = new Promise<Response>(resolve => { resolveFirstPatch = resolve })
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 })
+      if (path === '/api/v1/admin/invitations?page=1&pageSize=25' || path === '/api/v1/admin/users?page=1&pageSize=25') return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"admin-edit-etag"' } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-admin-edit' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/addresses/${address.id}` && init?.method === 'PATCH') {
+        patchCount++
+        return patchCount === 1 ? firstPatch : new Response(JSON.stringify(address), { status: 200, headers: { ETag: '"admin-edit-etag-2"' } })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=addresses`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Addresses' })).toBeInTheDocument())
+    const card = screen.getByText('Initial street').closest('li')!
+    await within(card).getByRole('button', { name: 'Edit address' }).click()
+    const form = screen.getByDisplayValue('Initial street').closest('form')!
+    fireEvent.change(within(form).getByLabelText('Address line 1 *'), { target: { value: 'Draft street' } })
+    expect(screen.getByRole('button', { name: 'Delete customer' })).toBeDisabled()
+
+    const saveAddress = within(form).getByRole('button', { name: 'Save address' })
+    fireEvent.click(saveAddress)
+    fireEvent.click(saveAddress)
+    await waitFor(() => expect(patchCount).toBe(1))
+    expect(saveAddress).toBeDisabled()
+    resolveFirstPatch(new Response(JSON.stringify({ title: 'Conflict' }), { status: 409 }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Conflict'))
+    expect(screen.getByDisplayValue('Draft street')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save address' })).not.toBeDisabled()
+
+    await screen.getByRole('button', { name: 'Save address' }).click()
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save address' })).not.toBeInTheDocument())
+    expect(patchCount).toBe(2)
+    expect(screen.getByRole('button', { name: 'Delete customer' })).not.toBeDisabled()
+    expect(fetchMock.mock.calls.filter(([input, request]) => String(input).includes('/addresses/') && request?.method === 'PATCH')).toHaveLength(2)
+  })
+
+  it('does not submit a second address while the first creation is pending', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000028'
+    const customer = { id: customerId, legalName: 'Pending Address Customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', email: null, phone: null, website: null, notes: null, isActive: true, addresses: [] }
+    const createdAddress = { id: '00000000-0000-0000-0000-000000000029', customerId, label: 'Office', addressLine1: 'Pending street', addressLine2: null, addressLine3: null, postalCode: null, locality: 'Madrid', province: null, countryCode: 'ES', isPrimary: false }
+    let addressCreated = false
+    let postCount = 0
+    let resolvePost!: (response: Response) => void
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify({ ...customer, addresses: addressCreated ? [createdAddress] : [] }), { status: 200, headers: { ETag: addressCreated ? '"pending-etag-2"' : '"pending-etag-1"' } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-pending' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/addresses` && init?.method === 'POST') {
+        postCount++
+        return new Promise<Response>(resolve => { resolvePost = response => { addressCreated = true; resolve(response) } })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=addresses`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Addresses' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Add address' }).click()
+    const form = screen.getByRole('button', { name: 'Add address' }).closest('form')!
+    fireEvent.change(within(form).getByLabelText('Label *'), { target: { value: 'Office' } })
+    fireEvent.change(within(form).getByLabelText('Address line 1 *'), { target: { value: 'Pending street' } })
+    fireEvent.change(within(form).getByLabelText('City'), { target: { value: 'Madrid' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Add address' }))
+    fireEvent.submit(form)
+    await waitFor(() => expect(postCount).toBe(1))
+    expect(within(form).getByRole('button', { name: 'Adding address…' })).toBeDisabled()
+    expect(within(form).getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
+    expect(postCount).toBe(1)
+
+    resolvePost(new Response(JSON.stringify(createdAddress), { status: 201 }))
+    await waitFor(() => expect(screen.getByText('Pending street')).toBeInTheDocument())
+    expect(screen.queryByLabelText('Label *')).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.filter(([input, request]) => String(input) === `/api/v1/customers/${customerId}/addresses` && request?.method === 'POST')).toHaveLength(1)
+  })
+
+  it('shows the admin deletion confirmation and deletes only after confirmation', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000012'
+    const customer = { id: customerId, legalName: 'Permanent Customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', email: null, phone: null, website: null, notes: null, isActive: true, addresses: [] }
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 })
+      if (path === '/api/v1/admin/invitations?page=1&pageSize=25' || path === '/api/v1/admin/users?page=1&pageSize=25') return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"customer-etag"' } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-token' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}` && init?.method === 'DELETE') return new Response(null, { status: 204 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [], page: 1, pageSize: 25, total: 0 }), { status: 200 })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Delete customer' }).click()
+    expect(screen.getByRole('dialog', { name: 'Delete customer?' })).toHaveTextContent('Permanent Customer')
+
+    await screen.getByRole('button', { name: 'Cancel' }).click()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([input, request]) => String(input) === `/api/v1/customers/${customerId}` && request?.method === 'DELETE')).toBe(false)
+
+    await screen.getByRole('button', { name: 'Delete customer' }).click()
+    await screen.getByRole('button', { name: 'Delete' }).click()
+    await waitFor(() => expect(window.location.pathname).toBe('/customers'))
+    const deletion = fetchMock.mock.calls.find(([input, request]) => String(input) === `/api/v1/customers/${customerId}` && request?.method === 'DELETE')
+    expect(deletion).toBeDefined()
+    expect((deletion?.[1] as RequestInit).headers).toEqual({ 'X-CSRF-TOKEN': 'csrf-token', 'If-Match': '"customer-etag"' })
   })
 
   it('allows an administrator to revoke a pending invitation', async () => {
@@ -420,6 +1131,8 @@ describe('App', () => {
       .mockReturnValueOnce(invitationCreation)
       .mockResolvedValueOnce(new Response(JSON.stringify({ items: [{ id: invitationId, email: 'member@example.com', status: 'PENDING', createdAtUtc: '2026-01-01T00:00:00Z', expiresAtUtc: '2026-01-31T00:00:00Z' }] }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [], page: 1, pageSize: 25, total: 0 }), { status: 200 }))
 
     render(<App />)
 
@@ -434,6 +1147,10 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByText('The invitation was created. An email delivery attempt was made; the recipient can open the email link and request an OTP.')).toBeInTheDocument())
     expect(emailInput).toHaveValue('')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    await screen.getByRole('button', { name: 'Customers' }).click()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Customers' })).toBeInTheDocument())
+    expect(screen.queryByText('The invitation was created. An email delivery attempt was made; the recipient can open the email link and request an OTP.')).not.toBeInTheDocument()
   })
 
   it('keeps administrator user actions in a wrapping row', async () => {

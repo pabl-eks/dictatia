@@ -28,7 +28,7 @@ public sealed class CustomerFoundationIntegrationTests(IdentityPostgresFixture p
             {
                 legalName = "Acme   Ltd",
                 taxIdentifier = "12345678Z",
-                addresses = new[] { new { addressLine1 = "Main street", isPrimary = (bool?)null } }
+                addresses = new[] { new { label = "Main office", addressLine1 = "Main street", isPrimary = (bool?)null } }
             })
         };
         request.Headers.Add("X-CSRF-TOKEN", csrf);
@@ -47,7 +47,7 @@ public sealed class CustomerFoundationIntegrationTests(IdentityPostgresFixture p
         {
             Content = JsonContent.Create(new
             {
-                addresses = new[] { new { addressLine1 = "Main street", isPrimary = (bool?)null } },
+                addresses = new[] { new { label = "Main office", addressLine1 = "Main street", isPrimary = (bool?)null } },
                 taxIdentifier = "12345678Z",
                 legalName = "Acme   Ltd"
             })
@@ -181,7 +181,7 @@ public sealed class CustomerFoundationIntegrationTests(IdentityPostgresFixture p
                 Content = JsonContent.Create(new
                 {
                     legalName,
-                    addresses = new[] { new { addressLine1 = "Rollback street", isPrimary = true } }
+                    addresses = new[] { new { label = "Rollback office", addressLine1 = "Rollback street", isPrimary = true } }
                 })
             };
             request.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
@@ -224,6 +224,55 @@ public sealed class CustomerFoundationIntegrationTests(IdentityPostgresFixture p
         command.CommandText = "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') AND EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'unaccent')";
         Assert.True((bool)(await command.ExecuteScalarAsync())!);
         Assert.Contains(db.Model.FindEntityType(typeof(Dictatia.Api.Customers.Domain.Customer))!.GetIndexes(), index => index.IsUnique && index.GetDatabaseName() == "UX_Customers_FiscalIdentity");
+    }
+
+    [Fact]
+    public async Task Customer_creation_accepts_100_initial_addresses_and_rejects_101_atomically()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+
+        static object Address(int index) => new
+        {
+            label = $"Office {index}",
+            addressLine1 = $"Street {index}",
+            locality = "Madrid",
+            countryCode = "ES",
+            isPrimary = index == 1
+        };
+
+        var hundred = Enumerable.Range(1, 100).Select(Address).ToArray();
+        using (var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/customers")
+        {
+            Content = JsonContent.Create(new { legalName = "One hundred address customer", addresses = hundred })
+        })
+        {
+            request.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+            request.Headers.Add("Idempotency-Key", "customer-address-limit-100");
+            var response = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<CustomerBody>();
+            Assert.NotNull(body);
+            Assert.Equal(100, body!.Addresses.Length);
+        }
+
+        using var rejectedRequest = new HttpRequestMessage(HttpMethod.Post, "/api/v1/customers")
+        {
+            Content = JsonContent.Create(new { legalName = "One hundred one address customer", addresses = Enumerable.Range(1, 101).Select(Address).ToArray() })
+        };
+        rejectedRequest.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        rejectedRequest.Headers.Add("Idempotency-Key", "customer-address-limit-101");
+        var rejected = await client.SendAsync(rejectedRequest);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        Assert.Equal(1, await db.Customers.CountAsync());
+        Assert.Equal(100, await db.CustomerAddresses.CountAsync());
+        Assert.False(await db.Customers.AnyAsync(customer => customer.LegalName == "One hundred one address customer"));
+        Assert.False(await db.CustomerCreationOperations.AnyAsync(operation => operation.IdempotencyKey == "customer-address-limit-101"));
     }
 
     private WebApplicationFactory<Program> CreateFactory() => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>

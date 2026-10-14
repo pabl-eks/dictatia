@@ -184,13 +184,18 @@ public sealed class CustomerService(DictatiaDbContext db)
             await transaction.CommitAsync(cancellationToken);
             return new AddressMutationResult(address, customer, false, [], null);
         }
-        if (normalized.IsPrimary)
-            foreach (var other in customer.Addresses.Where(item => item.Id != address.Id && item.IsPrimary)) other.ApplyUpdate(other.Label, other.AddressLine1, other.AddressLine2, other.AddressLine3, other.PostalCode, other.Locality, other.Province, other.CountryCode, false, DateTime.UtcNow, actor.UserId, actor.IntegrationId);
-        address.ApplyUpdate(normalized.Label, normalized.AddressLine1, normalized.AddressLine2, normalized.AddressLine3, normalized.PostalCode,
-            normalized.Locality, normalized.Province, normalized.CountryCode!, normalized.IsPrimary, DateTime.UtcNow, actor.UserId, actor.IntegrationId);
-        customer.Touch(DateTime.UtcNow, actor.UserId, actor.IntegrationId);
         try
         {
+            if (normalized.IsPrimary)
+            {
+                var previousPrimaries = customer.Addresses.Where(item => item.Id != address.Id && item.IsPrimary).ToArray();
+                foreach (var other in previousPrimaries)
+                    other.ApplyUpdate(other.Label, other.AddressLine1, other.AddressLine2, other.AddressLine3, other.PostalCode, other.Locality, other.Province, other.CountryCode, false, DateTime.UtcNow, actor.UserId, actor.IntegrationId);
+                if (previousPrimaries.Length > 0) await db.SaveChangesAsync(cancellationToken);
+            }
+            address.ApplyUpdate(normalized.Label, normalized.AddressLine1, normalized.AddressLine2, normalized.AddressLine3, normalized.PostalCode,
+                normalized.Locality, normalized.Province, normalized.CountryCode!, normalized.IsPrimary, DateTime.UtcNow, actor.UserId, actor.IntegrationId);
+            customer.Touch(DateTime.UtcNow, actor.UserId, actor.IntegrationId);
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return new AddressMutationResult(address, customer, false, [], null);
@@ -233,6 +238,39 @@ public sealed class CustomerService(DictatiaDbContext db)
         }
     }
 
+    public async Task<CustomerDeletionResult> DeleteAsync(Guid customerId, CustomerActor actor, string? ifMatch, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(ifMatch)) return CustomerDeletionResult.PreconditionRequired;
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var customer = await LockCustomerAsync(customerId, cancellationToken);
+        if (customer is null) return CustomerDeletionResult.NotFound;
+        if (!ETagMatches(customer.ConcurrencyToken, ifMatch)) return CustomerDeletionResult.PreconditionFailed;
+
+        db.CustomerDeletionAudits.Add(new CustomerDeletionAudit(
+            customer.Id,
+            customer.LegalName,
+            DateTime.UtcNow,
+            actor.UserId ?? actor.Id));
+        db.Customers.Remove(customer);
+
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return CustomerDeletionResult.Success;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return CustomerDeletionResult.PreconditionFailed;
+        }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return CustomerDeletionResult.ProtectedReferenceConflict;
+        }
+    }
+
     public static bool ETagMatches(Guid token, string value) =>
         string.Equals($"\"{Convert.ToBase64String(token.ToByteArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_')}\"", value.Trim(), StringComparison.Ordinal);
 
@@ -268,14 +306,14 @@ public sealed class CustomerService(DictatiaDbContext db)
         {
             switch (item.Key)
             {
-                case "label": if (ReadNullableString(item.Value, out var label, errors, item.Key)) values.Label = label; break;
-                case "addressLine1": if (ReadNullableString(item.Value, out var addressLine1, errors, item.Key)) values.AddressLine1 = addressLine1; break;
+                case "label": if (ReadRequiredPatchString(item.Value, out var label, errors, item.Key)) values.Label = label; break;
+                case "addressLine1": if (ReadRequiredPatchString(item.Value, out var addressLine1, errors, item.Key)) values.AddressLine1 = addressLine1; break;
                 case "addressLine2": if (ReadNullableString(item.Value, out var addressLine2, errors, item.Key)) values.AddressLine2 = addressLine2; break;
                 case "addressLine3": if (ReadNullableString(item.Value, out var addressLine3, errors, item.Key)) values.AddressLine3 = addressLine3; break;
                 case "postalCode": if (ReadNullableString(item.Value, out var postalCode, errors, item.Key)) values.PostalCode = postalCode; break;
                 case "locality": if (ReadNullableString(item.Value, out var locality, errors, item.Key)) values.Locality = locality; break;
                 case "province": if (ReadNullableString(item.Value, out var province, errors, item.Key)) values.Province = province; break;
-                case "countryCode": if (ReadString(item.Value, out var countryCode, errors, item.Key, required: true)) values.CountryCode = countryCode; break;
+                case "countryCode": if (ReadNullableString(item.Value, out var countryCode, errors, item.Key)) values.CountryCode = countryCode; break;
                 case "isPrimary": if (ReadBoolean(item.Value, out var isPrimary, errors, item.Key)) values.IsPrimary = isPrimary; break;
                 default: errors[item.Key] = ["The field is not writable."]; break;
             }
@@ -297,6 +335,19 @@ public sealed class CustomerService(DictatiaDbContext db)
         if (node is JsonValue json && json.TryGetValue<string>(out var text)) { value = text; return true; }
         value = null;
         errors[name] = ["The field must be a string or null."];
+        return false;
+    }
+
+    private static bool ReadRequiredPatchString(JsonNode? node, out string value, Dictionary<string, string[]> errors, string name)
+    {
+        if (node is JsonValue json && json.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text))
+        {
+            value = text;
+            return true;
+        }
+
+        value = string.Empty;
+        errors[name] = ["The field is required and cannot be empty."];
         return false;
     }
 
@@ -342,7 +393,11 @@ public sealed class CustomerService(DictatiaDbContext db)
             var input = addresses[index];
             var country = (CustomerNormalization.Optional(input.CountryCode) ?? "ES").ToUpperInvariant();
             if (country.Length != 2 || !CountryCatalog.IsKnown(country)) errors[$"addresses[{index}].countryCode"] = ["Country code is not a known ISO alpha-2 code."];
-            var fields = new[] { ("label", input.Label, 50), ("addressLine1", input.AddressLine1, 50), ("addressLine2", input.AddressLine2, 50), ("addressLine3", input.AddressLine3, 50), ("postalCode", input.PostalCode, 10), ("locality", input.Locality, 50), ("province", input.Province, 50) };
+            var label = CustomerNormalization.Optional(input.Label);
+            var addressLine1 = CustomerNormalization.Optional(input.AddressLine1);
+            if (label is null) errors[$"addresses[{index}].label"] = ["Label is required and must not be empty."];
+            if (addressLine1 is null) errors[$"addresses[{index}].addressLine1"] = ["Address line 1 is required and must not be empty."];
+            var fields = new[] { ("label", label, 80), ("addressLine1", addressLine1, 200), ("addressLine2", CustomerNormalization.Optional(input.AddressLine2), 200), ("addressLine3", CustomerNormalization.Optional(input.AddressLine3), 200), ("postalCode", CustomerNormalization.Optional(input.PostalCode), 32), ("locality", CustomerNormalization.Optional(input.Locality), 120), ("province", CustomerNormalization.Optional(input.Province), 120) };
             foreach (var (name, value, max) in fields)
                 if (value is not null && value.Length > max) errors[$"addresses[{index}].{name}"] = [$"Value is too long."];
             var postal = CustomerNormalization.Optional(input.PostalCode);
@@ -350,7 +405,7 @@ public sealed class CustomerService(DictatiaDbContext db)
             var primary = input.IsPrimary ?? (index == 0);
             if (primary) primaryCount++;
             normalizedAddresses.Add(new NormalizedAddress(
-                CustomerNormalization.Optional(input.Label), CustomerNormalization.Optional(input.AddressLine1), CustomerNormalization.Optional(input.AddressLine2), CustomerNormalization.Optional(input.AddressLine3), postal,
+                label, addressLine1, CustomerNormalization.Optional(input.AddressLine2), CustomerNormalization.Optional(input.AddressLine3), postal,
                 CustomerNormalization.Optional(input.Locality), CustomerNormalization.Optional(input.Province), country, primary));
         }
         if (primaryCount > 1) errors["addresses"] = ["At most one initial address may be primary."];
@@ -370,12 +425,16 @@ public sealed class CustomerService(DictatiaDbContext db)
         var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
         var country = (CustomerNormalization.Optional(request.CountryCode) ?? "ES").ToUpperInvariant();
         if (country.Length != 2 || !CountryCatalog.IsKnown(country)) errors["countryCode"] = ["Country code is not a known ISO alpha-2 code."];
-        var fields = new[] { ("label", request.Label, 50), ("addressLine1", request.AddressLine1, 50), ("addressLine2", request.AddressLine2, 50), ("addressLine3", request.AddressLine3, 50), ("postalCode", request.PostalCode, 10), ("locality", request.Locality, 50), ("province", request.Province, 50) };
+        var label = CustomerNormalization.Optional(request.Label);
+        var addressLine1 = CustomerNormalization.Optional(request.AddressLine1);
+        if (label is null) errors["label"] = ["Label is required and must not be empty."];
+        if (addressLine1 is null) errors["addressLine1"] = ["Address line 1 is required and must not be empty."];
+        var fields = new[] { ("label", label, 80), ("addressLine1", addressLine1, 200), ("addressLine2", CustomerNormalization.Optional(request.AddressLine2), 200), ("addressLine3", CustomerNormalization.Optional(request.AddressLine3), 200), ("postalCode", CustomerNormalization.Optional(request.PostalCode), 32), ("locality", CustomerNormalization.Optional(request.Locality), 120), ("province", CustomerNormalization.Optional(request.Province), 120) };
         foreach (var (name, value, max) in fields)
             if (value is not null && value.Trim().Length > max) errors[name] = ["Value is too long."];
         var postal = CustomerNormalization.Optional(request.PostalCode);
         if (postal is not null && postal.Any(character => !(char.IsLetterOrDigit(character) || character is ' ' or '-'))) errors["postalCode"] = ["Postal code contains invalid characters."];
-        normalized = new NormalizedAddress(CustomerNormalization.Optional(request.Label), CustomerNormalization.Optional(request.AddressLine1), CustomerNormalization.Optional(request.AddressLine2), CustomerNormalization.Optional(request.AddressLine3), postal, CustomerNormalization.Optional(request.Locality), CustomerNormalization.Optional(request.Province), country, request.IsPrimary ?? false);
+        normalized = new NormalizedAddress(label, addressLine1, CustomerNormalization.Optional(request.AddressLine2), CustomerNormalization.Optional(request.AddressLine3), postal, CustomerNormalization.Optional(request.Locality), CustomerNormalization.Optional(request.Province), country, request.IsPrimary ?? false);
         return errors;
     }
 
@@ -410,7 +469,7 @@ public sealed class CustomerService(DictatiaDbContext db)
         public string? PostalCode { get; set; } = address.PostalCode;
         public string? Locality { get; set; } = address.Locality;
         public string? Province { get; set; } = address.Province;
-        public string CountryCode { get; set; } = address.CountryCode;
+        public string? CountryCode { get; set; } = address.CountryCode;
         public bool IsPrimary { get; set; } = address.IsPrimary;
 
         public CreateAddressCommand ToCommand() => new(Label, AddressLine1, AddressLine2, AddressLine3, PostalCode, Locality, Province, CountryCode, IsPrimary);
@@ -435,4 +494,13 @@ public sealed record AddressMutationResult(CustomerAddress? Address, Customer? C
     public static AddressMutationResult PreconditionRequired => new(null, null, false, [], "precondition_required");
     public static AddressMutationResult PreconditionFailed => new(null, null, false, [], "precondition_failed");
     public static AddressMutationResult Conflict(string code) => new(null, null, false, [], code);
+}
+
+public readonly record struct CustomerDeletionResult(string? ConflictCode)
+{
+    public static CustomerDeletionResult Success => new(null);
+    public static CustomerDeletionResult NotFound => new("not_found");
+    public static CustomerDeletionResult PreconditionRequired => new("precondition_required");
+    public static CustomerDeletionResult PreconditionFailed => new("precondition_failed");
+    public static CustomerDeletionResult ProtectedReferenceConflict => new("customer_protected_reference_conflict");
 }

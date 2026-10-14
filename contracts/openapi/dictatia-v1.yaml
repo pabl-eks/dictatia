@@ -1077,6 +1077,38 @@ paths:
           $ref: '#/components/responses/PreconditionRequired'
         '429':
           $ref: '#/components/responses/RateLimited'
+    delete:
+      operationId: deleteCustomer
+      tags: [Customers]
+      summary: Permanently delete a shared customer
+      description: >-
+        Permanently deletes a customer and its owned addresses. This operation
+        is restricted to an active Admin cookie session; Bearer integrations,
+        including credentials with customers.write, cannot delete customers.
+        The customer ETag is required to prevent deleting a stale version.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: The customer and its owned addresses were deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/CustomerConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
 
   /api/v1/customers/{customerId}/addresses:
     get:
@@ -1708,30 +1740,34 @@ components:
     CustomerAddressMergePatch:
       type: object
       additionalProperties: false
+      description: RFC 7396 merge patch. Label and addressLine1 are required on the resulting address and cannot be cleared with null or whitespace. Optional descriptive fields may be cleared with null. The visible City field maps to the technical locality property.
       properties:
         label:
           type: [string, 'null']
-          maxLength: 50
+          maxLength: 80
+          description: Required on the resulting address; null, empty and whitespace-only values are rejected.
         addressLine1:
           type: [string, 'null']
-          maxLength: 50
+          maxLength: 200
+          description: Required on the resulting address; null, empty and whitespace-only values are rejected.
         addressLine2:
           type: [string, 'null']
-          maxLength: 50
+          maxLength: 200
         addressLine3:
           type: [string, 'null']
-          maxLength: 50
+          maxLength: 200
         postalCode:
           type: [string, 'null']
-          maxLength: 10
+          maxLength: 32
         locality:
           type: [string, 'null']
-          maxLength: 50
+          maxLength: 120
+          description: City in the user interface; the API property remains locality.
         province:
           type: [string, 'null']
-          maxLength: 50
+          maxLength: 120
         countryCode:
-          type: string
+          type: [string, 'null']
           pattern: '^[A-Z]{2}$'
         isPrimary:
           type: boolean
@@ -1777,31 +1813,40 @@ components:
     CreateCustomerAddressRequest:
       type: object
       additionalProperties: false
+      description: Label and addressLine1 are required. The visible City field maps to locality; countryCode is optional and defaults to ES when omitted or null.
+      required:
+        - label
+        - addressLine1
       properties:
         label:
-          type: [string, 'null']
-          maxLength: 50
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Required and must contain a non-whitespace character.
         addressLine1:
-          type: [string, 'null']
-          maxLength: 50
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Required and must contain a non-whitespace character.
         addressLine2:
           type: [string, 'null']
-          maxLength: 50
+          maxLength: 200
         addressLine3:
           type: [string, 'null']
-          maxLength: 50
+          maxLength: 200
         postalCode:
           type: [string, 'null']
-          maxLength: 10
+          maxLength: 32
           pattern: '^[A-Za-z0-9 -]*$'
         locality:
           type: [string, 'null']
-          maxLength: 50
+          maxLength: 120
+          description: City in the user interface; the API property remains locality.
         province:
           type: [string, 'null']
-          maxLength: 50
+          maxLength: 120
         countryCode:
-          type: string
+          type: [string, 'null']
           pattern: '^[A-Z]{2}$'
           default: ES
         isPrimary:
@@ -1916,19 +1961,26 @@ components:
           type: string
           format: uuid
         label:
-          type: [string, 'null']
+          type: string
+          maxLength: 80
         addressLine1:
-          type: [string, 'null']
+          type: string
+          maxLength: 200
         addressLine2:
           type: [string, 'null']
+          maxLength: 200
         addressLine3:
           type: [string, 'null']
+          maxLength: 200
         postalCode:
           type: [string, 'null']
+          maxLength: 32
         locality:
           type: [string, 'null']
+          maxLength: 120
         province:
           type: [string, 'null']
+          maxLength: 120
         countryCode:
           type: string
           pattern: '^[A-Z]{2}$'

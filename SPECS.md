@@ -83,17 +83,24 @@ MVP-004 implements the technical authentication and permission infrastructure on
 - The contract defines separate one-time-secret and metadata representations, explicit `401`/`403`/`404`/`409`/`422`/`429` responses, idempotent integration and credential creation semantics and compatibility with the existing cookie-authenticated API. Repeating credential revocation or integration deactivation returns the current safe representation successfully; `409 Conflict` is reserved for real identifier, idempotency-fingerprint or concurrent-state conflicts.
 
 ### M2. Customers and addresses (MVP-005.1)
-MVP-005.1 is approved for planning; its endpoints remain unimplemented until
-the implementation slice receives explicit human authorization.
+MVP-005.1 is implemented incrementally; Slice 3 remains subject to validation and
+human review, and the increment is not yet marked complete.
 
 - Shared Customer CRUD, list, search, filters, stable pagination and
   active/inactive lifecycle, with multiple Address records per customer.
 - Customer fields include legal/trade names, optional general tax identifier and
   required country code, contact fields, notes, UTC timestamps, stable creator /
   modifier attribution and an opaque strong concurrency token.
-- Addresses use ISO alpha-2 country codes, bounded text fields and an optional
-  primary flag with a PostgreSQL partial uniqueness constraint. Customer and
-  address writes are transactional.
+- Addresses require a trimmed `Label` (maximum 80 characters) and
+  `AddressLine1` (maximum 200 characters). `AddressLine2` and `AddressLine3`
+  are optional up to 200 characters, `Locality` (shown as City in the UI) and
+  `Province` are optional up to 120 characters, and `PostalCode` is optional up
+  to 32 characters. `CountryCode` is an optional ISO alpha-2 input that defaults
+  to `ES`; the technical API property remains `locality`.
+- Address records use an optional primary flag with a PostgreSQL partial
+  uniqueness constraint. Customer and address writes are transactional. RFC
+  7396 patches preserve omitted fields, allow optional fields to be cleared,
+  and reject attempts to clear required address fields.
 - Spain uses strict NIF/NIE/CIF validation. Other EU countries use a versioned
   structural catalogue for all 27 member states without non-Spanish national
   check-digit algorithms. Non-EU identifiers receive bounded basic validation;

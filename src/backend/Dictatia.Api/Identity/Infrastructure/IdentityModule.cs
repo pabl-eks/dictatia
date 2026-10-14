@@ -130,6 +130,8 @@ public static class IdentityModule
         services.AddScoped<Dictatia.Api.Customers.Application.CustomerService>();
         services.AddScoped<Dictatia.Api.Customers.Application.CustomerQueryService>();
         services.AddScoped<Dictatia.Api.Customers.Application.ICustomerActorDisplayResolver, CustomerActorDisplayResolver>();
+        services.AddSingleton<Dictatia.Api.Customers.Application.CustomerIdempotencyCleanupService>();
+        services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<Dictatia.Api.Customers.Application.CustomerIdempotencyCleanupService>());
         services.AddSingleton<IIntegrationCredentialSecretService, IntegrationCredentialSecretService>();
         services.AddScoped<IIntegrationCredentialResolver, IntegrationCredentialResolver>();
         services.AddScoped<OtpService>();

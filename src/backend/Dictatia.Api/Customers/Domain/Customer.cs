@@ -192,3 +192,21 @@ public sealed class CustomerCreationOperation
     public DateTime CreatedAtUtc { get; private set; }
     public DateTime ExpiresAtUtc { get; private set; }
 }
+
+public sealed class CustomerDeletionAudit
+{
+    private CustomerDeletionAudit() { }
+
+    public CustomerDeletionAudit(Guid customerId, string legalName, DateTime deletedAtUtc, Guid deletedByUserId)
+    {
+        CustomerId = customerId;
+        LegalName = legalName;
+        DeletedAtUtc = DateTime.SpecifyKind(deletedAtUtc, DateTimeKind.Utc);
+        DeletedByUserId = deletedByUserId;
+    }
+
+    public Guid CustomerId { get; private set; }
+    public string LegalName { get; private set; } = string.Empty;
+    public DateTime DeletedAtUtc { get; private set; }
+    public Guid? DeletedByUserId { get; private set; }
+}
