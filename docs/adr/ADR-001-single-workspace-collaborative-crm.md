@@ -15,7 +15,7 @@ Each self-hosted deployment contains exactly one shared CRM workspace.
 
 - The first successful bootstrap creates the singleton instance and first user atomically; that user receives the Owner/Admin role and public registration closes.
 - Additional users join through Admin-created invitations and the email OTP registration flow defined by [ADR-002](ADR-002-email-otp-invitation-registration.md).
-- MVP roles are Owner/Admin and Member. Active Members may view, create and update shared CRM records. Physical deletion of customers and other protected business entities, user administration and instance settings are Owner/Admin-only. The Customers module explicitly permits Admins, Members and Bearer integrations with `customers.write` to delete customer addresses, subject to its ETag, object-authorization, CSRF and protected-reference rules; this exception does not permit customer deletion.
+- MVP roles are Owner/Admin and Member. Active Members may view, create and update shared CRM records. Physical deletion of customers and other protected business entities, user administration and instance settings are Owner/Admin-only except for explicit resource-level decisions. The Customers module explicitly permits Admins, Members and Bearer integrations with `customers.write` to delete customer addresses, subject to its ETag, object-authorization, CSRF and protected-reference rules; approved MVP-005.2 Commercial Groups use the same active-membership and `customers.write` mutation boundary. These exceptions do not permit customer deletion or grant implicit read access.
 - Customers and contacts belong to the shared workspace, not exclusively to their creators.
 - Creation, modification, responsibility, assignment, visibility and authorization are distinct concepts. Relevant records retain creator, modifier, responsible and confirming-user attribution.
 - An assigned commercial representative expresses responsibility but does not automatically restrict visibility.
@@ -35,6 +35,19 @@ customer's `If-Match` precondition, applies CSRF to cookie requests, checks
 protected references and never cascades into commercial records. The exception
 does not grant customer deletion and `customers.write` does not imply
 `customers.read`.
+
+### MVP-005.2 scope clarification
+
+Commercial Groups are shared Customers-module taxonomy rather than an
+authorization boundary. Active Admins and Members may create, read, update and
+delete groups; Bearer `customers.read` permits reads and Bearer
+`customers.write` permits group mutations and customer assignment, with no new
+scope vocabulary. Cookie mutations require CSRF. Group and customer edits use
+strong ETags, group creation uses a seven-day actor-isolated idempotency key,
+and deleting an assigned group returns `409 commercial_group_in_use` without
+auto-clearing assignments. The normalized-name and migration details are
+defined by the approved MVP-005.2 planning and contract documents; runtime
+implementation remains a separate increment.
 
 ## Consequences
 
@@ -71,7 +84,7 @@ Rejected because record ownership, attribution and authorization choices made fo
 - Do not use OwnerUserId as a universal isolation mechanism.
 - Do not infer authorization from CreatedByUserId, UpdatedByUserId or ResponsibleUserId.
 - Keep Admin-only operations explicit in application use cases and OpenAPI documentation.
-- Record any resource-specific deletion exception explicitly in the owning module's contract and tests. The MVP-005.1 address-deletion exception does not weaken the Admin-only rule for customers or other protected business entities.
+- Record any resource-specific deletion exception explicitly in the owning module's contract and tests. The MVP-005.1 address-deletion and approved MVP-005.2 commercial-group exceptions do not weaken the Admin-only rule for customer deletion or unrelated protected business entities.
 - Test collaboration between different active Members as well as anonymous, inactive, role and integration-permission denials.
 - Use ETag/If-Match or an equivalent version field where collaborative updates could be lost.
 - Do not introduce teams, organizational hierarchies, granular RBAC, real-time collaboration or multi-tenancy without an approved requirement and architectural review.

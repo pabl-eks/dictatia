@@ -1,7 +1,7 @@
 # Dictatia Roadmap
 
 **Status:** Approved plan, incremental execution
-**Updated:** 2026-10-11
+**Updated:** 2026-10-14
 
 Dictatia is delivered through small vertical slices, normally one focused Codex task and one pull request. Completion of an increment never authorizes the next increment automatically; a human review moves only the next selected item to `READY`.
 
@@ -24,7 +24,7 @@ The governing product boundaries remain in [SPECS.md](../../SPECS.md), and techn
 ### MVP essentials
 
 - Single-workspace bootstrap, Admin/Member roles and one-time invitations.
-- Shared customers, contacts, activities and commitments with attribution and concurrency.
+- Shared customers, commercial groups, contacts, activities and commitments with attribution and concurrency.
 - Inbound `IntegrationCredential` records with per-credential permissions and one versioned public API used by the PWA and approved external applications.
 - Manual entry, basic foreground recording, secure audio upload and persistent AI jobs.
 - Editable AI draft and explicit, idempotent confirmation.
@@ -60,9 +60,15 @@ PLAN-001
 
 Features may be split further when review risk warrants it, but may not be silently combined across phase boundaries.
 
+MVP-005.1 Customers and Addresses is complete. MVP-005.2 Commercial Groups
+follows it and is `READY` for implementation; its approved OpenAPI entries are
+staged ahead of runtime and are not release-available until the corresponding
+slices and runtime contract checks pass.
+
 ## Release gates
 
 - The authoritative OpenAPI contract is reviewed before endpoint implementation and matches runtime behavior.
+- Approved staged contract paths are not considered available until runtime implementation and contract checks reconcile them.
 - Active membership, role, integration permission and object access are enforced server-side.
 - Success, validation, failure, collaboration, concurrency and abuse paths are tested.
 - AI output remains an untrusted draft until an authorized user confirms it.

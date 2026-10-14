@@ -14,7 +14,10 @@ info:
     global API conventions. MVP-004 adds Admin-managed inbound integration
     identities and Bearer-authenticated technical-identity verification. CRM
     resource permissions are added only by the increments that introduce those
-    resources.
+    resources. MVP-005.2 adds Commercial Groups and nullable customer group
+    assignment. Its contract entries are prepared ahead of runtime while the
+    approved slices are implemented; clients must not treat those operations
+    as deployed until runtime OpenAPI and endpoint checks pass.
 servers:
   - url: /
     description: Current deployment
@@ -31,6 +34,8 @@ tags:
     description: Administrative integration credentials and technical identity verification
   - name: Customers
     description: Shared customer records and initial addresses
+  - name: CommercialGroups
+    description: Shared commercial groups and customer classification
   - name: Reference
     description: Authenticated reference data used by the application
 paths:
@@ -848,6 +853,222 @@ paths:
           $ref: '#/components/responses/InvitationUnavailable'
         '429':
           $ref: '#/components/responses/RateLimited'
+  /api/v1/commercial-groups:
+    get:
+      operationId: listCommercialGroups
+      tags: [CommercialGroups]
+      summary: List shared commercial groups
+      description: >-
+        Returns the shared commercial-group catalogue after active-membership
+        authorization for cookie callers or the explicit customers.read
+        permission for Bearer callers. A customers.write-only credential does
+        not gain read access; Bearer callers are not required to have an
+        interactive user role.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/CommercialGroupQuery'
+      responses:
+        '200':
+          description: A deterministic page of commercial groups.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommercialGroupListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    post:
+      operationId: createCommercialGroup
+      tags: [CommercialGroups]
+      summary: Create a shared commercial group
+      description: >-
+        Creates a group for an active Admin or Member cookie caller with CSRF,
+        or for a Bearer caller with customers.write. Idempotency-Key is
+        required and is scoped to the actor, operation and canonical payload.
+        A replay never creates a second group; Bearer callers use the
+        permission only and are not required to have an interactive role.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/CommercialGroupIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCommercialGroupRequest'
+      responses:
+        '201':
+          description: The commercial group was created.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommercialGroup'
+        '200':
+          description: The original response was replayed for an identical idempotent request.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommercialGroup'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/CommercialGroupConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/commercial-groups/{groupId}:
+    get:
+      operationId: getCommercialGroup
+      tags: [CommercialGroups]
+      summary: Get a shared commercial group
+      description: >-
+        Returns a group for an active cookie member/admin or a Bearer caller
+        with customers.read. Bearer callers are not required to have an
+        interactive user role.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CommercialGroupId'
+      responses:
+        '200':
+          description: The commercial group.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommercialGroup'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    patch:
+      operationId: updateCommercialGroup
+      tags: [CommercialGroups]
+      summary: Partially update a shared commercial group
+      description: >-
+        Active Admins and Members using cookies require CSRF. Bearer callers
+        require customers.write and no interactive role. If-Match is required
+        and the patch follows RFC 7396 semantics.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CommercialGroupId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/CommercialGroupMergePatch'
+      responses:
+        '200':
+          description: The updated commercial group.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommercialGroup'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/CommercialGroupConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      operationId: deleteCommercialGroup
+      tags: [CommercialGroups]
+      summary: Delete a shared commercial group
+      description: >-
+        Active Admins and Members using cookies require CSRF. Bearer callers
+        require customers.write and no interactive role. If-Match is required.
+        A group with assigned customers is never auto-cleared and returns
+        commercial_group_in_use.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CommercialGroupId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: The unassigned commercial group was deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/CommercialGroupConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /api/v1/customers:
     get:
       operationId: listCustomers
@@ -856,7 +1077,9 @@ paths:
       description: >-
         Returns shared customers after customers.read authorization. Search is
         case- and accent-insensitive and uses deterministic ordering. Results
-        are always bounded by pageSize (maximum 100).
+        are always bounded by pageSize (maximum 100). groupId and
+        withoutGroup are mutually exclusive; withoutGroup selects customers
+        whose commercialGroupId is null.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -869,6 +1092,8 @@ paths:
         - $ref: '#/components/parameters/CustomerProvince'
         - $ref: '#/components/parameters/CustomerCountryCode'
         - $ref: '#/components/parameters/CustomerTaxIdentifier'
+        - $ref: '#/components/parameters/CommercialGroupIdFilter'
+        - $ref: '#/components/parameters/CustomerWithoutGroup'
         - $ref: '#/components/parameters/CustomerSort'
         - $ref: '#/components/parameters/CustomerDirection'
       responses:
@@ -1419,6 +1644,40 @@ components:
         type: string
         minLength: 16
         maxLength: 128
+    CommercialGroupIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated key scoped to the authenticated actor, commercial-group.create operation and canonical request payload. Retained for seven days; concurrent identical requests converge on one group.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+    CommercialGroupId:
+      name: groupId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CommercialGroupQuery:
+      name: query
+      in: query
+      schema:
+        type: string
+        maxLength: 100
+    CommercialGroupIdFilter:
+      name: groupId
+      in: query
+      schema:
+        type: string
+        format: uuid
+    CustomerWithoutGroup:
+      name: withoutGroup
+      in: query
+      schema:
+        type: boolean
+        default: false
     CustomerId:
       name: customerId
       in: path
@@ -1437,7 +1696,7 @@ components:
       name: If-Match
       in: header
       required: false
-      description: Strong ETag of the current customer representation. Required for all customer and address mutations.
+      description: Strong ETag of the current resource representation. Required for all customer, address and commercial-group mutations.
       schema:
         type: string
         minLength: 1
@@ -1552,6 +1811,12 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+    CommercialGroupConflict:
+      description: The commercial group conflicts with an existing normalized name, idempotency fingerprint, assigned customers or concurrent state transition.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
     PayloadTooLarge:
       description: The request body exceeds the maximum accepted size.
       content:
@@ -1640,6 +1905,93 @@ components:
       scheme: bearer
       bearerFormat: dtia_<key-id>.<secret>
   schemas:
+    CommercialGroupListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CommercialGroup'
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+    CommercialGroup:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - description
+        - createdAtUtc
+        - updatedAtUtc
+        - createdByUserId
+        - createdByIntegrationId
+        - updatedByUserId
+        - updatedByIntegrationId
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Display value after trimming Unicode whitespace, collapsing whitespace runs to one ASCII space and applying Unicode NFC; original casing and accents are preserved.
+        description:
+          type: [string, 'null']
+          maxLength: 500
+        createdAtUtc:
+          type: string
+          format: date-time
+        updatedAtUtc:
+          type: string
+          format: date-time
+        createdByUserId:
+          type: [string, 'null']
+          format: uuid
+        createdByIntegrationId:
+          type: [string, 'null']
+          format: uuid
+        updatedByUserId:
+          type: [string, 'null']
+          format: uuid
+        updatedByIntegrationId:
+          type: [string, 'null']
+          format: uuid
+    CreateCommercialGroupRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Required display name. Trim Unicode whitespace, collapse whitespace runs to one ASCII space and apply Unicode NFC before uniqueness checks.
+        description:
+          type: [string, 'null']
+          maxLength: 500
+    CommercialGroupMergePatch:
+      type: object
+      additionalProperties: false
+      description: RFC 7396 merge patch. Omitted properties are preserved; description null clears it. Name cannot be null.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        description:
+          type: [string, 'null']
+          maxLength: 500
     CustomerListResponse:
       type: object
       additionalProperties: false
@@ -1662,7 +2014,7 @@ components:
     CustomerListItem:
       type: object
       additionalProperties: false
-      required: [id, legalName, tradeName, taxIdentifier, taxCountryCode, email, phone, isActive, updatedAtUtc]
+      required: [id, legalName, tradeName, taxIdentifier, taxCountryCode, commercialGroupId, email, phone, isActive, updatedAtUtc]
       properties:
         id:
           type: string
@@ -1676,6 +2028,9 @@ components:
         taxCountryCode:
           type: string
           pattern: '^[A-Z]{2}$'
+        commercialGroupId:
+          type: [string, 'null']
+          format: uuid
         email:
           type: [string, 'null']
         phone:
@@ -1723,6 +2078,10 @@ components:
         taxCountryCode:
           type: string
           pattern: '^[A-Z]{2}$'
+        commercialGroupId:
+          type: [string, 'null']
+          format: uuid
+          description: Omitted preserves the current assignment; null clears it.
         email:
           type: [string, 'null']
           maxLength: 254
@@ -1805,6 +2164,10 @@ components:
         notes:
           type: [string, 'null']
           maxLength: 4000
+        commercialGroupId:
+          type: [string, 'null']
+          format: uuid
+          description: Optional group assignment; null leaves the customer ungrouped.
         addresses:
           type: array
           maxItems: 100
@@ -1861,6 +2224,7 @@ components:
         - tradeName
         - taxIdentifier
         - taxCountryCode
+        - commercialGroupId
         - email
         - phone
         - website
@@ -1890,6 +2254,9 @@ components:
         taxCountryCode:
           type: string
           pattern: '^[A-Z]{2}$'
+        commercialGroupId:
+          type: [string, 'null']
+          format: uuid
         email:
           type: [string, 'null']
           format: email

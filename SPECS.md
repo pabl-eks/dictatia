@@ -14,7 +14,7 @@ Build a small, self-hostable, mobile-first CRM that makes recording customer vis
 6. API-first: the OpenAPI contract is reviewed before implementation; web and external integrations use the same secured API.
 
 ## 1.1 API-first contract and integration rules (mandatory)
-- **Contract-first:** define or update `contracts/openapi/dictatia-v1.yaml` (OpenAPI 3.1) before changing endpoints; review examples, error responses, authorization and backwards compatibility. Keep runtime-generated OpenAPI aligned using CI contract checks.
+- **Contract-first:** define or update `contracts/openapi/dictatia-v1.yaml` (OpenAPI 3.1) before changing endpoints; review examples, error responses, authorization and backwards compatibility. Keep runtime-generated OpenAPI aligned using CI contract checks. During an approved planning and contract-preparation phase, entries may be staged ahead of runtime implementation only when they are explicitly marked unavailable and reconciled before release.
 - **API as product surface:** every core operation available in the UI must have an equivalent documented API workflow; no UI-only business logic or direct browser-to-database access.
 - **Versioning:** use `/api/v1` and an explicit deprecation policy. Preserve existing request/response compatibility within v1; breaking changes require `/api/v2` or a documented migration.
 - **Resource conventions:** stable opaque IDs; consistent ISO 8601 UTC instants; pagination with stable ordering; validated filtering and sort allowlists; explicit null/optional semantics.
@@ -26,7 +26,7 @@ Build a small, self-hostable, mobile-first CRM that makes recording customer vis
 
 ## 2. Users and workflows
 - **Owner/Admin:** atomically bootstraps the instance, invites or deactivates users, manages instance settings and destructive operations, and may work with all shared CRM records.
-- **Member:** views, creates and updates shared customers, contacts, activities and commitments; hard deletion and administrative operations remain restricted to Owner/Admin.
+- **Member:** views, creates and updates shared customers, contacts, activities and commitments; hard deletion and administrative operations remain restricted to Owner/Admin except for explicit resource-level decisions. MVP-005.2 Commercial Groups is an approved shared-taxonomy exception: active Admins and Members may manage groups, and Bearer `customers.write` may mutate them while `customers.read` remains independently required for reads.
 - **Collaboration:** creators, modifiers, responsible users and confirming users are attributed independently from visibility. Record creators do not exclusively own or hide shared CRM records.
 - **Post-visit flow:** select customer → dictate/upload audio → transcribe → extract structured draft → review/edit → confirm → persist visit and proposed commitments.
 - **Manual fallback:** every AI-generated field can be entered/edited manually; provider outage must not prevent manual recording.
@@ -34,7 +34,7 @@ Build a small, self-hostable, mobile-first CRM that makes recording customer vis
 
 ## 3. MVP — acceptance-ready scope
 ### M0. Public API foundation (MVP)
-- Maintain and validate the authoritative OpenAPI 3.1 v1 contract incrementally: each approved increment adds only the operations it implements while preserving the global API conventions; validate the complete MVP surface before release.
+- Maintain and validate the authoritative OpenAPI 3.1 v1 contract incrementally: each implementation increment adds only the operations it implements while preserving the global API conventions. An explicitly marked contract-preparation task may stage approved paths ahead of runtime; validate the complete MVP surface before release.
 - Implement `/api/v1` REST endpoints used by the PWA, including documented pagination/filtering, Problem Details, input validation and authorization.
 - Support inbound integration credentials for external applications: an Admin registers each application as an integration, creates one or more API-key credentials with explicit least-privilege permissions, receives each secret only once, and can revoke credentials. Credentials expire after a required lifetime of 1 to 1,825 days, with a default of 365 days; the lifetime is selected at creation and cannot be changed later. Operational replacement is performed by creating a new credential, configuring the external application and revoking the previous credential. Store only a hash, protect management with interactive Admin authentication, and audit usage without recording secrets.
 - Contract tests ensure runtime responses match OpenAPI; publish a Swagger UI or equivalent in a controlled configuration.
@@ -47,7 +47,7 @@ Build a small, self-hostable, mobile-first CRM that makes recording customer vis
 - OTP delivery uses a minimal `IEmailSender` port with a MailKit SMTP adapter. SMTP configuration and credentials are supplied by deployment environment variables or secret mounts; SMTP provider failures produce generic public responses and are recoverable through a later OTP request without periodic retry infrastructure.
 - OTP verification, user creation, active `MEMBER` membership creation and invitation consumption are one transaction. Invitation and OTP lifecycle data remain auditable, while expiration is derived from stored UTC timestamps and does not require a periodic cleanup process.
 - Authenticated active Members collaborate on shared CRM records. Server-side membership, role and integration-permission checks apply to every protected endpoint and ID-based lookup. Integration credentials never imply a user identity or an administrative role.
-- Physical deletion of customers and other protected business entities, user administration and instance settings are Owner/Admin-only. MVP-005.1 explicitly permits active Admins and Members, plus Bearer integrations with `customers.write`, to delete customer addresses under the Customers contract; this does not permit customer deletion, and `customers.write` does not imply `customers.read`. Deactivation and reactivation rotate the Identity security stamp to invalidate older tickets; protected requests also revalidate active membership and no advanced session-management UI is introduced. Session and credential handling follow platform security recommendations; HTTPS is required for non-local deployments.
+- Physical deletion of customers and other protected business entities, user administration and instance settings are Owner/Admin-only. MVP-005.1 explicitly permits active Admins and Members, plus Bearer integrations with `customers.write`, to delete customer addresses under the Customers contract; approved MVP-005.2 also permits those active actors to manage Commercial Groups through the Customers contract. Neither exception permits customer deletion, and `customers.write` does not imply `customers.read`. Deactivation and reactivation rotate the Identity security stamp to invalidate older tickets; protected requests also revalidate active membership and no advanced session-management UI is introduced. Session and credential handling follow platform security recommendations; HTTPS is required for non-local deployments.
 
 Password lifecycle and account recovery are approved as extension `MVP-003.1`, without reopening the completed MVP-003 acceptance criteria. `POST /api/v1/auth/password-recovery/request` uses a six-digit SMTP OTP on the normal application URL; `POST /api/v1/auth/password-recovery/confirm` consumes it once; and `POST /api/v1/auth/password/change` requires the current password from an authenticated session. No secret is placed in a URL, referrer, log or response. For syntactically valid email requests, the service returns the exact generic `202 Accepted` response when within the interval and quotas, or the same `429`/`rate_limited`/bounded `Retry-After` semantics for every email state when limits are exhausted. Confirmation does not require `Idempotency-Key`; PostgreSQL locks, constraints and transactions guarantee single use. All authenticated cookie requests use centralized security-stamp and active-membership validation, and successful reset, change, deactivation or reactivation invalidates older tickets. No post-change notification, MFA, OAuth/OIDC, password history or new infrastructure is included.
 
@@ -83,8 +83,8 @@ MVP-004 implements the technical authentication and permission infrastructure on
 - The contract defines separate one-time-secret and metadata representations, explicit `401`/`403`/`404`/`409`/`422`/`429` responses, idempotent integration and credential creation semantics and compatibility with the existing cookie-authenticated API. Repeating credential revocation or integration deactivation returns the current safe representation successfully; `409 Conflict` is reserved for real identifier, idempotency-fingerprint or concurrent-state conflicts.
 
 ### M2. Customers and addresses (MVP-005.1)
-MVP-005.1 is implemented incrementally; Slice 3 remains subject to validation and
-human review, and the increment is not yet marked complete.
+MVP-005.1 is complete. MVP-005.2 Commercial Groups is a separate increment
+approved for implementation; its runtime work has not started.
 
 - Shared Customer CRUD, list, search, filters, stable pagination and
   active/inactive lifecycle, with multiple Address records per customer.
@@ -117,6 +117,33 @@ human review, and the increment is not yet marked complete.
 - Text search uses PostgreSQL `pg_trgm` and `unaccent`, provisioned by the EF
   migration before dependent indexes. The responsive PWA consumes the same
   versioned API as external clients.
+
+### M2.0. Commercial Groups (MVP-005.2)
+MVP-005.2 is approved for implementation. Slice 1 has not started, and its
+OpenAPI entries are prepared ahead of runtime endpoints; they are not a claim
+that the operations are currently available.
+
+- A Commercial Group has a required name and optional description. The display
+  name trims Unicode whitespace, collapses each whitespace run to one ASCII
+  space and applies Unicode NFC while preserving casing and accents. Uniqueness
+  uses invariant uppercase of that normalized display value; accents remain
+  significant and locale/collation do not affect the result.
+- A customer belongs to zero or one group through nullable `commercialGroupId`;
+  a group may contain many customers. Assignment, replacement and clearing use
+  the existing customer create and Merge Patch flows and customer ETags.
+- Active Admins and Members may create, read, update and delete groups. Cookie
+  mutations require CSRF. Bearer `customers.read` permits group reads and
+  Bearer `customers.write` permits group mutations and customer assignment;
+  neither scope implies the other, and groups are not an authorization boundary.
+- Deleting an assigned group returns `409 Conflict` with
+  `commercial_group_in_use` and never auto-clears customer assignments.
+  Group creation requires an actor-isolated seven-day `Idempotency-Key`, and
+  concurrent identical requests converge on one group.
+- Slice 1 owns the group lifecycle and its idempotency persistence. Slice 2
+  owns the separate nullable customer foreign-key/index migration and filters
+  (`groupId` and mutually exclusive `withoutGroup`). Hierarchies, many-to-many
+  membership, group-specific authorization, import and AI assignment remain
+  out of scope.
 
 ### M2.1. Contacts (subsequent increment)
 - Contact CRUD and customer association remain planned future functionality;
@@ -216,10 +243,10 @@ A module may use folders rather than separate assemblies until an enforced bound
 `ITranscriptionService`, `IVisitExtractionService`, `IEmbeddingService` (V2); typed request/response contracts, timeouts, cancellation, error classification, retry policy and explicit provider selection. Schema validation occurs in Application; never trust model-produced customer IDs or tool instructions.
 
 ### Data and provenance
-Core tables: Instance, Users, Memberships, Invitations, OtpChallenges, PasswordRecoveryChallenges, Integrations, IntegrationCredentials, Customers, Contacts, Activities, ActivityContacts, Commitments, Recordings, AIJobs and AIAnalyses. Use one singleton Instance record; do not add a speculative WorkspaceId to every business table. Include UUID keys, creator/modifier/responsible-user attribution as applicable, timestamps, concurrency tokens and required FK/indexes. Integration creator references must be nullable and must not cascade authentication state from the creator user. Integration credentials require an immutable expiration selected at creation between 1 and 1,825 days, defaulting to 365 days. Store only credential hashes and bounded lifecycle metadata; never persist a recoverable API-key secret. Persist only the scoped idempotency data needed for integration and credential creation; no rotation-specific state or `LastUsedAtUtc` is required. Invitations retain normalized email, expiration, closure, revocation and consumption timestamps plus creator attribution; public lifecycle state is derived rather than stored as a status enum. OtpChallenges and PasswordRecoveryChallenges retain only protected purpose-bound digests, bounded attempt/delivery metadata and lifecycle timestamps; challenge state is derived from those values. Enforce one open invitation per normalized email, one active OTP per invitation and one active recovery challenge per normalized email with partial unique indexes, normalized-email locking and transactional state changes; derive expiration from UTC timestamps rather than a periodic expiration worker. Keep AI drafts separate from confirmed activities and record the confirming user. AIAnalyses stores model, prompt version, schema version and source references. Use soft deletion only where retention/business requirements justify it; otherwise use explicit cascade/restrict rules.
+Core tables: Instance, Users, Memberships, Invitations, OtpChallenges, PasswordRecoveryChallenges, Integrations, IntegrationCredentials, Customers, CommercialGroups, CommercialGroupCreationOperations, Contacts, Activities, ActivityContacts, Commitments, Recordings, AIJobs and AIAnalyses. Use one singleton Instance record; do not add a speculative WorkspaceId to every business table. Include UUID keys, creator/modifier/responsible-user attribution as applicable, timestamps, concurrency tokens and required FK/indexes. Integration creator references must be nullable and must not cascade authentication state from the creator user. Integration credentials require an immutable expiration selected at creation between 1 and 1,825 days, defaulting to 365 days. Store only credential hashes and bounded lifecycle metadata; never persist a recoverable API-key secret. Persist only the scoped idempotency data needed for integration, credential, customer and commercial-group creation; no rotation-specific state or `LastUsedAtUtc` is required. Invitations retain normalized email, expiration, closure, revocation and consumption timestamps plus creator attribution; public lifecycle state is derived rather than stored as a status enum. OtpChallenges and PasswordRecoveryChallenges retain only protected purpose-bound digests, bounded attempt/delivery metadata and lifecycle timestamps; challenge state is derived from those values. Enforce one open invitation per normalized email, one active OTP per invitation and one active recovery challenge per normalized email with partial unique indexes, normalized-email locking and transactional state changes; derive expiration from UTC timestamps rather than a periodic expiration worker. Commercial-group names use a unique normalized value; the customer group foreign key is nullable and restricts deletion. Keep AI drafts separate from confirmed activities and record the confirming user. AIAnalyses stores model, prompt version, schema version and source references. Use soft deletion only where retention/business requirements justify it; otherwise use explicit cascade/restrict rules.
 
 ### API outline (indicative)
-`/api/v1/customers`, `/api/v1/customers/{id}/contacts`, `/api/v1/activities`, `/api/v1/commitments`, `/api/v1/recordings`, `/api/v1/ai-jobs/{id}`, `/api/v1/ai-drafts/{id}/confirm`, `/api/v1/calendar`, `/api/v1/map`. Document request/response schemas, paging and problem details in OpenAPI before implementation.
+`/api/v1/customers`, `/api/v1/customers/{id}/contacts`, `/api/v1/commercial-groups`, `/api/v1/activities`, `/api/v1/commitments`, `/api/v1/recordings`, `/api/v1/ai-jobs/{id}`, `/api/v1/ai-drafts/{id}/confirm`, `/api/v1/calendar`, `/api/v1/map`. Document request/response schemas, paging and problem details in OpenAPI before implementation.
 
 ## 7. Security, privacy and AI threat model
 - Align with OWASP Top 10 (web), OWASP API Security Top 10 and ASVS as verification checklist; use OWASP LLM Top 10 for AI-specific risks. Review against current published versions during implementation.
@@ -251,9 +278,11 @@ Not in MVP: Kubernetes, microservices, message broker, event sourcing, CQRS fram
 2. MVP-005.1 Customers and Addresses CRUD, shared collaboration, fiscal rules,
    attribution, role/scope and concurrency tests; Contacts follow in a separate
    increment.
-3. Activities/calendar timeline and map.
-4. AI transcription/extraction draft with fake provider, then real adapter.
-5. Upload hardening, privacy controls, end-to-end workflow and release checks.
+3. MVP-005.2 Commercial Groups lifecycle, customer assignment/filtering and
+   responsive management UI, after explicit decision reconciliation.
+4. Activities/calendar timeline and map.
+5. AI transcription/extraction draft with fake provider, then real adapter.
+6. Upload hardening, privacy controls, end-to-end workflow and release checks.
 
 ## 12. Open product decisions
 - Final project name and trademark/domain availability.
@@ -267,6 +296,7 @@ Not in MVP: Kubernetes, microservices, message broker, event sourcing, CQRS fram
 ### MVP — contract and external access
 - Contract-first OpenAPI 3.1; `/api/v1`; first-party PWA is an API consumer.
 - MVP-004 establishes inbound Bearer credentials and per-credential permission evaluation. Customer, contact, activity, recording and AI operations become available to integration credentials only in the increments that introduce those resources; explicit human confirmation remains interactive-only and cannot be performed by an integration credential.
+- MVP-005.2 adds the commercial-group lifecycle and nullable customer assignment/filter contract. The approved entries are staged ahead of runtime implementation and are unavailable until the corresponding slices and runtime contract checks pass.
 - Deterministic errors, pagination, validation, idempotent retries for critical creates, API contract and authorization tests.
 
 ### V1 — outbound integrations
