@@ -11,6 +11,19 @@ public static class CustomerNormalization
     public static string NormalizeLegalName(string value) =>
         Regex.Replace(value.Trim().ToUpperInvariant(), "\\s+", " ", RegexOptions.CultureInvariant);
 
+    public static string? NormalizeSearchValue(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var formD = value.Trim().ToUpperInvariant().Normalize(NormalizationForm.FormD);
+        var builder = new StringBuilder(formD.Length);
+        foreach (var character in formD)
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(character) != UnicodeCategory.NonSpacingMark) builder.Append(character);
+        }
+
+        return Regex.Replace(builder.ToString().Normalize(NormalizationForm.FormC), "\\s+", " ", RegexOptions.CultureInvariant);
+    }
+
     public static string? NormalizeTaxIdentifier(string? value, string countryCode)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;

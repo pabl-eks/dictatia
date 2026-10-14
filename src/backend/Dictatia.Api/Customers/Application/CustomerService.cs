@@ -3,6 +3,7 @@ using Dictatia.Api.Customers.Domain;
 using Dictatia.Api.Identity.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using System.Text.Json.Nodes;
 
 namespace Dictatia.Api.Customers.Application;
 
@@ -51,7 +52,7 @@ public sealed class CustomerService(DictatiaDbContext db)
                 customer.Addresses.Add(entity);
             }
             db.Customers.Add(customer);
-            db.CustomerCreationOperations.Add(new CustomerCreationOperation(actor.Kind, actor.Id, idempotencyKey, fingerprint, customer.Id, now));
+            db.CustomerCreationOperations.Add(new CustomerCreationOperation(actor.Kind, actor.Id, "customer.create", idempotencyKey, fingerprint, customer.Id, null, null, now));
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return (new CustomerCreateResult(customer, false), [], null);
@@ -74,6 +75,238 @@ public sealed class CustomerService(DictatiaDbContext db)
 
     public Task<Customer?> GetAsync(Guid id, CancellationToken cancellationToken) =>
         db.Customers.Include(customer => customer.Addresses).SingleOrDefaultAsync(customer => customer.Id == id, cancellationToken);
+
+    public async Task<MutationResult> UpdateAsync(Guid id, JsonObject patch, CustomerActor actor, string? ifMatch, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(ifMatch)) return MutationResult.PreconditionRequired;
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var customer = await db.Customers.Include(item => item.Addresses).SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+        if (customer is null) return MutationResult.NotFound;
+        if (!ETagMatches(customer.ConcurrencyToken, ifMatch)) return MutationResult.PreconditionFailed;
+
+        var values = new CustomerPatchValues(customer);
+        var errors = ApplyCustomerPatch(values, patch);
+        if (errors.Count > 0) return new MutationResult(null, errors, null);
+        var validation = Validate(values, out var normalized);
+        if (validation.Count > 0) return new MutationResult(null, validation, null);
+        if (values.EqualsCurrent(customer))
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return new MutationResult(customer, [], null);
+        }
+
+        customer.ApplyUpdate(normalized.LegalName!, normalized.TradeName, normalized.TaxIdentifier,
+            normalized.TaxCountryCode!, normalized.NormalizedTaxIdentifier, normalized.Email, normalized.Phone,
+            normalized.Website, normalized.Notes, values.IsActive, DateTime.UtcNow, actor.UserId, actor.IntegrationId);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return new MutationResult(customer, [], null);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return MutationResult.PreconditionFailed;
+        }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return new MutationResult(null, [], "customer_fiscal_identity_conflict");
+        }
+    }
+
+    public async Task<AddressMutationResult> CreateAddressAsync(Guid customerId, CreateAddressCommand request, CustomerActor actor,
+        string? ifMatch, string idempotencyKey, string fingerprint, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(ifMatch)) return AddressMutationResult.PreconditionRequired;
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var customer = await LockCustomerAsync(customerId, cancellationToken);
+        if (customer is null) return AddressMutationResult.NotFound;
+        await db.Entry(customer).Collection(item => item.Addresses).LoadAsync(cancellationToken);
+        var existingOperation = await db.CustomerCreationOperations.SingleOrDefaultAsync(item =>
+            item.ActorKind == actor.Kind && item.ActorId == actor.Id && item.Operation == "address.create" &&
+            item.TargetCustomerId == customerId && item.IdempotencyKey == idempotencyKey, cancellationToken);
+        if (existingOperation is not null && existingOperation.ExpiresAtUtc > DateTime.UtcNow)
+        {
+            if (!string.Equals(existingOperation.RequestFingerprint, fingerprint, StringComparison.Ordinal)) return AddressMutationResult.Conflict("customer_idempotency_conflict");
+            var replayAddress = existingOperation.AddressId is { } addressId ? customer.Addresses.SingleOrDefault(item => item.Id == addressId) : null;
+            if (replayAddress is null) return AddressMutationResult.Conflict("address_idempotency_conflict");
+            await transaction.CommitAsync(cancellationToken);
+            return new AddressMutationResult(replayAddress, customer, true, [], null);
+        }
+        if (existingOperation is not null) db.CustomerCreationOperations.Remove(existingOperation);
+
+        if (!ETagMatches(customer.ConcurrencyToken, ifMatch)) return AddressMutationResult.PreconditionFailed;
+        var errors = ValidateAddress(request, out var normalized);
+        if (errors.Count > 0) return new AddressMutationResult(null, null, false, errors, null);
+        if (normalized.IsPrimary)
+            foreach (var address in customer.Addresses.Where(item => item.IsPrimary)) address.ApplyUpdate(address.Label, address.AddressLine1, address.AddressLine2, address.AddressLine3, address.PostalCode, address.Locality, address.Province, address.CountryCode, false, DateTime.UtcNow, actor.UserId, actor.IntegrationId);
+
+        var entity = new CustomerAddress(customerId, normalized.Label, normalized.AddressLine1, normalized.AddressLine2, normalized.AddressLine3,
+            normalized.PostalCode, normalized.Locality, normalized.Province, normalized.CountryCode!, normalized.IsPrimary,
+            DateTime.UtcNow, actor.UserId, actor.IntegrationId);
+        db.CustomerAddresses.Add(entity);
+        customer.Touch(DateTime.UtcNow, actor.UserId, actor.IntegrationId);
+        db.CustomerCreationOperations.Add(new CustomerCreationOperation(actor.Kind, actor.Id, "address.create", idempotencyKey,
+            fingerprint, customerId, customerId, entity.Id, DateTime.UtcNow));
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return new AddressMutationResult(entity, customer, false, [], null);
+        }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return AddressMutationResult.Conflict("address_primary_conflict");
+        }
+    }
+
+    public async Task<AddressMutationResult> UpdateAddressAsync(Guid customerId, Guid addressId, JsonObject patch, CustomerActor actor,
+        string? ifMatch, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(ifMatch)) return AddressMutationResult.PreconditionRequired;
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var customer = await LockCustomerAsync(customerId, cancellationToken);
+        if (customer is null) return AddressMutationResult.NotFound;
+        await db.Entry(customer).Collection(item => item.Addresses).LoadAsync(cancellationToken);
+        if (!ETagMatches(customer.ConcurrencyToken, ifMatch)) return AddressMutationResult.PreconditionFailed;
+        var address = customer.Addresses.SingleOrDefault(item => item.Id == addressId);
+        if (address is null) return AddressMutationResult.NotFound;
+        var values = new AddressPatchValues(address);
+        var errors = ApplyAddressPatch(values, patch);
+        if (errors.Count > 0) return new AddressMutationResult(null, null, false, errors, null);
+        var validation = ValidateAddress(values.ToCommand(), out var normalized);
+        if (validation.Count > 0) return new AddressMutationResult(null, null, false, validation, null);
+        if (values.EqualsCurrent(address))
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return new AddressMutationResult(address, customer, false, [], null);
+        }
+        if (normalized.IsPrimary)
+            foreach (var other in customer.Addresses.Where(item => item.Id != address.Id && item.IsPrimary)) other.ApplyUpdate(other.Label, other.AddressLine1, other.AddressLine2, other.AddressLine3, other.PostalCode, other.Locality, other.Province, other.CountryCode, false, DateTime.UtcNow, actor.UserId, actor.IntegrationId);
+        address.ApplyUpdate(normalized.Label, normalized.AddressLine1, normalized.AddressLine2, normalized.AddressLine3, normalized.PostalCode,
+            normalized.Locality, normalized.Province, normalized.CountryCode!, normalized.IsPrimary, DateTime.UtcNow, actor.UserId, actor.IntegrationId);
+        customer.Touch(DateTime.UtcNow, actor.UserId, actor.IntegrationId);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return new AddressMutationResult(address, customer, false, [], null);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return AddressMutationResult.PreconditionFailed;
+        }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return AddressMutationResult.Conflict("address_primary_conflict");
+        }
+    }
+
+    public async Task<AddressMutationResult> DeleteAddressAsync(Guid customerId, Guid addressId, CustomerActor actor,
+        string? ifMatch, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(ifMatch)) return AddressMutationResult.PreconditionRequired;
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var customer = await LockCustomerAsync(customerId, cancellationToken);
+        if (customer is null) return AddressMutationResult.NotFound;
+        await db.Entry(customer).Collection(item => item.Addresses).LoadAsync(cancellationToken);
+        if (!ETagMatches(customer.ConcurrencyToken, ifMatch)) return AddressMutationResult.PreconditionFailed;
+        var address = customer.Addresses.SingleOrDefault(item => item.Id == addressId);
+        if (address is null) return AddressMutationResult.NotFound;
+        db.CustomerAddresses.Remove(address);
+        customer.Touch(DateTime.UtcNow, actor.UserId, actor.IntegrationId);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return new AddressMutationResult(null, customer, false, [], null);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return AddressMutationResult.PreconditionFailed;
+        }
+    }
+
+    public static bool ETagMatches(Guid token, string value) =>
+        string.Equals($"\"{Convert.ToBase64String(token.ToByteArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_')}\"", value.Trim(), StringComparison.Ordinal);
+
+    private async Task<Customer?> LockCustomerAsync(Guid customerId, CancellationToken cancellationToken) =>
+        await db.Customers.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"Customers\" WHERE \"Id\" = {customerId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
+
+    private static Dictionary<string, string[]> ApplyCustomerPatch(CustomerPatchValues values, JsonObject patch)
+    {
+        var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        foreach (var item in patch)
+        {
+            switch (item.Key)
+            {
+                case "legalName": if (ReadString(item.Value, out var legalName, errors, item.Key, required: true)) values.LegalName = legalName; break;
+                case "tradeName": if (ReadNullableString(item.Value, out var tradeName, errors, item.Key)) values.TradeName = tradeName; break;
+                case "taxIdentifier": if (ReadNullableString(item.Value, out var taxIdentifier, errors, item.Key)) values.TaxIdentifier = taxIdentifier; break;
+                case "taxCountryCode": if (ReadString(item.Value, out var taxCountryCode, errors, item.Key, required: true)) values.TaxCountryCode = taxCountryCode; break;
+                case "email": if (ReadNullableString(item.Value, out var email, errors, item.Key)) values.Email = email; break;
+                case "phone": if (ReadNullableString(item.Value, out var phone, errors, item.Key)) values.Phone = phone; break;
+                case "website": if (ReadNullableString(item.Value, out var website, errors, item.Key)) values.Website = website; break;
+                case "notes": if (ReadNullableString(item.Value, out var notes, errors, item.Key)) values.Notes = notes; break;
+                case "isActive": if (ReadBoolean(item.Value, out var isActive, errors, item.Key)) values.IsActive = isActive; break;
+                default: errors[item.Key] = ["The field is not writable."]; break;
+            }
+        }
+        return errors;
+    }
+
+    private static Dictionary<string, string[]> ApplyAddressPatch(AddressPatchValues values, JsonObject patch)
+    {
+        var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        foreach (var item in patch)
+        {
+            switch (item.Key)
+            {
+                case "label": if (ReadNullableString(item.Value, out var label, errors, item.Key)) values.Label = label; break;
+                case "addressLine1": if (ReadNullableString(item.Value, out var addressLine1, errors, item.Key)) values.AddressLine1 = addressLine1; break;
+                case "addressLine2": if (ReadNullableString(item.Value, out var addressLine2, errors, item.Key)) values.AddressLine2 = addressLine2; break;
+                case "addressLine3": if (ReadNullableString(item.Value, out var addressLine3, errors, item.Key)) values.AddressLine3 = addressLine3; break;
+                case "postalCode": if (ReadNullableString(item.Value, out var postalCode, errors, item.Key)) values.PostalCode = postalCode; break;
+                case "locality": if (ReadNullableString(item.Value, out var locality, errors, item.Key)) values.Locality = locality; break;
+                case "province": if (ReadNullableString(item.Value, out var province, errors, item.Key)) values.Province = province; break;
+                case "countryCode": if (ReadString(item.Value, out var countryCode, errors, item.Key, required: true)) values.CountryCode = countryCode; break;
+                case "isPrimary": if (ReadBoolean(item.Value, out var isPrimary, errors, item.Key)) values.IsPrimary = isPrimary; break;
+                default: errors[item.Key] = ["The field is not writable."]; break;
+            }
+        }
+        return errors;
+    }
+
+    private static bool ReadString(JsonNode? node, out string value, Dictionary<string, string[]> errors, string name, bool required)
+    {
+        if (node is JsonValue json && json.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text)) { value = text; return true; }
+        value = string.Empty;
+        errors[name] = [required ? "The field is required and must be a string." : "The field must be a string."];
+        return false;
+    }
+
+    private static bool ReadNullableString(JsonNode? node, out string? value, Dictionary<string, string[]> errors, string name)
+    {
+        if (node is null || node.GetValueKind() == System.Text.Json.JsonValueKind.Null) { value = null; return true; }
+        if (node is JsonValue json && json.TryGetValue<string>(out var text)) { value = text; return true; }
+        value = null;
+        errors[name] = ["The field must be a string or null."];
+        return false;
+    }
+
+    private static bool ReadBoolean(JsonNode? node, out bool value, Dictionary<string, string[]> errors, string name)
+    {
+        if (node is JsonValue json && json.TryGetValue<bool>(out value)) return true;
+        value = false;
+        errors[name] = ["The field must be a boolean."];
+        return false;
+    }
 
     private static Dictionary<string, string[]> Validate(CreateCustomerCommand request, out NormalizedCustomer normalized)
     {
@@ -127,4 +360,79 @@ public sealed class CustomerService(DictatiaDbContext db)
 
     private sealed record NormalizedCustomer(string? LegalName, string? TradeName, string? TaxIdentifier, string? TaxCountryCode, string? NormalizedTaxIdentifier, string? Email, string? Phone, string? Website, string? Notes, IReadOnlyList<NormalizedAddress> Addresses);
     private sealed record NormalizedAddress(string? Label, string? AddressLine1, string? AddressLine2, string? AddressLine3, string? PostalCode, string? Locality, string? Province, string? CountryCode, bool IsPrimary);
+
+    private static Dictionary<string, string[]> Validate(CustomerPatchValues values, out NormalizedCustomer normalized) =>
+        Validate(new CreateCustomerCommand(values.LegalName, values.TradeName, values.TaxIdentifier, values.TaxCountryCode,
+            values.Email, values.Phone, values.Website, values.Notes, null), out normalized);
+
+    private static Dictionary<string, string[]> ValidateAddress(CreateAddressCommand request, out NormalizedAddress normalized)
+    {
+        var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        var country = (CustomerNormalization.Optional(request.CountryCode) ?? "ES").ToUpperInvariant();
+        if (country.Length != 2 || !CountryCatalog.IsKnown(country)) errors["countryCode"] = ["Country code is not a known ISO alpha-2 code."];
+        var fields = new[] { ("label", request.Label, 50), ("addressLine1", request.AddressLine1, 50), ("addressLine2", request.AddressLine2, 50), ("addressLine3", request.AddressLine3, 50), ("postalCode", request.PostalCode, 10), ("locality", request.Locality, 50), ("province", request.Province, 50) };
+        foreach (var (name, value, max) in fields)
+            if (value is not null && value.Trim().Length > max) errors[name] = ["Value is too long."];
+        var postal = CustomerNormalization.Optional(request.PostalCode);
+        if (postal is not null && postal.Any(character => !(char.IsLetterOrDigit(character) || character is ' ' or '-'))) errors["postalCode"] = ["Postal code contains invalid characters."];
+        normalized = new NormalizedAddress(CustomerNormalization.Optional(request.Label), CustomerNormalization.Optional(request.AddressLine1), CustomerNormalization.Optional(request.AddressLine2), CustomerNormalization.Optional(request.AddressLine3), postal, CustomerNormalization.Optional(request.Locality), CustomerNormalization.Optional(request.Province), country, request.IsPrimary ?? false);
+        return errors;
+    }
+
+    private sealed class CustomerPatchValues(Customer customer)
+    {
+        public string LegalName { get; set; } = customer.LegalName;
+        public string? TradeName { get; set; } = customer.TradeName;
+        public string? TaxIdentifier { get; set; } = customer.TaxIdentifier;
+        public string TaxCountryCode { get; set; } = customer.TaxCountryCode;
+        public string? Email { get; set; } = customer.Email;
+        public string? Phone { get; set; } = customer.Phone;
+        public string? Website { get; set; } = customer.Website;
+        public string? Notes { get; set; } = customer.Notes;
+        public bool IsActive { get; set; } = customer.IsActive;
+
+        public bool EqualsCurrent(Customer value) => string.Equals(value.LegalName, CustomerNormalization.Optional(LegalName), StringComparison.Ordinal) &&
+            string.Equals(value.TradeName, CustomerNormalization.Optional(TradeName), StringComparison.Ordinal) &&
+            string.Equals(value.TaxIdentifier, CustomerNormalization.Optional(TaxIdentifier), StringComparison.Ordinal) &&
+            string.Equals(value.TaxCountryCode, (CustomerNormalization.Optional(TaxCountryCode) ?? "ES").ToUpperInvariant(), StringComparison.Ordinal) &&
+            string.Equals(value.Email, CustomerNormalization.Optional(Email), StringComparison.Ordinal) &&
+            string.Equals(value.Phone, CustomerNormalization.Optional(Phone), StringComparison.Ordinal) &&
+            string.Equals(value.Website, CustomerNormalization.Optional(Website), StringComparison.Ordinal) &&
+            string.Equals(value.Notes, CustomerNormalization.Optional(Notes), StringComparison.Ordinal) && value.IsActive == IsActive;
+    }
+
+    private sealed class AddressPatchValues(CustomerAddress address)
+    {
+        public string? Label { get; set; } = address.Label;
+        public string? AddressLine1 { get; set; } = address.AddressLine1;
+        public string? AddressLine2 { get; set; } = address.AddressLine2;
+        public string? AddressLine3 { get; set; } = address.AddressLine3;
+        public string? PostalCode { get; set; } = address.PostalCode;
+        public string? Locality { get; set; } = address.Locality;
+        public string? Province { get; set; } = address.Province;
+        public string CountryCode { get; set; } = address.CountryCode;
+        public bool IsPrimary { get; set; } = address.IsPrimary;
+
+        public CreateAddressCommand ToCommand() => new(Label, AddressLine1, AddressLine2, AddressLine3, PostalCode, Locality, Province, CountryCode, IsPrimary);
+        public bool EqualsCurrent(CustomerAddress value) => string.Equals(value.Label, CustomerNormalization.Optional(Label), StringComparison.Ordinal) &&
+            string.Equals(value.AddressLine1, CustomerNormalization.Optional(AddressLine1), StringComparison.Ordinal) && string.Equals(value.AddressLine2, CustomerNormalization.Optional(AddressLine2), StringComparison.Ordinal) &&
+            string.Equals(value.AddressLine3, CustomerNormalization.Optional(AddressLine3), StringComparison.Ordinal) && string.Equals(value.PostalCode, CustomerNormalization.Optional(PostalCode), StringComparison.Ordinal) &&
+            string.Equals(value.Locality, CustomerNormalization.Optional(Locality), StringComparison.Ordinal) && string.Equals(value.Province, CustomerNormalization.Optional(Province), StringComparison.Ordinal) &&
+            string.Equals(value.CountryCode, (CustomerNormalization.Optional(CountryCode) ?? "ES").ToUpperInvariant(), StringComparison.Ordinal) && value.IsPrimary == IsPrimary;
+    }
+}
+
+public sealed record MutationResult(Customer? Customer, Dictionary<string, string[]> Errors, string? ConflictCode)
+{
+    public static MutationResult NotFound => new(null, [], "not_found");
+    public static MutationResult PreconditionRequired => new(null, [], "precondition_required");
+    public static MutationResult PreconditionFailed => new(null, [], "precondition_failed");
+}
+
+public sealed record AddressMutationResult(CustomerAddress? Address, Customer? Customer, bool Replayed, Dictionary<string, string[]> Errors, string? ConflictCode)
+{
+    public static AddressMutationResult NotFound => new(null, null, false, [], "not_found");
+    public static AddressMutationResult PreconditionRequired => new(null, null, false, [], "precondition_required");
+    public static AddressMutationResult PreconditionFailed => new(null, null, false, [], "precondition_failed");
+    public static AddressMutationResult Conflict(string code) => new(null, null, false, [], code);
 }

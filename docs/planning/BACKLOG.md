@@ -193,7 +193,7 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 - **Excludes:** Groups (MVP-005.2), CSV import, contacts, activities, semantic search, edit locks, full history and soft-delete framework.
 - **Security/tests:** Members create/read/update shared customers; customer deletion remains Admin-only. Admins, Members and Bearer integrations with explicit `customers.write` may delete addresses, subject to `If-Match`, object authorization, CSRF for cookies and protected-reference checks. `customers.read` remains independent from write access. Validate strict Spanish fiscal algorithms, structural rules for all other EU countries, basic non-EU validation, bounds, search/sorts, same-address filters, atomic address changes, cross-creator collaboration, stale ETag, idempotency and duplicate suggestions. EF migrations must provision `pg_trgm` and `unaccent` before dependent objects.
 - **Acceptance/demo:** Member B reads and updates a customer created by Member A; a stale edit is rejected; customer and address writes are atomic; fiscal uniqueness and authorization are enforced server-side; customer deletion is impossible through Bearer; address deletion follows the approved exception; all criteria are covered by the slice test plan.
-- **Detailed plan:** [MVP-005.1 — Customers and Addresses](MVP-005.1-CUSTOMERS-ADDRESSES.md). Slice 1 is `DONE`; Slice 2 and later capabilities remain out of scope. MVP-005 remains `IN_PROGRESS`.
+- **Detailed plan:** [MVP-005.1 — Customers and Addresses](MVP-005.1-CUSTOMERS-ADDRESSES.md). Slice 1 and Slice 2 are `DONE`; Slice 3 remains out of scope. MVP-005 remains `IN_PROGRESS`.
 - **Dependencies:** MVP-004.
 - **Commit:** `feat(customers): add shared customer management`
 
@@ -352,3 +352,4 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 | 2026-10-13 | Reconciled MVP-005.1 address deletion, EU fiscal validation and PostgreSQL extension decisions across planning and architecture documents. Planning is ready for explicit Slice 1 authorization; MVP-005 remains PLANNED and unimplemented. |
 | 2026-10-13 | Human authorization received for MVP-005.1 Slice 1 Customer Foundation implementation; MVP-005 is IN_PROGRESS while Slice 2 and later capabilities remain out of scope. |
 | 2026-10-13 | MVP-005.1 Slice 1 marked DONE after implementation, migration metadata correction and review; MVP-005 remains IN_PROGRESS and Slice 2/3 remain not started. |
+| 2026-10-13 | MVP-005.1 Slice 2 implementation started with search, optimistic editing, address mutations, contract coverage and customer UI; Slice 3 remains out of scope. |

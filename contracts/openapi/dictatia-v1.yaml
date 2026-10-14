@@ -849,6 +849,43 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
   /api/v1/customers:
+    get:
+      operationId: listCustomers
+      tags: [Customers]
+      summary: Search and page shared customers
+      description: >-
+        Returns shared customers after customers.read authorization. Search is
+        case- and accent-insensitive and uses deterministic ordering. Results
+        are always bounded by pageSize (maximum 100).
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/CustomerActiveFilter'
+        - $ref: '#/components/parameters/CustomerQuery'
+        - $ref: '#/components/parameters/CustomerLocality'
+        - $ref: '#/components/parameters/CustomerProvince'
+        - $ref: '#/components/parameters/CustomerCountryCode'
+        - $ref: '#/components/parameters/CustomerTaxIdentifier'
+        - $ref: '#/components/parameters/CustomerSort'
+        - $ref: '#/components/parameters/CustomerDirection'
+      responses:
+        '200':
+          description: A deterministic page of customers.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
     post:
       operationId: createCustomer
       tags: [Customers]
@@ -914,6 +951,49 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
+  /api/v1/customers/duplicate-check:
+    get:
+      operationId: checkCustomerDuplicates
+      tags: [Customers]
+      summary: Find advisory possible customer duplicates
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - name: legalName
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+        - name: tradeName
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+        - name: excludeCustomerId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: At most ten advisory candidates.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 10
+                items:
+                  $ref: '#/components/schemas/DuplicateCandidate'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /api/v1/customers/{customerId}:
     get:
       operationId: getCustomer
@@ -922,8 +1002,9 @@ paths:
       description: >-
         Returns a shared customer after active-membership authorization for
         cookie callers or the explicit customers.read permission for Bearer
-        callers. The response includes stable audit identifiers and a strong
-        opaque ETag. Bearer customers.write does not imply read access.
+        callers. The response includes stable audit identifiers, current actor
+        display names and a strong opaque ETag. Bearer customers.write does not
+        imply read access.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -945,6 +1026,222 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    patch:
+      operationId: updateCustomer
+      tags: [Customers]
+      summary: Partially update a shared customer
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/CustomerMergePatch'
+      responses:
+        '200':
+          description: The updated customer.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/CustomerConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/customers/{customerId}/addresses:
+    get:
+      operationId: listCustomerAddresses
+      tags: [Customers]
+      summary: List a customer's addresses
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+      responses:
+        '200':
+          description: The customer's addresses.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CustomerAddress'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    post:
+      operationId: createCustomerAddress
+      tags: [Customers]
+      summary: Add an address to a customer
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/CustomerAddressIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCustomerAddressRequest'
+      responses:
+        '201':
+          description: The address was added.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerAddress'
+        '200':
+          description: The idempotent response was replayed.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerAddress'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/CustomerConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/customers/{customerId}/addresses/{addressId}:
+    patch:
+      operationId: updateCustomerAddress
+      tags: [Customers]
+      summary: Partially update a customer address
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/AddressId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/CustomerAddressMergePatch'
+      responses:
+        '200':
+          description: The updated address.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerAddress'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/CustomerConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      operationId: deleteCustomerAddress
+      tags: [Customers]
+      summary: Delete a customer address
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/AddressId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: The address was deleted.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
         '429':
           $ref: '#/components/responses/RateLimited'
   /api/v1/reference/countries:
@@ -1081,6 +1378,15 @@ components:
         type: string
         minLength: 16
         maxLength: 128
+    CustomerAddressIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated key scoped to the authenticated actor, address.create operation, target customer and canonical request payload. Retained for seven days.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
     CustomerId:
       name: customerId
       in: path
@@ -1088,6 +1394,70 @@ components:
       schema:
         type: string
         format: uuid
+    AddressId:
+      name: addressId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: Strong ETag of the current customer representation. Required for all customer and address mutations.
+      schema:
+        type: string
+        minLength: 1
+    CustomerActiveFilter:
+      name: isActive
+      in: query
+      schema:
+        type: boolean
+    CustomerQuery:
+      name: q
+      in: query
+      schema:
+        type: string
+        maxLength: 100
+    CustomerLocality:
+      name: locality
+      in: query
+      schema:
+        type: string
+        maxLength: 50
+    CustomerProvince:
+      name: province
+      in: query
+      schema:
+        type: string
+        maxLength: 50
+    CustomerCountryCode:
+      name: countryCode
+      in: query
+      schema:
+        type: string
+        pattern: '^[A-Z]{2}$'
+    CustomerTaxIdentifier:
+      name: taxIdentifier
+      in: query
+      schema:
+        type: string
+        maxLength: 20
+    CustomerSort:
+      name: sort
+      in: query
+      schema:
+        type: string
+        enum: [legalName, updatedAt, createdAt, taxIdentifier, relevance]
+        description: Defaults to legalName without q and relevance when q is supplied.
+    CustomerDirection:
+      name: direction
+      in: query
+      schema:
+        type: string
+        enum: [asc, desc]
+        default: asc
     IfNoneMatch:
       name: If-None-Match
       in: header
@@ -1191,6 +1561,24 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+    PreconditionRequired:
+      description: The mutation requires a current parent ETag.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    PreconditionFailed:
+      description: The supplied ETag is stale.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    UnsupportedMediaType:
+      description: The request content type is not supported.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
     CsrfFailure:
       description: The CSRF token is missing, invalid or expired.
       content:
@@ -1220,6 +1608,133 @@ components:
       scheme: bearer
       bearerFormat: dtia_<key-id>.<secret>
   schemas:
+    CustomerListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CustomerListItem'
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+    CustomerListItem:
+      type: object
+      additionalProperties: false
+      required: [id, legalName, tradeName, taxIdentifier, taxCountryCode, email, phone, isActive, updatedAtUtc]
+      properties:
+        id:
+          type: string
+          format: uuid
+        legalName:
+          type: string
+        tradeName:
+          type: [string, 'null']
+        taxIdentifier:
+          type: [string, 'null']
+        taxCountryCode:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        email:
+          type: [string, 'null']
+        phone:
+          type: [string, 'null']
+        isActive:
+          type: boolean
+        updatedAtUtc:
+          type: string
+          format: date-time
+    DuplicateCandidate:
+      type: object
+      additionalProperties: false
+      required: [id, legalName, tradeName, taxIdentifier, taxCountryCode, isActive, relevance]
+      properties:
+        id:
+          type: string
+          format: uuid
+        legalName:
+          type: string
+        tradeName:
+          type: [string, 'null']
+        taxIdentifier:
+          type: [string, 'null']
+        taxCountryCode:
+          type: string
+        isActive:
+          type: boolean
+        relevance:
+          type: number
+          format: double
+    CustomerMergePatch:
+      type: object
+      additionalProperties: false
+      properties:
+        legalName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        tradeName:
+          type: [string, 'null']
+          maxLength: 100
+        taxIdentifier:
+          type: [string, 'null']
+          maxLength: 20
+        taxCountryCode:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        email:
+          type: [string, 'null']
+          maxLength: 254
+        phone:
+          type: [string, 'null']
+          maxLength: 32
+        website:
+          type: [string, 'null']
+          maxLength: 255
+        notes:
+          type: [string, 'null']
+          maxLength: 4000
+        isActive:
+          type: boolean
+    CustomerAddressMergePatch:
+      type: object
+      additionalProperties: false
+      properties:
+        label:
+          type: [string, 'null']
+          maxLength: 50
+        addressLine1:
+          type: [string, 'null']
+          maxLength: 50
+        addressLine2:
+          type: [string, 'null']
+          maxLength: 50
+        addressLine3:
+          type: [string, 'null']
+          maxLength: 50
+        postalCode:
+          type: [string, 'null']
+          maxLength: 10
+        locality:
+          type: [string, 'null']
+          maxLength: 50
+        province:
+          type: [string, 'null']
+          maxLength: 50
+        countryCode:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        isPrimary:
+          type: boolean
     CreateCustomerRequest:
       type: object
       additionalProperties: false
@@ -1312,6 +1827,10 @@ components:
         - createdByIntegrationId
         - updatedByUserId
         - updatedByIntegrationId
+        - createdByUserDisplayName
+        - createdByIntegrationName
+        - updatedByUserDisplayName
+        - updatedByIntegrationName
         - addresses
       properties:
         id:
@@ -1356,6 +1875,14 @@ components:
         updatedByIntegrationId:
           type: [string, 'null']
           format: uuid
+        createdByUserDisplayName:
+          type: [string, 'null']
+        createdByIntegrationName:
+          type: [string, 'null']
+        updatedByUserDisplayName:
+          type: [string, 'null']
+        updatedByIntegrationName:
+          type: [string, 'null']
         addresses:
           type: array
           items:

@@ -1,4 +1,4 @@
-import { FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 type Screen = 'checking' | 'unavailable' | 'bootstrap' | 'login' | 'invite-request' | 'invite-accept' | 'password-recovery-request' | 'password-recovery-confirm' | 'change-password' | 'authenticated'
 type User = { id: string; email: string; displayName: string; role: 'ADMIN' | 'MEMBER' }
@@ -11,6 +11,55 @@ type Integration = { id: string; identifier: string; name: string; status: Integ
 type IntegrationCredential = { id: string; integrationId: string; keyId: string; name: string; permissions: string[]; status: CredentialStatus; createdAtUtc: string; expiresAtUtc: string; revokedAtUtc: string | null }
 type IntegrationSecretResponse = { integration: Integration; credential: IntegrationCredential; secret: string | null; replayed: boolean }
 type PagedResponse<T> = { items: T[]; page: number; pageSize: number; totalCount: number }
+type Customer = { id: string; legalName: string; tradeName: string | null; taxIdentifier: string | null; taxCountryCode: string; email: string | null; phone: string | null; website: string | null; notes: string | null; isActive: boolean; addresses: CustomerAddress[] }
+type CustomerAddress = { id: string; customerId: string; label: string | null; addressLine1: string | null; addressLine2: string | null; addressLine3: string | null; postalCode: string | null; locality: string | null; province: string | null; countryCode: string; isPrimary: boolean }
+type CustomerListItem = Pick<Customer, 'id' | 'legalName' | 'tradeName' | 'taxIdentifier' | 'taxCountryCode' | 'email' | 'phone' | 'isActive'> & { updatedAtUtc: string }
+type AdminSection = 'users' | 'invitations' | 'integrations'
+type CustomerTab = 'general' | 'addresses'
+
+function defaultPathForUser(user: User) {
+  return user.role === 'ADMIN' ? '/admin/invitations' : '/'
+}
+
+function getPathWithoutQuery(path: string) {
+  return path.split('?')[0] || '/'
+}
+
+function customerIdFromPath(path: string) {
+  const match = getPathWithoutQuery(path).match(/^\/customers\/([^/]+)$/)
+  return match?.[1]
+}
+
+function adminSectionFromPath(path: string): AdminSection | null {
+  const section = getPathWithoutQuery(path).match(/^\/admin\/(users|invitations|integrations)$/)?.[1]
+  return section ? section as AdminSection : null
+}
+
+function isCustomerPath(path: string) {
+  return getPathWithoutQuery(path) === '/customers' || getPathWithoutQuery(path) === '/customers/new' || customerIdFromPath(path) !== undefined
+}
+
+function withQuery(path: string, params: URLSearchParams) {
+  const query = params.toString()
+  return query ? `${path}?${query}` : path
+}
+
+function parseRetryAfterSeconds(value: string | null) {
+  if (value === null || !/^\d+$/.test(value.trim())) return null
+  const seconds = Number(value.trim())
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null
+}
+
+function formatRetryAfterMinutes(seconds: number) {
+  const minutes = Math.max(1, Math.ceil(seconds / 60))
+  return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`
+}
+
+function formatCountdown(seconds: number) {
+  const minutes = Math.floor(seconds / 60).toString().padStart(2, '0')
+  const remainingSeconds = (seconds % 60).toString().padStart(2, '0')
+  return `${minutes}:${remainingSeconds}`
+}
 
 const genericOtpMessage = 'If the address has a valid invitation, a verification code has been sent.'
 
@@ -33,7 +82,44 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [emailSendingMessage, setEmailSendingMessage] = useState<string | null>(null)
+  const [locationPath, setLocationPath] = useState(() => window.location.pathname + window.location.search)
+  const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [loginRetryUntil, setLoginRetryUntil] = useState<number | null>(null)
+  const [loginRetryNow, setLoginRetryNow] = useState(() => Date.now())
   const adminLoadStarted = useRef(false)
+
+  const loginRetryAfterSeconds = loginRetryUntil === null
+    ? 0
+    : Math.max(0, Math.ceil((loginRetryUntil - loginRetryNow) / 1_000))
+
+  const navigate = useCallback((path: string, replace = false) => {
+    if (replace) window.history.replaceState({}, '', path)
+    else window.history.pushState({}, '', path)
+    setLocationPath(path)
+    setMobileNavigationOpen(false)
+  }, [])
+
+  useEffect(() => {
+    const handlePopState = () => setLocationPath(window.location.pathname + window.location.search)
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
+
+  useEffect(() => {
+    if (loginRetryUntil === null) return
+    const updateNow = () => setLoginRetryNow(Date.now())
+    updateNow()
+    const timer = window.setInterval(updateNow, 1_000)
+    return () => window.clearInterval(timer)
+  }, [loginRetryUntil])
+
+  useEffect(() => {
+    if (loginRetryUntil !== null && loginRetryAfterSeconds <= 0) {
+      setLoginRetryUntil(null)
+      setError(current => current?.startsWith('Too many login attempts.') ? null : current)
+    }
+  }, [loginRetryAfterSeconds, loginRetryUntil])
 
   const runEmailAction = async (label: string, action: () => Promise<Response>) => {
     setEmailSendingMessage(label)
@@ -74,11 +160,29 @@ export default function App() {
   useEffect(() => { void initialize() }, [initialize])
 
   useEffect(() => {
+    if (screen !== 'authenticated' || !user) return
+    const path = getPathWithoutQuery(locationPath)
+    if (user.role !== 'ADMIN' && adminSectionFromPath(locationPath) !== null) {
+      navigate('/customers', true)
+      return
+    }
+    if (path === '/' && window.location.pathname !== '/') return
+    if (path === '/' || (!isCustomerPath(locationPath) && adminSectionFromPath(locationPath) === null)) {
+      navigate(defaultPathForUser(user), true)
+    }
+  }, [locationPath, navigate, screen, user])
+
+  useEffect(() => {
     if (screen !== 'authenticated' || user?.role !== 'ADMIN') return
     if (adminLoadStarted.current) return
     adminLoadStarted.current = true
     void loadAdministration()
   }, [screen, user?.role])
+
+  useEffect(() => {
+    if (screen !== 'authenticated' || user?.role !== 'ADMIN' || adminSectionFromPath(locationPath) !== 'integrations' || integrationsLoaded) return
+    void loadIntegrations(1)
+  }, [integrationsLoaded, locationPath, screen, user?.role])
 
   const postWithCsrf = async (path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
@@ -118,11 +222,29 @@ export default function App() {
 
   const submitLogin = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (loginRetryAfterSeconds > 0) return
     const form = new FormData(event.currentTarget)
     setError(null)
     try {
       const response = await postWithCsrf('/api/v1/auth/login', { email: form.get('email'), password: form.get('password') })
-      if (!response.ok) { setError(await readProblem(response)); return }
+      if (!response.ok) {
+        if (response.status === 429) {
+          const retryAfter = parseRetryAfterSeconds(response.headers.get('Retry-After'))
+          if (retryAfter === null) {
+            setLoginRetryUntil(null)
+            setError('Too many login attempts. Please try again later.')
+          } else {
+            const now = Date.now()
+            setLoginRetryNow(now)
+            setLoginRetryUntil(now + retryAfter * 1_000)
+            setError(`Too many login attempts. Please try again in ${formatRetryAfterMinutes(retryAfter)}.`)
+          }
+          return
+        }
+        setLoginRetryUntil(null)
+        setError(await readProblem(response)); return
+      }
+      setLoginRetryUntil(null)
       const meResponse = await fetch('/api/v1/auth/me', { credentials: 'include' })
       if (!meResponse.ok) { setError('The session could not be verified.'); return }
       setUser(await meResponse.json() as User)
@@ -270,6 +392,10 @@ export default function App() {
       if (invitationResponse.ok) {
         const invitationResult = await invitationResponse.json() as { items: Invitation[] }
         setInvitations(invitationResult.items)
+        if ((getPathWithoutQuery(locationPath) === '/' || getPathWithoutQuery(locationPath) === '/admin/invitations') && invitationResult.items.length === 0 && usersResponse.ok) {
+          const usersResult = await usersResponse.clone().json() as { items: AdminUser[] }
+          if (usersResult.items.length > 0) navigate('/admin/users', true)
+        }
       }
       if (usersResponse.ok) setUsers((await usersResponse.json() as { items: AdminUser[] }).items)
     } catch { setError('Administration data could not be loaded.') }
@@ -388,8 +514,8 @@ export default function App() {
   const renderContent = () => {
     if (screen === 'checking') return <StatusCard message="Checking API readiness…" statusCode={statusCode} />
   if (screen === 'unavailable') return <StatusCard message="The API is not ready yet." statusCode={statusCode} onRetry={() => void initialize()} />
-  if (screen === 'bootstrap') return <AuthForm title="Initialize Dictatia" submitLabel="Create administrator" onSubmit={submitBootstrap} fields={['displayName', 'email', 'password']} error={error} />
-  if (screen === 'login') return <AuthForm title="Sign in to Dictatia" submitLabel="Sign in" onSubmit={submitLogin} fields={['email', 'password']} error={error} message={message} footer={<nav className="auth-links" aria-label="Account actions"><button className="link-button" type="button" onClick={() => { setError(null); setMessage(null); setScreen('password-recovery-request') }}>Forgot password</button><button className="link-button" type="button" onClick={() => { setError(null); setScreen('invite-request') }}>Complete registration by invitation</button></nav>} />
+  if (screen === 'bootstrap') return <AuthForm title="Initialize Dictatia" submitLabel="Create administrator" onSubmit={submitBootstrap} fields={['displayName', 'email', 'password']} passwordMinLength={12} error={error} />
+  if (screen === 'login') return <AuthForm title="Sign in to Dictatia" submitLabel="Sign in" onSubmit={submitLogin} fields={['email', 'password']} error={error} message={message} loginRetryAfterSeconds={loginRetryAfterSeconds} footer={<nav className="auth-links" aria-label="Account actions"><button className="link-button" type="button" onClick={() => { setError(null); setMessage(null); setScreen('password-recovery-request') }}>Forgot password</button><button className="link-button" type="button" onClick={() => { setError(null); setScreen('invite-request') }}>Complete registration by invitation</button></nav>} />
   if (screen === 'invite-request') return <AuthForm title="Request invitation code" submitLabel="Send verification code" onSubmit={submitOtpRequest} fields={['email']} initialEmail={invitationEmail} error={error} message={message} footer={<button className="link-button" type="button" onClick={() => { setError(null); setMessage(null); setScreen('login') }}>Back to sign in</button>} />
   if (screen === 'invite-accept') return <InvitationForm email={invitationEmail} onSubmit={submitInvitation} error={error} message={message} onBack={() => setScreen('invite-request')} />
   if (screen === 'password-recovery-request') return <AuthForm title="Recover your password" submitLabel="Send recovery code" onSubmit={submitPasswordRecoveryRequest} fields={['email']} error={error} message={message} footer={<button className="link-button" type="button" onClick={() => { setError(null); setMessage(null); setScreen('login') }}>Back to sign in</button>} />
@@ -397,10 +523,364 @@ export default function App() {
 
     if (screen === 'change-password') return <ChangePasswordForm onSubmit={submitPasswordChange} error={error} onBack={() => setScreen('authenticated')} />
 
-    return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Welcome, {user?.displayName}</h1><p className="lead">You are signed in as {user?.role}.</p>{message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}{user?.role === 'ADMIN' && <AdminPanel invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} />}<div className="session-actions"><button type="button" onClick={() => setScreen('change-password')}>Change password</button><button type="button" onClick={() => void logout()}>Sign out</button></div></section></main>
+    const adminSection = adminSectionFromPath(locationPath) ?? 'invitations'
+    return <ApplicationShell user={user as User} path={locationPath} mobileOpen={mobileNavigationOpen} collapsed={sidebarCollapsed} onToggleMobile={() => setMobileNavigationOpen(value => !value)} onToggleCollapsed={() => setSidebarCollapsed(value => !value)} onNavigate={navigate} onChangePassword={() => setScreen('change-password')} onLogout={() => void logout()}>
+      <div className="workspace-heading"><p className="eyebrow">Shared workspace</p><h1 id="title">Welcome, {user?.displayName}</h1><p className="lead">You are signed in as {user?.role}.</p></div>
+      {message && <p role="status" className="feedback success-feedback">{message}</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}
+      {isCustomerPath(locationPath) && <CustomerArea locationPath={locationPath} navigate={navigate} readProblem={readProblem} />}
+      {user?.role === 'ADMIN' && adminSectionFromPath(locationPath) !== null && <AdminPanel section={adminSection} invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} />}
+      {!isCustomerPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>Choose a workspace area</h2><p className="page-description">Use the navigation to open Customers{user?.role === 'ADMIN' ? ' or an administration page' : ''}.</p></section>}
+    </ApplicationShell>
   }
 
   return <>{renderContent()}{emailSendingMessage && <EmailSendingOverlay message={emailSendingMessage} />}{secretResponse && <IntegrationSecretModal result={secretResponse} onClose={() => setSecretResponse(null)} />}</>
+}
+
+function ApplicationShell({ user, path, mobileOpen, collapsed, onToggleMobile, onToggleCollapsed, onNavigate, onChangePassword, onLogout, children }: {
+  user: User
+  path: string
+  mobileOpen: boolean
+  collapsed: boolean
+  onToggleMobile: () => void
+  onToggleCollapsed: () => void
+  onNavigate: (path: string) => void
+  onChangePassword: () => void
+  onLogout: () => void
+  children: ReactNode
+}) {
+  const activePath = getPathWithoutQuery(path)
+  const isAdmin = user.role === 'ADMIN'
+  const customerActive = activePath === '/customers' || activePath === '/customers/new' || activePath.startsWith('/customers/')
+  const adminSection = adminSectionFromPath(path)
+  const navButton = (label: string, target: string, active: boolean) => <button type="button" className={`nav-item${active ? ' active' : ''}`} aria-current={active ? 'page' : undefined} onClick={() => onNavigate(target)}>{label}</button>
+  return <div className={`app-shell${collapsed ? ' sidebar-collapsed' : ''}`}>
+    <aside className={`app-sidebar${mobileOpen ? ' mobile-open' : ''}`} aria-label="Primary navigation">
+      <div className="brand"><span className="brand-mark" aria-hidden="true">D</span><span className="brand-name">Dictatia</span></div>
+      <nav className="main-nav">
+        <p className="nav-label">Workspace</p>
+        {navButton('Customers', '/customers', customerActive)}
+        {isAdmin && <>
+          <p className="nav-label admin-nav-label">Administration</p>
+          {navButton('Users', '/admin/users', adminSection === 'users')}
+          {navButton('Invitations', '/admin/invitations', adminSection === 'invitations')}
+          {navButton('Integrations', '/admin/integrations', adminSection === 'integrations')}
+        </>}
+      </nav>
+      <div className="sidebar-footer session-actions">
+        <div className="user-summary"><span className="user-avatar" aria-hidden="true">{user.displayName.slice(0, 1).toUpperCase()}</span><span className="user-summary-copy"><strong>{user.displayName}</strong><small>{user.role}</small></span></div>
+        <button type="button" className="nav-item secondary-nav-item" onClick={onChangePassword}>Change password</button>
+        <button type="button" className="nav-item secondary-nav-item" onClick={onLogout}>Sign out</button>
+      </div>
+    </aside>
+    {mobileOpen && <button type="button" className="mobile-scrim" aria-label="Close navigation" onClick={onToggleMobile} />}
+    <div className="app-main">
+      <header className="app-header"><button type="button" className="menu-toggle" aria-label="Open navigation" onClick={onToggleMobile}>☰</button><div><strong>Dictatia</strong><span className="header-context">Shared workspace</span></div><div className="header-user"><span>{user.displayName}</span><span className="role-pill">{user.role}</span></div><button type="button" className="collapse-toggle" aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'} onClick={onToggleCollapsed}>{collapsed ? '»' : '«'}</button></header>
+      <main className="app-content">{children}</main>
+    </div>
+  </div>
+}
+
+function LegacyCustomerArea({ readProblem }: { readProblem: (response: Response) => Promise<string> }) {
+  const [open, setOpen] = useState(false)
+  const [items, setItems] = useState<CustomerListItem[]>([])
+  const [total, setTotal] = useState(0)
+  const [query, setQuery] = useState('')
+  const [locality, setLocality] = useState('')
+  const [countryCode, setCountryCode] = useState('')
+  const [activeFilter, setActiveFilter] = useState('')
+  const [page, setPage] = useState(1)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [selected, setSelected] = useState<Customer | null>(null)
+  const [etag, setEtag] = useState<string | null>(null)
+  const [countries, setCountries] = useState<{ code: string; name: string }[]>([])
+  const [showCreate, setShowCreate] = useState(false)
+
+  const csrf = async () => {
+    const response = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
+    if (!response.ok) throw new Error('Unable to obtain a CSRF token.')
+    return (await response.json() as { token: string }).token
+  }
+
+  const load = async (search = query, targetPage = page) => {
+    setLoading(true); setError(null)
+    try {
+      const params = new URLSearchParams({ page: String(targetPage), pageSize: '25', sort: 'legalName', direction: 'asc' })
+      if (search.trim()) params.set('q', search.trim())
+      if (locality.trim()) params.set('locality', locality.trim())
+      if (countryCode) params.set('countryCode', countryCode)
+      if (activeFilter) params.set('isActive', activeFilter)
+      const response = await fetch(`/api/v1/customers?${params.toString()}`, { credentials: 'include', cache: 'no-store' })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      const result = await response.json() as { items: CustomerListItem[]; total: number }
+      setItems(result.items); setTotal(result.total)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Customers could not be loaded.') }
+    finally { setLoading(false) }
+  }
+
+  useEffect(() => {
+    if (!open) return
+    void fetch('/api/v1/reference/countries', { credentials: 'include', cache: 'no-store' }).then(async response => response.ok ? setCountries(await response.json() as { code: string; name: string }[]) : undefined).catch(() => undefined)
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const timer = window.setTimeout(() => void load(query, page), 300)
+    return () => window.clearTimeout(timer)
+  }, [open, query, locality, countryCode, activeFilter, page])
+
+  const openCustomer = async (id: string) => {
+    setError(null)
+    try {
+      const response = await fetch(`/api/v1/customers/${id}`, { credentials: 'include', cache: 'no-store' })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      setSelected(await response.json() as Customer); setEtag(response.headers.get('ETag'))
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Customer could not be loaded.') }
+  }
+
+  const confirmPossibleDuplicate = async (legalName: string, tradeName: string | null, excludeCustomerId?: string) => {
+    const params = new URLSearchParams({ legalName })
+    if (tradeName) params.set('tradeName', tradeName)
+    if (excludeCustomerId) params.set('excludeCustomerId', excludeCustomerId)
+    try {
+      const response = await fetch(`/api/v1/customers/duplicate-check?${params.toString()}`, { credentials: 'include', cache: 'no-store' })
+      if (!response.ok) return true
+      const candidates = await response.json() as { legalName: string }[]
+      return candidates.length === 0 || window.confirm(`Possible duplicate customer: ${candidates[0].legalName}. Continue?`)
+    } catch { return true }
+  }
+
+  const createCustomer = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); const form = new FormData(event.currentTarget); setError(null)
+    try {
+      const legalName = String(form.get('legalName') ?? '')
+      if (!await confirmPossibleDuplicate(legalName, null)) return
+      const addressLine1 = String(form.get('addressLine1') ?? '').trim()
+      const response = await fetch('/api/v1/customers', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await csrf(), 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ legalName, taxIdentifier: form.get('taxIdentifier') || null, taxCountryCode: form.get('taxCountryCode') || 'ES', addresses: addressLine1 ? [{ addressLine1, countryCode: form.get('addressCountryCode') || 'ES', isPrimary: true }] : [] }) })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      const created = await response.json() as Customer; setSelected(created); setEtag(response.headers.get('ETag')); setShowCreate(false); setPage(1); await load(query, 1)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Customer could not be created.') }
+  }
+
+  const updateCustomer = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); if (!selected || !etag) return
+    const form = new FormData(event.currentTarget); setError(null)
+    try {
+      const legalName = String(form.get('legalName') ?? '').trim()
+      const tradeName = String(form.get('tradeName') ?? '').trim() || null
+      if ((legalName !== selected.legalName || tradeName !== selected.tradeName) && !await confirmPossibleDuplicate(legalName, tradeName, selected.id)) return
+      const response = await fetch(`/api/v1/customers/${selected.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag }, body: JSON.stringify({ legalName: form.get('legalName'), tradeName: form.get('tradeName') || null, email: form.get('email') || null, phone: form.get('phone') || null, notes: form.get('notes') || null }) })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      setSelected(await response.json() as Customer); setEtag(response.headers.get('ETag')); await load()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Customer could not be updated.') }
+  }
+
+  const addAddress = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); if (!selected || !etag) return
+    const form = new FormData(event.currentTarget); setError(null)
+    try {
+      const response = await fetch(`/api/v1/customers/${selected.id}/addresses`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag, 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ label: form.get('label') || null, addressLine1: form.get('addressLine1') || null, locality: form.get('locality') || null, countryCode: form.get('countryCode') || 'ES', isPrimary: form.get('isPrimary') === 'on' }) })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      await openCustomer(selected.id); event.currentTarget.reset()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Address could not be added.') }
+  }
+
+  const updateAddress = async (address: CustomerAddress, event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); if (!selected || !etag) return
+    const form = new FormData(event.currentTarget); setError(null)
+    try {
+      const response = await fetch(`/api/v1/customers/${selected.id}/addresses/${address.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag }, body: JSON.stringify({ addressLine1: form.get('addressLine1'), isPrimary: form.get('isPrimary') === 'on' }) })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      await openCustomer(selected.id)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Address could not be updated.') }
+  }
+
+  const deleteAddress = async (address: CustomerAddress) => {
+    if (!selected || !etag || !window.confirm('Delete this address?')) return
+    setError(null)
+    try {
+      const response = await fetch(`/api/v1/customers/${selected.id}/addresses/${address.id}`, { method: 'DELETE', credentials: 'include', headers: { 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag } })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      await openCustomer(selected.id)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Address could not be deleted.') }
+  }
+
+  const pageCount = Math.max(1, Math.ceil(total / 25))
+  if (!open) return <button type="button" onClick={() => { setPage(1); setOpen(true) }}>Customers</button>
+  return <div className="customer-panel" aria-label="Customers">
+    <div className="customer-panel-header"><h2>Customers</h2><button type="button" onClick={() => setOpen(false)}>Hide customers</button><button type="button" onClick={() => setShowCreate(value => !value)}>New customer</button></div>
+    {showCreate && <form className="auth-form" onSubmit={createCustomer}><label>Legal name<input name="legalName" required maxLength={100} /></label><label>Tax identifier<input name="taxIdentifier" maxLength={20} /></label><label>Tax country<select name="taxCountryCode" defaultValue="ES"><option value="ES">Spain (ES)</option>{countries.filter(country => country.code !== 'ES').map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label>Initial address<input name="addressLine1" maxLength={50} /></label><label>Address country<select name="addressCountryCode" defaultValue="ES">{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><button type="submit">Create customer</button></form>}
+    <div className="customer-filters"><label>Search customers<input aria-label="Search customers" value={query} maxLength={100} onChange={event => { setPage(1); setQuery(event.target.value) }} /></label><label>Locality<input aria-label="Filter by locality" value={locality} maxLength={50} onChange={event => { setPage(1); setLocality(event.target.value) }} /></label><label>Status<select aria-label="Filter by status" value={activeFilter} onChange={event => { setPage(1); setActiveFilter(event.target.value) }}><option value="">All statuses</option><option value="true">Active</option><option value="false">Inactive</option></select></label><label>Country<select aria-label="Filter by country" value={countryCode} onChange={event => { setPage(1); setCountryCode(event.target.value) }}><option value="">All countries</option>{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label></div>
+    {loading && <p role="status">Loading customers…</p>}{error && <p role="alert">{error}</p>}{!loading && items.length === 0 && <p role="status">No customers found.</p>}
+    {items.length > 0 && <ul className="admin-list customer-list">{items.map(item => <li className="admin-list-item" key={item.id}><button type="button" className="admin-list-content customer-link" onClick={() => void openCustomer(item.id)}><strong>{item.legalName}</strong><br /><small>{item.tradeName ?? item.taxIdentifier ?? 'No additional identification'} · {item.isActive ? 'Active' : 'Inactive'}</small></button></li>)}</ul>}
+    <p>{total} customer{total === 1 ? '' : 's'}</p><nav aria-label="Customer pagination" className="customer-pagination"><button type="button" disabled={page <= 1} onClick={() => setPage(value => Math.max(1, value - 1))}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" disabled={page >= pageCount} onClick={() => setPage(value => Math.min(pageCount, value + 1))}>Next</button></nav>
+    {selected && <section className="customer-detail" aria-labelledby="customer-detail-title"><div className="customer-panel-header"><h3 id="customer-detail-title">Customer detail</h3><button type="button" onClick={() => setSelected(null)}>Close</button></div><form className="auth-form" onSubmit={updateCustomer}><label>Legal name<input name="legalName" required maxLength={100} defaultValue={selected.legalName} /></label><label>Trade name<input name="tradeName" maxLength={100} defaultValue={selected.tradeName ?? ''} /></label><label>Email<input name="email" type="email" defaultValue={selected.email ?? ''} /></label><label>Phone<input name="phone" defaultValue={selected.phone ?? ''} /></label><label>Notes<textarea name="notes" defaultValue={selected.notes ?? ''} maxLength={4000} /></label><button type="submit">Save customer</button></form><h4>Addresses</h4><ul className="admin-list">{selected.addresses.map(address => <li className="admin-list-item" key={address.id}><form className="address-edit-form" onSubmit={event => void updateAddress(address, event)}><label>Address line<input name="addressLine1" maxLength={50} defaultValue={address.addressLine1 ?? ''} /></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" defaultChecked={address.isPrimary} /> Primary</label><button type="submit">Save address</button><button type="button" onClick={() => void deleteAddress(address)}>Delete address</button></form></li>)}</ul><form className="auth-form" onSubmit={addAddress}><label>Label<input name="label" maxLength={50} /></label><label>Address line<input name="addressLine1" maxLength={50} /></label><label>Locality<input name="locality" maxLength={50} /></label><label>Country<select name="countryCode" defaultValue="ES">{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" /> Primary</label><button type="submit">Add address</button></form></section>}
+  </div>
+}
+
+function CustomerArea({ locationPath, navigate, readProblem }: { locationPath: string; navigate: (path: string) => void; readProblem: (response: Response) => Promise<string> }) {
+  const [items, setItems] = useState<CustomerListItem[]>([])
+  const [total, setTotal] = useState(0)
+  const [query, setQuery] = useState('')
+  const [locality, setLocality] = useState('')
+  const [countryCode, setCountryCode] = useState('')
+  const [activeFilter, setActiveFilter] = useState('')
+  const [sort, setSort] = useState('legalName')
+  const [page, setPage] = useState(1)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [selected, setSelected] = useState<Customer | null>(null)
+  const [etag, setEtag] = useState<string | null>(null)
+  const [countries, setCountries] = useState<{ code: string; name: string }[]>([])
+  const [detailTab, setDetailTab] = useState<CustomerTab>('general')
+  const route = getPathWithoutQuery(locationPath)
+  const customerId = customerIdFromPath(locationPath)
+  const isList = route === '/customers'
+  const isCreate = route === '/customers/new'
+  const isDetail = customerId !== undefined
+  const searchParams = useMemo(() => new URLSearchParams(locationPath.split('?')[1] ?? ''), [locationPath])
+
+  useEffect(() => {
+    setQuery(searchParams.get('q') ?? '')
+    setLocality(searchParams.get('locality') ?? '')
+    setCountryCode(searchParams.get('countryCode') ?? '')
+    setActiveFilter(searchParams.get('isActive') ?? '')
+    setSort(searchParams.get('sort') ?? 'legalName')
+    setPage(Math.max(1, Number(searchParams.get('page') ?? '1') || 1))
+    setDetailTab(searchParams.get('tab') === 'addresses' ? 'addresses' : 'general')
+  }, [searchParams])
+
+  const csrf = async () => {
+    const response = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
+    if (!response.ok) throw new Error('Unable to obtain a CSRF token.')
+    return (await response.json() as { token: string }).token
+  }
+
+  const loadList = async () => {
+    setLoading(true); setError(null)
+    try {
+      const params = new URLSearchParams({ page: String(page), pageSize: '25', sort, direction: 'asc' })
+      if (query.trim()) params.set('q', query.trim())
+      if (locality.trim()) params.set('locality', locality.trim())
+      if (countryCode) params.set('countryCode', countryCode)
+      if (activeFilter) params.set('isActive', activeFilter)
+      const response = await fetch(`/api/v1/customers?${params.toString()}`, { credentials: 'include', cache: 'no-store' })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      const result = await response.json() as { items: CustomerListItem[]; total?: number; totalCount?: number }
+      setItems(result.items); setTotal(result.total ?? result.totalCount ?? 0)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Customers could not be loaded.') }
+    finally { setLoading(false) }
+  }
+
+  const loadCustomer = async (id: string) => {
+    setLoading(true); setError(null)
+    try {
+      const response = await fetch(`/api/v1/customers/${id}`, { credentials: 'include', cache: 'no-store' })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      setSelected(await response.json() as Customer); setEtag(response.headers.get('ETag'))
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Customer could not be loaded.') }
+    finally { setLoading(false) }
+  }
+
+  useEffect(() => {
+    const customerRoute = isList || isCreate || isDetail
+    if (!customerRoute) return
+    void fetch('/api/v1/reference/countries', { credentials: 'include', cache: 'no-store' }).then(async response => response.ok ? setCountries(await response.json() as { code: string; name: string }[]) : undefined).catch(() => undefined)
+  }, [isList, isCreate, isDetail])
+
+  useEffect(() => {
+    if (!isList) return
+    const timer = window.setTimeout(() => void loadList(), 300)
+    return () => window.clearTimeout(timer)
+  }, [isList, query, locality, countryCode, activeFilter, sort, page, locationPath])
+
+  useEffect(() => {
+    if (!isDetail || !customerId) { if (!isDetail) setSelected(null); return }
+    void loadCustomer(customerId)
+  }, [customerId, isDetail])
+
+  const updateListQuery = (name: string, value: string, targetPage = 1) => {
+    const values: Record<string, string> = { q: query, locality, countryCode, isActive: activeFilter, sort }
+    values[name] = value
+    const params = new URLSearchParams()
+    Object.entries(values).forEach(([key, current]) => { if (current) params.set(key, current) })
+    if (targetPage > 1) params.set('page', String(targetPage))
+    navigate(withQuery('/customers', params))
+  }
+
+  const confirmPossibleDuplicate = async (legalName: string, tradeName: string | null, excludeCustomerId?: string) => {
+    const params = new URLSearchParams({ legalName })
+    if (tradeName) params.set('tradeName', tradeName)
+    if (excludeCustomerId) params.set('excludeCustomerId', excludeCustomerId)
+    try {
+      const response = await fetch(`/api/v1/customers/duplicate-check?${params.toString()}`, { credentials: 'include', cache: 'no-store' })
+      if (!response.ok) return true
+      const candidates = await response.json() as { legalName: string }[]
+      return candidates.length === 0 || window.confirm(`Possible duplicate customer: ${candidates[0].legalName}. Continue?`)
+    } catch { return true }
+  }
+
+  const createCustomer = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); const form = new FormData(event.currentTarget); setError(null)
+    try {
+      const legalName = String(form.get('legalName') ?? '')
+      const tradeName = String(form.get('tradeName') ?? '').trim() || null
+      if (!await confirmPossibleDuplicate(legalName, tradeName)) return
+      const addressLine1 = String(form.get('addressLine1') ?? '').trim()
+      const response = await fetch('/api/v1/customers', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await csrf(), 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ legalName, tradeName, taxIdentifier: form.get('taxIdentifier') || null, taxCountryCode: form.get('taxCountryCode') || 'ES', email: form.get('email') || null, phone: form.get('phone') || null, website: form.get('website') || null, notes: form.get('notes') || null, addresses: addressLine1 ? [{ addressLine1, locality: form.get('locality') || null, countryCode: form.get('addressCountryCode') || 'ES', isPrimary: form.get('isPrimary') === 'on' }] : [] }) })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      const created = await response.json() as Customer
+      setSelected(created); setEtag(response.headers.get('ETag')); navigate(`/customers/${created.id}`)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Customer could not be created.') }
+  }
+
+  const updateCustomer = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); if (!selected || !etag) return
+    const form = new FormData(event.currentTarget); setError(null)
+    try {
+      const legalName = String(form.get('legalName') ?? '').trim(); const tradeName = String(form.get('tradeName') ?? '').trim() || null
+      if ((legalName !== selected.legalName || tradeName !== selected.tradeName) && !await confirmPossibleDuplicate(legalName, tradeName, selected.id)) return
+      const response = await fetch(`/api/v1/customers/${selected.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag }, body: JSON.stringify({ legalName: form.get('legalName'), tradeName: form.get('tradeName') || null, email: form.get('email') || null, phone: form.get('phone') || null, website: form.get('website') || null, notes: form.get('notes') || null }) })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      setSelected(await response.json() as Customer); setEtag(response.headers.get('ETag'))
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Customer could not be updated.') }
+  }
+
+  const addAddress = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); if (!selected || !etag) return
+    const form = new FormData(event.currentTarget); setError(null)
+    try {
+      const response = await fetch(`/api/v1/customers/${selected.id}/addresses`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag, 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ label: form.get('label') || null, addressLine1: form.get('addressLine1') || null, locality: form.get('locality') || null, countryCode: form.get('countryCode') || 'ES', isPrimary: form.get('isPrimary') === 'on' }) })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      await loadCustomer(selected.id); event.currentTarget.reset()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Address could not be added.') }
+  }
+
+  const updateAddress = async (address: CustomerAddress, event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); if (!selected || !etag) return
+    const form = new FormData(event.currentTarget); setError(null)
+    try {
+      const response = await fetch(`/api/v1/customers/${selected.id}/addresses/${address.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag }, body: JSON.stringify({ addressLine1: form.get('addressLine1'), locality: form.get('locality'), isPrimary: form.get('isPrimary') === 'on' }) })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      await loadCustomer(selected.id)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Address could not be updated.') }
+  }
+
+  const deleteAddress = async (address: CustomerAddress) => {
+    if (!selected || !etag || !window.confirm('Delete this address?')) return
+    setError(null)
+    try {
+      const response = await fetch(`/api/v1/customers/${selected.id}/addresses/${address.id}`, { method: 'DELETE', credentials: 'include', headers: { 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag } })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      await loadCustomer(selected.id)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Address could not be deleted.') }
+  }
+
+  const pageCount = Math.max(1, Math.ceil(total / 25))
+  if (isCreate) return <section className="page-section customer-page" aria-labelledby="customer-create-title"><div className="page-header"><div><p className="eyebrow">Customers</p><h2 id="customer-create-title">New customer</h2><p className="page-description">Create a shared customer record and, optionally, its first address.</p></div><button type="button" className="secondary-button" onClick={() => navigate('/customers')}>Cancel</button></div><form className="customer-form" onSubmit={createCustomer}><fieldset><legend>Identity</legend><div className="form-grid"><label>Legal name<input name="legalName" required maxLength={100} /></label><label>Trade name<input name="tradeName" maxLength={100} /></label><label>Tax identifier<input name="taxIdentifier" maxLength={20} /></label><label>Tax country<select name="taxCountryCode" defaultValue="ES"><option value="ES">Spain (ES)</option>{countries.filter(country => country.code !== 'ES').map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label></div></fieldset><fieldset><legend>Contact</legend><div className="form-grid"><label>Email<input name="email" type="email" /></label><label>Phone<input name="phone" /></label><label>Website<input name="website" type="url" /></label><label>Notes<textarea name="notes" maxLength={4000} /></label></div></fieldset><fieldset><legend>Initial address</legend><div className="form-grid"><label>Address line<input name="addressLine1" maxLength={50} /></label><label>Locality<input name="locality" maxLength={50} /></label><label>Country<select name="addressCountryCode" defaultValue="ES">{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" defaultChecked /> Primary address</label></div></fieldset>{error && <p role="alert" className="feedback error-feedback">{error}</p>}<button type="submit">Create customer</button></form></section>
+  if (isDetail && !selected) return <section className="page-section customer-page"><p role={loading ? 'status' : 'alert'}>{loading ? 'Loading customer…' : error ?? 'Customer could not be loaded.'}</p><button type="button" className="secondary-button" onClick={() => navigate('/customers')}>Back to customers</button></section>
+  if (isDetail && selected) return <section className="page-section customer-page" aria-labelledby="customer-detail-title"><div className="page-header customer-detail-header"><div><p className="eyebrow">Customers / Detail</p><h2 id="customer-detail-title">Customer detail</h2><div className="customer-identity"><strong>{selected.legalName}</strong>{selected.tradeName && <span>{selected.tradeName}</span>}<span className={`status-pill ${selected.isActive ? 'status-active' : 'status-inactive'}`}>{selected.isActive ? 'Active' : 'Inactive'}</span></div></div><button type="button" className="secondary-button" onClick={() => navigate('/customers')}>Back to customers</button></div><div className="detail-tabs" role="tablist" aria-label="Customer sections"><button type="button" role="tab" aria-selected={detailTab === 'general'} className={detailTab === 'general' ? 'active' : ''} onClick={() => { setDetailTab('general'); navigate(`/customers/${selected.id}?tab=general`) }}>General</button><button type="button" role="tab" aria-selected={detailTab === 'addresses'} className={detailTab === 'addresses' ? 'active' : ''} onClick={() => { setDetailTab('addresses'); navigate(`/customers/${selected.id}?tab=addresses`) }}>Addresses <span className="tab-count">{selected.addresses.length}</span></button></div>{error && <p role="alert" className="feedback error-feedback">{error}</p>}{detailTab === 'general' ? <form className="customer-form" onSubmit={updateCustomer}><fieldset><legend>General information</legend><div className="form-grid"><label>Legal name<input name="legalName" required maxLength={100} defaultValue={selected.legalName} /></label><label>Trade name<input name="tradeName" maxLength={100} defaultValue={selected.tradeName ?? ''} /></label><label>Email<input name="email" type="email" defaultValue={selected.email ?? ''} /></label><label>Phone<input name="phone" defaultValue={selected.phone ?? ''} /></label><label>Website<input name="website" type="url" defaultValue={selected.website ?? ''} /></label><label>Notes<textarea name="notes" defaultValue={selected.notes ?? ''} maxLength={4000} /></label></div></fieldset><p className="concurrency-note">Changes use the current customer ETag and preserve the draft when the server reports a conflict.</p><button type="submit">Save customer</button></form> : <section className="address-section" aria-labelledby="addresses-title"><div className="section-heading"><div><h3 id="addresses-title">Addresses</h3><p className="page-description">Address changes update the customer ETag.</p></div></div><ul className="record-list">{selected.addresses.map(address => <li className="record-card" key={address.id}><form className="address-edit-form" onSubmit={event => void updateAddress(address, event)}><label>Address line<input name="addressLine1" maxLength={50} defaultValue={address.addressLine1 ?? ''} /></label><label>Locality<input name="locality" maxLength={50} defaultValue={address.locality ?? ''} /></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" defaultChecked={address.isPrimary} /> Primary</label><div className="record-actions"><button type="submit">Save address</button><button type="button" className="danger-action" onClick={() => void deleteAddress(address)}>Delete address</button></div></form></li>)}</ul><form className="customer-form address-create-form" onSubmit={addAddress}><fieldset><legend>Add address</legend><div className="form-grid"><label>Label<input name="label" maxLength={50} /></label><label>Address line<input name="addressLine1" maxLength={50} /></label><label>Locality<input name="locality" maxLength={50} /></label><label>Country<select name="countryCode" defaultValue="ES">{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" /> Primary</label></div></fieldset><button type="submit">Add address</button></form></section>}</section>
+  return <section className="page-section customer-page" aria-labelledby="customers-title"><div className="page-header"><div><p className="eyebrow">Workspace</p><h2 id="customers-title">Customers</h2><p className="page-description">Shared customer records for your workspace.</p></div><button type="button" onClick={() => navigate('/customers/new')}>New customer</button></div><div className="customer-filters"><label>Search customers<input aria-label="Search customers" value={query} maxLength={100} onChange={event => updateListQuery('q', event.target.value)} /></label><label>Locality<input aria-label="Filter by locality" value={locality} maxLength={50} onChange={event => updateListQuery('locality', event.target.value)} /></label><label>Status<select aria-label="Filter by status" value={activeFilter} onChange={event => updateListQuery('isActive', event.target.value)}><option value="">All statuses</option><option value="true">Active</option><option value="false">Inactive</option></select></label><label>Country<select aria-label="Filter by country" value={countryCode} onChange={event => updateListQuery('countryCode', event.target.value)}><option value="">All countries</option>{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label>Sort<select aria-label="Sort customers" value={sort} onChange={event => updateListQuery('sort', event.target.value)}><option value="legalName">Name</option><option value="updatedAt">Recently updated</option></select></label></div>{loading && <p role="status">Loading customers…</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{!loading && items.length === 0 && <p role="status" className="empty-state">No customers found.</p>}{items.length > 0 && <><div className="customer-table-wrap"><table className="customer-table"><caption className="visually-hidden">Customer list</caption><thead><tr><th scope="col">Customer</th><th scope="col">Tax identifier</th><th scope="col">Contact</th><th scope="col">Status</th></tr></thead><tbody>{items.map(item => <tr key={item.id}><td><button type="button" className="customer-link" onClick={() => navigate(`/customers/${item.id}`)}><strong>{item.legalName}</strong>{item.tradeName && <small>{item.tradeName}</small>}</button></td><td>{item.taxIdentifier ?? '—'}</td><td>{item.email ?? item.phone ?? '—'}</td><td><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{item.isActive ? 'Active' : 'Inactive'}</span></td></tr>)}</tbody></table></div><div className="customer-cards" aria-label="Customer cards">{items.map(item => <a href={`/customers/${item.id}`} className="customer-card" key={item.id} onClick={event => { event.preventDefault(); navigate(`/customers/${item.id}`) }}><span><strong>{item.legalName}</strong><small>{item.tradeName ?? item.taxIdentifier ?? 'No additional identification'}</small></span><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{item.isActive ? 'Active' : 'Inactive'}</span></a>)}</div></>}<div className="list-footer"><span>{total} customer{total === 1 ? '' : 's'}</span><nav aria-label="Customer pagination" className="customer-pagination"><button type="button" disabled={page <= 1} onClick={() => updateListQuery('page', String(Math.max(1, page - 1)), Math.max(1, page - 1))}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" disabled={page >= pageCount} onClick={() => updateListQuery('page', String(Math.min(pageCount, page + 1)), Math.min(pageCount, page + 1))}>Next</button></nav></div></section>
 }
 
 function EmailSendingOverlay({ message }: { message: string }) {
@@ -417,14 +897,15 @@ function StatusCard({ message, statusCode, onRetry }: { message: string; statusC
   return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Dictatia</h1><div className="status" role="status" aria-live="polite"><span className="status-dot" aria-hidden="true" />{message}</div>{statusCode !== null && <p className="status-code">HTTP {statusCode}</p>}{onRetry && <button type="button" onClick={onRetry}>Check again</button>}</section></main>
 }
 
-function AuthForm({ title, submitLabel, onSubmit, fields, initialEmail, error, message, footer }: { title: string; submitLabel: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; fields: string[]; initialEmail?: string; error: string | null; message?: string | null; footer?: ReactNode }) {
+function AuthForm({ title, submitLabel, onSubmit, fields, initialEmail, passwordMinLength, error, message, loginRetryAfterSeconds, footer }: { title: string; submitLabel: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; fields: string[]; initialEmail?: string; passwordMinLength?: number; error: string | null; message?: string | null; loginRetryAfterSeconds?: number; footer?: ReactNode }) {
   const submitOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'Enter') return
     event.preventDefault()
     event.currentTarget.form?.requestSubmit()
   }
 
-  return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">{title}</h1>{message && <p role="status">{message}</p>}<form className="auth-form" onSubmit={onSubmit}>{fields.includes('displayName') && <label>Display name<input name="displayName" required maxLength={120} autoComplete="name" /></label>}<label>Email<input name="email" type="email" required maxLength={320} defaultValue={initialEmail} autoComplete="email" /></label>{fields.includes('password') && <label>Password<input name="password" type="password" required minLength={12} maxLength={128} autoComplete="current-password" onKeyDown={submitOnEnter} /></label>}<button type="submit">{submitLabel}</button></form>{error && <p role="alert">{error}</p>}{footer && <div className="auth-footer">{footer}</div>}</section></main>
+  const loginRateLimited = loginRetryAfterSeconds !== undefined && loginRetryAfterSeconds > 0
+  return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">{title}</h1>{message && <p role="status">{message}</p>}<form className="auth-form" onSubmit={onSubmit} aria-describedby={loginRateLimited ? 'login-rate-limit-error login-rate-limit-countdown' : undefined}>{fields.includes('displayName') && <label>Display name<input name="displayName" required maxLength={120} autoComplete="name" /></label>}<label>Email<input name="email" type="email" required maxLength={320} defaultValue={initialEmail} autoComplete="email" /></label>{fields.includes('password') && <label>Password<input name="password" type="password" required minLength={passwordMinLength} maxLength={128} autoComplete="current-password" onKeyDown={submitOnEnter} /></label>}<button type="submit" disabled={loginRateLimited}>{submitLabel}</button></form>{error && <p id={loginRateLimited ? 'login-rate-limit-error' : undefined} role="alert">{error}</p>}{loginRateLimited && <p id="login-rate-limit-countdown">Try again in <span aria-live="off">{formatCountdown(loginRetryAfterSeconds)}</span>.</p>}{footer && <div className="auth-footer">{footer}</div>}</section></main>
 }
 
 function InvitationForm({ email, onSubmit, error, message, onBack }: { email: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; error: string | null; message: string | null; onBack: () => void }) {
@@ -439,7 +920,49 @@ function ChangePasswordForm({ onSubmit, error, onBack }: { onSubmit: (event: For
   return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Change your password</h1><form className="auth-form" onSubmit={onSubmit}><label>Current password<input name="currentPassword" type="password" required minLength={1} maxLength={128} autoComplete="current-password" /></label><label>New password<input name="newPassword" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label><label>Retype new password<input name="confirmNewPassword" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label><button type="submit">Change password</button></form>{error && <p role="alert">{error}</p>}<button className="link-button" type="button" onClick={onBack}>Back</button></section></main>
 }
 
-function AdminPanel({ invitations, users, integrations, integrationsLoaded, integrationPage, integrationTotalCount, credentialsByIntegration, credentialPages, credentialTotals, onCreate, onRevokeInvitation, onResendInvitation, onToggleUser, onCreateIntegration, onCreateCredential, onRevokeCredential, onDeactivateIntegration, onLoadIntegrations, onLoadCredentials }: {
+type AdminPanelProps = {
+  section: AdminSection
+  invitations: Invitation[]
+  users: AdminUser[]
+  integrations: Integration[]
+  integrationsLoaded: boolean
+  integrationPage: number
+  integrationTotalCount: number
+  credentialsByIntegration: Record<string, IntegrationCredential[]>
+  credentialPages: Record<string, number>
+  credentialTotals: Record<string, number>
+  onCreate: (event: FormEvent<HTMLFormElement>) => void
+  onRevokeInvitation: (invitation: Invitation) => void
+  onResendInvitation: (invitation: Invitation) => void
+  onToggleUser: (user: AdminUser) => void
+  onCreateIntegration: (event: FormEvent<HTMLFormElement>) => void
+  onCreateCredential: (integration: Integration, event: FormEvent<HTMLFormElement>) => void
+  onRevokeCredential: (integration: Integration, credential: IntegrationCredential) => void
+  onDeactivateIntegration: (integration: Integration) => void
+  onLoadIntegrations: (page: number) => void
+  onLoadCredentials: (integration: Integration, page: number) => void
+}
+
+function AdminPanel({ section, ...props }: AdminPanelProps) {
+  const titles: Record<AdminSection, string> = { users: 'Users', invitations: 'Invitations', integrations: 'Integrations' }
+  return <section className="page-section admin-page" aria-labelledby="admin-page-title"><div className="page-header"><div><p className="eyebrow">Administration</p><h2 id="admin-page-title">{titles[section]}</h2><p className="page-description">Administrative actions are restricted to active Admin members.</p></div></div>{section === 'invitations' && <InvitationAdminPanel invitations={props.invitations} now={Date.now()} onCreate={props.onCreate} onRevoke={props.onRevokeInvitation} onResend={props.onResendInvitation} />}{section === 'users' && <UserAdminPanel users={props.users} onToggle={props.onToggleUser} />}{section === 'integrations' && <IntegrationAdminPanel integrations={props.integrations} integrationsLoaded={props.integrationsLoaded} integrationPage={props.integrationPage} integrationTotalCount={props.integrationTotalCount} credentialsByIntegration={props.credentialsByIntegration} credentialPages={props.credentialPages} credentialTotals={props.credentialTotals} onCreate={props.onCreateIntegration} onCreateCredential={props.onCreateCredential} onRevokeCredential={props.onRevokeCredential} onDeactivate={props.onDeactivateIntegration} onLoadIntegrations={props.onLoadIntegrations} onLoadCredentials={props.onLoadCredentials} />}</section>
+}
+
+function InvitationAdminPanel({ invitations, now, onCreate, onRevoke, onResend }: { invitations: Invitation[]; now: number; onCreate: (event: FormEvent<HTMLFormElement>) => void; onRevoke: (invitation: Invitation) => void; onResend: (invitation: Invitation) => void }) {
+  return <div className="admin-content"><form className="admin-form" onSubmit={onCreate}><label>Invite email<input name="email" type="email" required maxLength={320} autoComplete="email" /></label><button type="submit">Create invitation</button></form><ul className="admin-list">{invitations.length === 0 && <li className="empty-state">No invitations found.</li>}{invitations.map(invitation => <li className="admin-list-item" key={invitation.id}><span className="admin-list-content">{invitation.email} — {invitation.status} — invitation email: {invitation.lastInvitationEmailDeliveryStatus ?? 'NOT_ATTEMPTED'}{isStalePending(invitation, now) && <><br /><small role="note">The result is unknown; resending may produce a duplicate email.</small></>}</span>{canResend(invitation, now) && <button className="admin-list-action" type="button" onClick={() => onResend(invitation)}>Resend invitation email</button>}{invitation.status === 'PENDING' && <button className="admin-list-action" type="button" onClick={() => onRevoke(invitation)}>Revoke</button>}</li>)}</ul></div>
+}
+
+function UserAdminPanel({ users, onToggle }: { users: AdminUser[]; onToggle: (user: AdminUser) => void }) {
+  return <div className="admin-content"><ul className="admin-list">{users.length === 0 && <li className="empty-state">No users found.</li>}{users.map(member => <li className="admin-list-item" key={member.id}><span className="admin-list-content"><strong>{member.displayName}</strong><br /><small>{member.email} · {member.role} · {member.isActive ? 'Active' : 'Inactive'}</small></span><button className="admin-list-action" type="button" onClick={() => onToggle(member)}>{member.isActive ? 'Deactivate' : 'Reactivate'}</button></li>)}</ul></div>
+}
+
+function IntegrationAdminPanel({ integrations, integrationsLoaded, integrationPage, integrationTotalCount, credentialsByIntegration, credentialPages, credentialTotals, onCreate, onCreateCredential, onRevokeCredential, onDeactivate, onLoadIntegrations, onLoadCredentials }: { integrations: Integration[]; integrationsLoaded: boolean; integrationPage: number; integrationTotalCount: number; credentialsByIntegration: Record<string, IntegrationCredential[]>; credentialPages: Record<string, number>; credentialTotals: Record<string, number>; onCreate: (event: FormEvent<HTMLFormElement>) => void; onCreateCredential: (integration: Integration, event: FormEvent<HTMLFormElement>) => void; onRevokeCredential: (integration: Integration, credential: IntegrationCredential) => void; onDeactivate: (integration: Integration) => void; onLoadIntegrations: (page: number) => void; onLoadCredentials: (integration: Integration, page: number) => void }) {
+  const [expandedIntegrationId, setExpandedIntegrationId] = useState<string | null>(null)
+  const integrationPageCount = Math.max(1, Math.ceil(integrationTotalCount / 10))
+  return <div className="admin-content"><form className="admin-form integration-form" onSubmit={onCreate}><div className="form-grid"><label>Integration identifier<input name="identifier" required minLength={1} maxLength={100} pattern="[a-z0-9][a-z0-9._-]*" placeholder="erp-production" /></label><label>Integration name<input name="name" required minLength={1} maxLength={120} placeholder="ERP production" /></label><label>First credential name<input name="credentialName" required minLength={1} maxLength={120} placeholder="ERP API key" /></label><label>Expires in days<input name="expiresInDays" type="number" required min={1} max={1825} defaultValue={365} /></label></div><label className="checkbox-label"><input name="permission" type="checkbox" checked readOnly /> <span>integration.self.read</span></label><button type="submit">Create integration</button></form>{!integrationsLoaded ? <button type="button" className="admin-list-action" onClick={() => onLoadIntegrations(1)}>Load integrations</button> : integrations.length === 0 ? <p className="empty-state">No integrations registered.</p> : <ul className="admin-list integration-list">{integrations.map(integration => { const credentials = credentialsByIntegration[integration.id] ?? []; const credentialPage = credentialPages[integration.id] ?? 1; const credentialPageCount = Math.max(1, Math.ceil((credentialTotals[integration.id] ?? credentials.length) / 25)); const expanded = expandedIntegrationId === integration.id; return <li className="admin-list-item integration-item" key={integration.id}><div className="admin-list-content"><strong>{integration.name}</strong><br /><small>{integration.identifier} · {integration.status}</small><br /><small>Created {formatDate(integration.createdAtUtc)}</small>{integration.deactivatedAtUtc && <><br /><small>Deactivated {formatDate(integration.deactivatedAtUtc)}</small></>}</div><div className="integration-actions"><button className="admin-list-action" type="button" onClick={() => setExpandedIntegrationId(expanded ? null : integration.id)}>{expanded ? 'Hide credentials' : 'View credentials'}</button>{integration.status === 'ACTIVE' && <button className="admin-list-action danger-action" type="button" onClick={() => onDeactivate(integration)}>Deactivate integration</button>}</div>{expanded && <div className="integration-details"><h3>Credentials</h3><form className="admin-form credential-form" onSubmit={event => onCreateCredential(integration, event)}><div className="form-grid"><label>Credential name<input name="credentialName" required minLength={1} maxLength={120} /></label><label>Expires in days<input name="expiresInDays" type="number" required min={1} max={1825} defaultValue={365} /></label></div><label className="checkbox-label"><input name="permission" type="checkbox" checked readOnly /> <span>integration.self.read</span></label><button type="submit" disabled={integration.status !== 'ACTIVE'}>Create credential</button></form>{credentials.length === 0 ? <p className="empty-state">No credentials found.</p> : <ul className="admin-list">{credentials.map(credential => <li className="admin-list-item" key={credential.id}><span className="admin-list-content"><strong>{credential.name}</strong><br /><small>{credential.keyId} · {credential.status} · expires {formatDate(credential.expiresAtUtc)}</small><br /><small>{credential.permissions.join(', ')}</small></span>{credential.status === 'ACTIVE' && integration.status === 'ACTIVE' && <button className="admin-list-action danger-action" type="button" onClick={() => onRevokeCredential(integration, credential)}>Revoke credential</button>}</li>)}</ul>}{credentialPageCount > 1 && <Pagination page={credentialPage} pageCount={credentialPageCount} onPageChange={page => onLoadCredentials(integration, page)} />}</div>}</li> })}</ul>}{integrationPageCount > 1 && <Pagination page={integrationPage} pageCount={integrationPageCount} onPageChange={onLoadIntegrations} />}</div>
+}
+
+function LegacyAdminPanel({ invitations, users, integrations, integrationsLoaded, integrationPage, integrationTotalCount, credentialsByIntegration, credentialPages, credentialTotals, onCreate, onRevokeInvitation, onResendInvitation, onToggleUser, onCreateIntegration, onCreateCredential, onRevokeCredential, onDeactivateIntegration, onLoadIntegrations, onLoadCredentials }: {
   invitations: Invitation[]
   users: AdminUser[]
   integrations: Integration[]
