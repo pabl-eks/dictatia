@@ -138,6 +138,22 @@ dictatia/
 
 **Project-count rule:** Start with a small number of .NET projects. Split a module into separate assemblies only when actual coupling, independent release needs or enforcement justify it. Folder boundaries plus architecture tests can be sufficient initially.
 
+### Frontend application structure
+
+The React PWA keeps one authenticated application shell in
+`src/frontend/src/App.tsx`. The shell owns responsive sidebar/header navigation,
+browser History API routing and the in-memory authenticated session; it does not
+persist credentials or CRM drafts in browser storage. The Customers area is
+available to every active member at `/customers`, `/customers/new` and
+`/customers/{customerId}`. Customer detail uses General and Addresses tabs while
+preserving the API's ETag, `If-Match`, CSRF and idempotency requirements.
+
+Active Admin members see an Administration submenu with separate
+`/admin/users`, `/admin/invitations` and `/admin/integrations` pages. The frontend
+only hides or reveals navigation based on the server-provided role; all
+authentication, membership, role, scope and object authorization remains
+server-side. No new UI framework or client-side business API was introduced.
+
 ## 7. API-first contract
 
 **Source of truth:** `contracts/openapi/dictatia-v1.yaml`. Keep generated runtime OpenAPI aligned with it through automated checks.

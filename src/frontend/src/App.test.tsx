@@ -1,11 +1,24 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+
+function mockLoginFlow(loginResponse: Response) {
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const path = String(input)
+    if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+    if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+    if (path === '/api/v1/auth/me') return new Response(null, { status: 401 })
+    if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-login' }), { status: 200 })
+    if (path === '/api/v1/auth/login') return loginResponse
+    throw new Error(`Unexpected request: ${path}`)
+  })
+}
 
 describe('App', () => {
   afterEach(() => {
     cleanup()
     window.history.replaceState({}, '', '/')
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -216,6 +229,88 @@ describe('App', () => {
     expect(fetchMock.mock.calls.some(([input]) => input === '/api/v1/auth/login')).toBe(true)
   })
 
+  it('sends short login passwords to the server for validation', async () => {
+    const fetchMock = mockLoginFlow(new Response(JSON.stringify({ title: 'Authentication Failed', code: 'authentication_failed' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/problem+json' },
+    }))
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in to Dictatia' })).toBeInTheDocument())
+
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'member@example.com' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'short' } })
+    fireEvent.submit(screen.getByRole('button', { name: 'Sign in' }).closest('form')!)
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Authentication Failed'))
+    expect(fetchMock.mock.calls.filter(([input]) => input === '/api/v1/auth/login')).toHaveLength(1)
+  })
+
+  it('shows a Retry-After countdown, blocks duplicate login attempts and re-enables the form', async () => {
+    const fetchMock = mockLoginFlow(new Response(JSON.stringify({ title: 'Too Many Requests' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/problem+json', 'Retry-After': '125' },
+    }))
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in to Dictatia' })).toBeInTheDocument())
+
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'member@example.com' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'WrongPassword123!' } })
+    const form = screen.getByRole('button', { name: 'Sign in' }).closest('form')!
+    vi.useFakeTimers()
+    const clearIntervalSpy = vi.spyOn(window, 'clearInterval')
+    await act(async () => { fireEvent.submit(form); await Promise.resolve(); await Promise.resolve() })
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Too many login attempts. Please try again in 3 minutes.')
+    expect(screen.getByText('02:05').parentElement).toHaveTextContent('Try again in 02:05.')
+    expect(screen.getByText('02:05')).toHaveAttribute('aria-live', 'off')
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeDisabled()
+    expect(form).toHaveAttribute('aria-describedby', 'login-rate-limit-error login-rate-limit-countdown')
+
+    fireEvent.submit(form)
+    expect(fetchMock.mock.calls.filter(([input]) => input === '/api/v1/auth/login')).toHaveLength(1)
+
+    await act(async () => { vi.advanceTimersByTime(1_000) })
+    expect(screen.getByText('02:04').parentElement).toHaveTextContent('Try again in 02:04.')
+    await act(async () => { vi.advanceTimersByTime(124_000) })
+    expect(screen.getByRole('button', { name: 'Sign in' })).not.toBeDisabled()
+    expect(screen.queryByText(/Try again in/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(clearIntervalSpy).toHaveBeenCalled()
+  })
+
+  it.each([
+    ['without Retry-After', undefined],
+    ['with an invalid Retry-After', 'not-a-number'],
+  ])('falls back to a generic login rate-limit message %s', async (_caseName, retryAfter) => {
+    const headers = retryAfter === undefined ? undefined : { 'Retry-After': retryAfter }
+    mockLoginFlow(new Response(JSON.stringify({ title: 'Too Many Requests' }), { status: 429, headers }))
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in to Dictatia' })).toBeInTheDocument())
+
+    const form = screen.getByRole('button', { name: 'Sign in' }).closest('form')!
+    await act(async () => { fireEvent.submit(form); await Promise.resolve(); await Promise.resolve() })
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Too many login attempts. Please try again later.')
+    expect(screen.getByRole('button', { name: 'Sign in' })).not.toBeDisabled()
+    expect(screen.queryByText(/Try again in/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the normal authentication error for a 401 response', async () => {
+    mockLoginFlow(new Response(JSON.stringify({ title: 'Authentication Failed', code: 'authentication_failed' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/problem+json' },
+    }))
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in to Dictatia' })).toBeInTheDocument())
+
+    const form = screen.getByRole('button', { name: 'Sign in' }).closest('form')!
+    await act(async () => { fireEvent.submit(form); await Promise.resolve(); await Promise.resolve() })
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Authentication Failed')
+    expect(screen.getByRole('button', { name: 'Sign in' })).not.toBeDisabled()
+    expect(screen.queryByText(/Too many login attempts/)).not.toBeInTheDocument()
+  })
+
   it('lists and opens customer detail for an authenticated member', async () => {
     const customerId = '00000000-0000-0000-0000-000000000010'
     const customer = {
@@ -355,5 +450,57 @@ describe('App', () => {
     const action = await screen.findByRole('button', { name: 'Deactivate' })
     expect(action).toHaveClass('admin-list-action')
     expect(action.closest('li')).toHaveClass('admin-list-item')
+  })
+
+  it('keeps administration links out of the member shell and supports direct customer routes', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000011'
+    const customer = { id: customerId, legalName: 'Direct Customer', tradeName: 'Direct', taxIdentifier: null, taxCountryCode: 'ES', email: 'contact@example.com', phone: null, website: null, notes: null, isActive: true, addresses: [] }
+    window.history.replaceState({}, '', `/customers/${customerId}`)
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"direct-etag"' } })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Users' })).not.toBeInTheDocument()
+    expect(window.location.pathname).toBe(`/customers/${customerId}`)
+    await screen.getByRole('tab', { name: /Addresses/ }).click()
+    expect(window.location.search).toBe('?tab=addresses')
+    expect(screen.getByRole('heading', { name: 'Addresses' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'General information' })).not.toBeInTheDocument()
+  })
+
+  it('separates administrator pages while preserving browser navigation', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 })
+      if (path === '/api/v1/admin/invitations?page=1&pageSize=25') return new Response(JSON.stringify({ items: [{ id: 'inv', email: 'member@example.com', status: 'PENDING', createdAtUtc: '2026-01-01T00:00:00Z', expiresAtUtc: '2026-01-31T00:00:00Z' }] }), { status: 200 })
+      if (path === '/api/v1/admin/users?page=1&pageSize=25') return new Response(JSON.stringify({ items: [{ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER', isActive: true }] }), { status: 200 })
+      if (path.startsWith('/api/v1/admin/integrations?')) return new Response(JSON.stringify({ items: [], page: 1, pageSize: 10, totalCount: 0 }), { status: 200 })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Invitations' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Users' }).click()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Users' })).toBeInTheDocument())
+    expect(screen.queryByRole('heading', { name: 'Invitations' })).not.toBeInTheDocument()
+    expect(window.location.pathname).toBe('/admin/users')
+    await screen.getByRole('button', { name: 'Integrations' }).click()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Integrations' })).toBeInTheDocument())
+    expect(screen.queryByRole('heading', { name: 'Users' })).not.toBeInTheDocument()
+    await screen.getByRole('button', { name: 'Collapse navigation' }).click()
+    expect(document.querySelector('.app-shell')).toHaveClass('sidebar-collapsed')
+    window.history.back()
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    await waitFor(() => expect(window.location.pathname).toBe('/admin/users'))
   })
 })
