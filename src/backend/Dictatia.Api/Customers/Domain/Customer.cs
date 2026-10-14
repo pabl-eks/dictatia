@@ -193,6 +193,107 @@ public sealed class CustomerCreationOperation
     public DateTime ExpiresAtUtc { get; private set; }
 }
 
+public sealed class CommercialGroup
+{
+    private CommercialGroup() { }
+
+    public CommercialGroup(string name, string? description, DateTime nowUtc,
+        Guid? userId, Guid? integrationId, Guid? id = null)
+    {
+        Id = id ?? Guid.NewGuid();
+        SetName(name);
+        Description = description;
+        CreatedAtUtc = UpdatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        CreatedByUserId = UpdatedByUserId = userId;
+        CreatedByIntegrationId = UpdatedByIntegrationId = integrationId;
+        ConcurrencyToken = Guid.NewGuid();
+    }
+
+    public Guid Id { get; private set; }
+    public string Name { get; private set; } = string.Empty;
+    public string NormalizedName { get; private set; } = string.Empty;
+    public string? Description { get; private set; }
+    public DateTime CreatedAtUtc { get; private set; }
+    public DateTime UpdatedAtUtc { get; private set; }
+    public Guid? CreatedByUserId { get; private set; }
+    public Guid? CreatedByIntegrationId { get; private set; }
+    public Guid? UpdatedByUserId { get; private set; }
+    public Guid? UpdatedByIntegrationId { get; private set; }
+    public Guid ConcurrencyToken { get; private set; }
+
+    public void ApplyUpdate(string name, string? description, DateTime nowUtc,
+        Guid? userId, Guid? integrationId)
+    {
+        SetName(name);
+        Description = description;
+        UpdatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        UpdatedByUserId = userId;
+        UpdatedByIntegrationId = integrationId;
+        ConcurrencyToken = Guid.NewGuid();
+    }
+
+    private void SetName(string name)
+    {
+        Name = CommercialGroupNameNormalization.NormalizeDisplay(name);
+        NormalizedName = CommercialGroupNameNormalization.NormalizeComparison(Name);
+    }
+}
+
+public static class CommercialGroupNameNormalization
+{
+    public static string NormalizeDisplay(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        var builder = new StringBuilder(value.Length);
+        var pendingSpace = false;
+        foreach (var character in value)
+        {
+            if (char.IsWhiteSpace(character))
+            {
+                if (builder.Length > 0) pendingSpace = true;
+                continue;
+            }
+
+            if (pendingSpace) builder.Append(' ');
+            builder.Append(character);
+            pendingSpace = false;
+        }
+
+        return builder.ToString().Normalize(NormalizationForm.FormC);
+    }
+
+    public static string NormalizeComparison(string displayName) => displayName.ToUpperInvariant();
+}
+
+public sealed class CommercialGroupCreationOperation
+{
+    private CommercialGroupCreationOperation() { }
+
+    public CommercialGroupCreationOperation(string actorKind, Guid actorId, string operation, string key,
+        string fingerprint, Guid? groupId, DateTime nowUtc)
+    {
+        Id = Guid.NewGuid();
+        ActorKind = actorKind;
+        ActorId = actorId;
+        Operation = operation;
+        IdempotencyKey = key;
+        RequestFingerprint = fingerprint;
+        GroupId = groupId;
+        CreatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        ExpiresAtUtc = CreatedAtUtc.AddDays(7);
+    }
+
+    public Guid Id { get; private set; }
+    public string ActorKind { get; private set; } = string.Empty;
+    public Guid ActorId { get; private set; }
+    public string Operation { get; private set; } = string.Empty;
+    public string IdempotencyKey { get; private set; } = string.Empty;
+    public string RequestFingerprint { get; private set; } = string.Empty;
+    public Guid? GroupId { get; private set; }
+    public DateTime CreatedAtUtc { get; private set; }
+    public DateTime ExpiresAtUtc { get; private set; }
+}
+
 public sealed class CustomerDeletionAudit
 {
     private CustomerDeletionAudit() { }

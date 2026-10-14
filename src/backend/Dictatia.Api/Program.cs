@@ -45,7 +45,9 @@ builder.Services.AddOpenApi("v1", options =>
 
             foreach (var operation in operations.Values)
             {
-                var customerOrReference = path.StartsWith("/api/v1/customers", StringComparison.Ordinal) || path == "/api/v1/reference/countries";
+                var customerOrReference = path.StartsWith("/api/v1/customers", StringComparison.Ordinal) ||
+                                           path.StartsWith("/api/v1/commercial-groups", StringComparison.Ordinal) ||
+                                           path == "/api/v1/reference/countries";
                 var customerDelete = path == "/api/v1/customers/{customerId}" && operation.OperationId == "deleteCustomer";
                 var scheme = customerDelete
                     ? "cookieAuth"
@@ -199,6 +201,7 @@ app.MapIdentityEndpoints();
 app.MapInvitationEndpoints();
 app.MapIntegrationEndpoints();
 app.MapCustomerEndpoints();
+app.MapCommercialGroupEndpoints();
 
 if (app.Environment.IsEnvironment("Testing"))
 {

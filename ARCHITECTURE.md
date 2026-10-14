@@ -152,9 +152,10 @@ Active Admin members see an Administration submenu with separate
 `/admin/users`, `/admin/invitations` and `/admin/integrations` pages. The frontend
 only hides or reveals navigation based on the server-provided role; all
 authentication, membership, role, scope and object authorization remains
-server-side. MVP-005.2 adds a `/commercial-groups` view for active Admins and
-Members when its approved slices are implemented; no such runtime route exists
-yet. No new UI framework or client-side business API was introduced.
+server-side. MVP-005.2 Slice 1 adds the Customers-owned
+`/api/v1/commercial-groups` lifecycle API for active Admins and Members; the
+`/commercial-groups` PWA view remains deferred to Slice 3. No new UI framework
+or client-side business API was introduced.
 
 ## 7. API-first contract
 
@@ -177,7 +178,7 @@ yet. No new UI framework or client-side business API was introduced.
 - Browser: secure server-managed session or equivalent proven authentication mechanism; prefer HttpOnly, Secure and SameSite cookies with CSRF protection for state-changing requests.
 - External integrations: Admin-managed `Integration` identities with one or more independent `IntegrationCredential` records, displayed once, stored as hashes, revocable and expiring; use `Authorization: Bearer` over HTTPS. Credentials expire after a required lifetime of 1 to 1,825 days, defaulting to 365 days, and the lifetime is immutable after creation.
 - Check active workspace membership, **role**, integration credential **permission** and resource access on every protected endpoint and ID-based lookup, including nested resources, downloads and AI jobs. Resource-specific permissions are introduced with the resource increment that owns the endpoint.
-- Members may create and update shared CRM data. Physical deletion of customers and other protected business entities, user administration and instance settings are Admin-only except for the explicit Customers-module address and approved commercial-group exceptions. Commercial-group reads require `customers.read`; group mutations and customer assignment require `customers.write`; these permissions remain independent and groups are not an authorization boundary. Cookie mutations require CSRF, and group/customer edits use strong ETags. The MVP-005.2 contract is staged ahead of runtime until its slices are implemented and reconciled.
+- Members may create and update shared CRM data. Physical deletion of customers and other protected business entities, user administration and instance settings are Admin-only except for the explicit Customers-module address and approved commercial-group exceptions. Commercial-group reads require `customers.read`; group mutations and customer assignment require `customers.write`; these permissions remain independent and groups are not an authorization boundary. Cookie mutations require CSRF, and group/customer edits use strong ETags. MVP-005.2 Slice 1 group lifecycle paths are implemented and reconciled; customer assignment/filtering and the PWA view remain deferred to later slices.
 - Integration and credential management endpoints require an active Admin cookie session and CSRF protection. Bearer credentials cannot manage credentials, invoke interactive-only operations or confirm AI-proposed changes. Integration and credential creation are idempotent within the authenticated Admin/operation/integration scope and a replay never re-exposes a secret; operational replacement is create, configure and revoke, with no rotation endpoint. Repeated revocation or deactivation is successful without a further mutation; `409 Conflict` is reserved for real conflicts.
 - Authentication selection gives precedence to an `Authorization` header. An invalid or malformed Bearer credential fails rather than falling back to a valid browser cookie. Deactivating an integration invalidates all of its credentials immediately; the creating Admin is audit metadata and not an authentication dependency.
 - MVP-004 exposes only `integration.self.read` through `GET /api/v1/integrations/self`; CRM permissions are introduced by their resource-owning increments. Rate limit technical use at 60 requests per minute per credential and 120 per source IP, and management at five operations per Admin and twenty per source IP per fifteen-minute window, with malformed/unknown Bearer attempts charged only to the IP bucket. Cap request sizes and enforce per-user quotas for expensive AI operations.

@@ -282,6 +282,39 @@ public sealed class OpenApiContractTests
             Assert.Contains(responses.Children.Keys, key => key.ToString() == status);
     }
 
+    [Fact]
+    public void Mvp0052_slice_one_contract_defines_group_lifecycle_and_independent_permissions()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var components = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]);
+        var schemas = Mapping(components, "schemas");
+
+        foreach (var path in new[] { "/api/v1/commercial-groups", "/api/v1/commercial-groups/{groupId}" })
+            Assert.Contains(paths.Children.Keys, candidate => candidate.ToString() == path);
+
+        var collection = Mapping(paths, "/api/v1/commercial-groups");
+        Assert.Equal("listCommercialGroups", Scalar(Mapping(collection, "get"), "operationId"));
+        Assert.Equal("createCommercialGroup", Scalar(Mapping(collection, "post"), "operationId"));
+        var detail = Mapping(paths, "/api/v1/commercial-groups/{groupId}");
+        Assert.Equal("getCommercialGroup", Scalar(Mapping(detail, "get"), "operationId"));
+        Assert.Equal("updateCommercialGroup", Scalar(Mapping(detail, "patch"), "operationId"));
+        Assert.Equal("deleteCommercialGroup", Scalar(Mapping(detail, "delete"), "operationId"));
+
+        var createParameters = Sequence(Mapping(collection, "post"), "parameters");
+        Assert.Contains(createParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CommercialGroupIdempotencyKey");
+        var createSecurity = Sequence(Mapping(collection, "post"), "security");
+        Assert.Contains(createSecurity.Children, requirement => Assert.IsType<YamlMappingNode>(requirement).Children.Keys.Any(key => key.ToString() == "cookieAuth"));
+        Assert.Contains(createSecurity.Children, requirement => Assert.IsType<YamlMappingNode>(requirement).Children.Keys.Any(key => key.ToString() == "bearerAuth"));
+
+        var groupSchema = Mapping(schemas, "CommercialGroup");
+        var groupProperties = Mapping(groupSchema, "properties");
+        Assert.Equal("100", Scalar(Mapping(groupProperties, "name"), "maxLength"));
+        Assert.Equal("500", Scalar(Mapping(groupProperties, "description"), "maxLength"));
+        var deleteResponses = Mapping(Mapping(detail, "delete"), "responses");
+        Assert.Equal("#/components/responses/CommercialGroupConflict", Scalar(Assert.IsType<YamlMappingNode>(deleteResponses[new YamlScalarNode("409")]), "$ref"));
+    }
+
     private static YamlMappingNode LoadContract()
     {
         var root = FindRepositoryRoot();
