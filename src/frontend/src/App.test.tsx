@@ -216,6 +216,33 @@ describe('App', () => {
     expect(fetchMock.mock.calls.some(([input]) => input === '/api/v1/auth/login')).toBe(true)
   })
 
+  it('lists and opens customer detail for an authenticated member', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000010'
+    const customer = {
+      id: customerId, legalName: 'Acme Services', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES',
+      email: null, phone: null, website: null, notes: null, isActive: true, addresses: [],
+    }
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ ...customer, updatedAtUtc: '2026-01-01T00:00:00Z' }], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"customer-etag"' } })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Member' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Customers' }).click()
+    await waitFor(() => expect(screen.getByRole('button', { name: /Acme Services/ })).toBeInTheDocument())
+    expect(fetchMock.mock.calls.some(([input]) => String(input).startsWith('/api/v1/customers?'))).toBe(true)
+    await screen.getByRole('button', { name: /Acme Services/ }).click()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
+    expect(screen.getByDisplayValue('Acme Services')).toBeInTheDocument()
+  })
+
   it('allows an administrator to revoke a pending invitation', async () => {
     const invitationId = '00000000-0000-0000-0000-000000000001'
     const fetchMock = vi.spyOn(globalThis, 'fetch')

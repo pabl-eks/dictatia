@@ -57,4 +57,11 @@ public sealed class CustomerFoundationTests
         Assert.EndsWith("\"", etag);
         Assert.DoesNotContain("W/", etag);
     }
+
+    [Fact]
+    public void Search_normalization_is_case_and_accent_insensitive()
+    {
+        Assert.Equal("MALAGA SERVICIOS", CustomerNormalization.NormalizeSearchValue("  Málaga   Servicios "));
+        Assert.Equal("MALAGA SERVICIOS", CustomerNormalization.NormalizeSearchValue("malaga servicios"));
+    }
 }

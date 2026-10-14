@@ -94,3 +94,20 @@ button:disabled { cursor: wait; opacity: .65; }
   .session-actions { flex-direction: column; align-items: stretch; }
   .session-actions button { width: 100%; }
 }
+ .customer-panel {
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border, #d8dee8);
+}
+.customer-panel-header { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.customer-panel-header h2, .customer-panel-header h3 { margin-right: auto; }
+.customer-list .customer-link { text-align: left; width: 100%; border: 0; background: transparent; color: inherit; cursor: pointer; }
+.customer-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; margin: 1rem 0; }
+.customer-pagination { display: flex; align-items: center; justify-content: center; gap: .75rem; margin: 1rem 0; }
+.customer-detail { margin-top: 1rem; padding: 1rem; border: 1px solid var(--border, #d8dee8); border-radius: .5rem; }
+.address-edit-form { display: flex; align-items: end; gap: .5rem; flex-wrap: wrap; width: 100%; }
+.address-edit-form label { flex: 1 1 14rem; }
+@media (max-width: 640px) {
+  .customer-panel-header, .address-edit-form { align-items: stretch; }
+  .customer-panel-header button, .address-edit-form button { width: 100%; }
+}

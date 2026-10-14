@@ -71,6 +71,15 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<string>("SearchLegalName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("SearchTradeName")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<string>("TaxCountryCode")
                         .IsRequired()
                         .HasMaxLength(2)
@@ -103,9 +112,18 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
 
                     b.HasIndex("CreatedByUserId");
 
+                    b.HasIndex("SearchLegalName")
+                        .HasDatabaseName("IX_Customers_SearchLegalName");
+
+                    b.HasIndex("SearchTradeName")
+                        .HasDatabaseName("IX_Customers_SearchTradeName");
+
                     b.HasIndex("UpdatedByIntegrationId");
 
                     b.HasIndex("UpdatedByUserId");
+
+                    b.HasIndex("IsActive", "UpdatedAtUtc", "Id")
+                        .HasDatabaseName("IX_Customers_ListOrder");
 
                     b.HasIndex("TaxCountryCode", "NormalizedLegalName", "NormalizedTaxIdentifier")
                         .IsUnique()
@@ -113,10 +131,11 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .HasFilter("\"NormalizedTaxIdentifier\" IS NOT NULL");
 
                     b.ToTable("Customers", "dictatia", t =>
-                    {
-                        t.HasCheckConstraint("CK_Customers_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
-                        t.HasCheckConstraint("CK_Customers_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
-                    });
+                        {
+                            t.HasCheckConstraint("CK_Customers_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
+
+                            t.HasCheckConstraint("CK_Customers_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
+                        });
                 });
 
             modelBuilder.Entity("Dictatia.Api.Customers.Domain.CustomerAddress", b =>
@@ -198,10 +217,11 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                     b.HasIndex("UpdatedByUserId");
 
                     b.ToTable("CustomerAddresses", "dictatia", t =>
-                    {
-                        t.HasCheckConstraint("CK_CustomerAddresses_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
-                        t.HasCheckConstraint("CK_CustomerAddresses_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
-                    });
+                        {
+                            t.HasCheckConstraint("CK_CustomerAddresses_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
+
+                            t.HasCheckConstraint("CK_CustomerAddresses_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
+                        });
                 });
 
             modelBuilder.Entity("Dictatia.Api.Customers.Domain.CustomerCreationOperation", b =>
@@ -218,10 +238,13 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<Guid?>("AddressId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<Guid>("CustomerId")
+                    b.Property<Guid?>("CustomerId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTime>("ExpiresAtUtc")
@@ -242,9 +265,12 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
 
+                    b.Property<Guid?>("TargetCustomerId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
 
-                    b.HasIndex("ActorKind", "ActorId", "Operation", "IdempotencyKey")
+                    b.HasIndex("ActorKind", "ActorId", "Operation", "TargetCustomerId", "IdempotencyKey")
                         .IsUnique()
                         .HasDatabaseName("UX_CustomerCreationOperations_Scope");
 

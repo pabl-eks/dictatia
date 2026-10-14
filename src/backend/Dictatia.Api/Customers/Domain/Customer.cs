@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Dictatia.Api.Customers.Domain;
@@ -6,27 +8,18 @@ public sealed class Customer
 {
     private Customer() { }
 
-    public Customer(
-        string legalName,
-        string? tradeName,
-        string? taxIdentifier,
-        string taxCountryCode,
-        string? normalizedTaxIdentifier,
-        string? email,
-        string? phone,
-        string? website,
-        string? notes,
-        DateTime nowUtc,
-        Guid? userId,
-        Guid? integrationId,
-        Guid? id = null)
+    public Customer(string legalName, string? tradeName, string? taxIdentifier, string taxCountryCode,
+        string? normalizedTaxIdentifier, string? email, string? phone, string? website, string? notes,
+        DateTime nowUtc, Guid? userId, Guid? integrationId, Guid? id = null)
     {
         Id = id ?? Guid.NewGuid();
         LegalName = legalName;
         TradeName = tradeName;
         TaxIdentifier = taxIdentifier;
         TaxCountryCode = taxCountryCode;
-        NormalizedLegalName = Regex.Replace(legalName.Trim().ToUpperInvariant(), "\\s+", " ", RegexOptions.CultureInvariant);
+        NormalizedLegalName = NormalizeLegalName(legalName);
+        SearchLegalName = NormalizeSearch(legalName)!;
+        SearchTradeName = NormalizeSearch(tradeName);
         NormalizedTaxIdentifier = normalizedTaxIdentifier;
         Email = email;
         Phone = phone;
@@ -45,6 +38,8 @@ public sealed class Customer
     public string? TaxIdentifier { get; private set; }
     public string TaxCountryCode { get; private set; } = "ES";
     public string NormalizedLegalName { get; private set; } = string.Empty;
+    public string SearchLegalName { get; private set; } = string.Empty;
+    public string? SearchTradeName { get; private set; }
     public string? NormalizedTaxIdentifier { get; private set; }
     public string? Email { get; private set; }
     public string? Phone { get; private set; }
@@ -59,27 +54,58 @@ public sealed class Customer
     public Guid? UpdatedByIntegrationId { get; private set; }
     public Guid ConcurrencyToken { get; private set; }
     public ICollection<CustomerAddress> Addresses { get; private set; } = new List<CustomerAddress>();
+
+    public void ApplyUpdate(string legalName, string? tradeName, string? taxIdentifier, string taxCountryCode,
+        string? normalizedTaxIdentifier, string? email, string? phone, string? website, string? notes,
+        bool isActive, DateTime nowUtc, Guid? userId, Guid? integrationId)
+    {
+        LegalName = legalName;
+        TradeName = tradeName;
+        TaxIdentifier = taxIdentifier;
+        TaxCountryCode = taxCountryCode;
+        NormalizedLegalName = NormalizeLegalName(legalName);
+        SearchLegalName = NormalizeSearch(legalName)!;
+        SearchTradeName = NormalizeSearch(tradeName);
+        NormalizedTaxIdentifier = normalizedTaxIdentifier;
+        Email = email;
+        Phone = phone;
+        Website = website;
+        Notes = notes;
+        IsActive = isActive;
+        Touch(nowUtc, userId, integrationId);
+    }
+
+    public void Touch(DateTime nowUtc, Guid? userId, Guid? integrationId)
+    {
+        UpdatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        UpdatedByUserId = userId;
+        UpdatedByIntegrationId = integrationId;
+        ConcurrencyToken = Guid.NewGuid();
+    }
+
+    private static string NormalizeLegalName(string value) =>
+        Regex.Replace(value.Trim().ToUpperInvariant(), "\\s+", " ", RegexOptions.CultureInvariant);
+
+    private static string? NormalizeSearch(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var formD = value.Trim().ToUpperInvariant().Normalize(NormalizationForm.FormD);
+        var builder = new StringBuilder(formD.Length);
+        foreach (var character in formD)
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(character) != UnicodeCategory.NonSpacingMark) builder.Append(character);
+        }
+        return Regex.Replace(builder.ToString().Normalize(NormalizationForm.FormC), "\\s+", " ", RegexOptions.CultureInvariant);
+    }
 }
 
 public sealed class CustomerAddress
 {
     private CustomerAddress() { }
 
-    public CustomerAddress(
-        Guid customerId,
-        string? label,
-        string? addressLine1,
-        string? addressLine2,
-        string? addressLine3,
-        string? postalCode,
-        string? locality,
-        string? province,
-        string countryCode,
-        bool isPrimary,
-        DateTime nowUtc,
-        Guid? userId,
-        Guid? integrationId,
-        Guid? id = null)
+    public CustomerAddress(Guid customerId, string? label, string? addressLine1, string? addressLine2, string? addressLine3,
+        string? postalCode, string? locality, string? province, string countryCode, bool isPrimary, DateTime nowUtc,
+        Guid? userId, Guid? integrationId, Guid? id = null)
     {
         Id = id ?? Guid.NewGuid();
         CustomerId = customerId;
@@ -114,21 +140,42 @@ public sealed class CustomerAddress
     public Guid? CreatedByIntegrationId { get; private set; }
     public Guid? UpdatedByUserId { get; private set; }
     public Guid? UpdatedByIntegrationId { get; private set; }
+
+    public void ApplyUpdate(string? label, string? addressLine1, string? addressLine2, string? addressLine3,
+        string? postalCode, string? locality, string? province, string countryCode, bool isPrimary,
+        DateTime nowUtc, Guid? userId, Guid? integrationId)
+    {
+        Label = label;
+        AddressLine1 = addressLine1;
+        AddressLine2 = addressLine2;
+        AddressLine3 = addressLine3;
+        PostalCode = postalCode;
+        Locality = locality;
+        Province = province;
+        CountryCode = countryCode;
+        IsPrimary = isPrimary;
+        UpdatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        UpdatedByUserId = userId;
+        UpdatedByIntegrationId = integrationId;
+    }
 }
 
 public sealed class CustomerCreationOperation
 {
     private CustomerCreationOperation() { }
 
-    public CustomerCreationOperation(string actorKind, Guid actorId, string key, string fingerprint, Guid customerId, DateTime nowUtc)
+    public CustomerCreationOperation(string actorKind, Guid actorId, string operation, string key, string fingerprint,
+        Guid? customerId, Guid? targetCustomerId, Guid? addressId, DateTime nowUtc)
     {
         Id = Guid.NewGuid();
         ActorKind = actorKind;
         ActorId = actorId;
-        Operation = "customer.create";
+        Operation = operation;
         IdempotencyKey = key;
         RequestFingerprint = fingerprint;
         CustomerId = customerId;
+        TargetCustomerId = targetCustomerId;
+        AddressId = addressId;
         CreatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         ExpiresAtUtc = CreatedAtUtc.AddDays(7);
     }
@@ -136,10 +183,12 @@ public sealed class CustomerCreationOperation
     public Guid Id { get; private set; }
     public string ActorKind { get; private set; } = string.Empty;
     public Guid ActorId { get; private set; }
-    public string Operation { get; private set; } = "customer.create";
+    public string Operation { get; private set; } = string.Empty;
     public string IdempotencyKey { get; private set; } = string.Empty;
     public string RequestFingerprint { get; private set; } = string.Empty;
-    public Guid CustomerId { get; private set; }
+    public Guid? CustomerId { get; private set; }
+    public Guid? TargetCustomerId { get; private set; }
+    public Guid? AddressId { get; private set; }
     public DateTime CreatedAtUtc { get; private set; }
     public DateTime ExpiresAtUtc { get; private set; }
 }

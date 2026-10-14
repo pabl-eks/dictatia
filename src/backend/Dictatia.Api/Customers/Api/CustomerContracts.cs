@@ -1,3 +1,5 @@
+using Dictatia.Api.Customers.Application;
+
 namespace Dictatia.Api.Customers.Api;
 
 public sealed record CreateCustomerRequest(
@@ -26,7 +28,14 @@ public sealed record CustomerResponse(
     Guid Id, string LegalName, string? TradeName, string? TaxIdentifier, string TaxCountryCode,
     string? Email, string? Phone, string? Website, string? Notes, bool IsActive,
     DateTime CreatedAtUtc, DateTime UpdatedAtUtc, Guid? CreatedByUserId, Guid? CreatedByIntegrationId,
-    Guid? UpdatedByUserId, Guid? UpdatedByIntegrationId, IReadOnlyList<CustomerAddressResponse> Addresses);
+    Guid? UpdatedByUserId, Guid? UpdatedByIntegrationId, string? CreatedByUserDisplayName,
+    string? CreatedByIntegrationName, string? UpdatedByUserDisplayName, string? UpdatedByIntegrationName,
+    IReadOnlyList<CustomerAddressResponse> Addresses);
+
+public sealed record CustomerListResponse(IReadOnlyList<CustomerListItem> Items, int Page, int PageSize, int Total);
+
+public sealed record DuplicateCandidateResponse(Guid Id, string LegalName, string? TradeName, string? TaxIdentifier,
+    string TaxCountryCode, bool IsActive, double Relevance);
 
 public sealed record CustomerAddressResponse(
     Guid Id, Guid CustomerId, string? Label, string? AddressLine1, string? AddressLine2, string? AddressLine3,

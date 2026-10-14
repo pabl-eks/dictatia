@@ -225,6 +225,33 @@ public sealed class OpenApiContractTests
         Assert.Contains("first address defaults to primary", Scalar(primaryProperty, "description"), StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void Mvp0051_slice_two_contract_defines_search_patch_and_address_mutations()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        foreach (var path in new[]
+                 {
+                     "/api/v1/customers/duplicate-check",
+                     "/api/v1/customers/{customerId}/addresses",
+                     "/api/v1/customers/{customerId}/addresses/{addressId}"
+                 })
+            Assert.Contains(paths.Children.Keys, candidate => candidate.ToString() == path);
+        Assert.Equal("listCustomers", Scalar(Mapping(Mapping(paths, "/api/v1/customers"), "get"), "operationId"));
+        Assert.Equal("checkCustomerDuplicates", Scalar(Mapping(Mapping(paths, "/api/v1/customers/duplicate-check"), "get"), "operationId"));
+        Assert.Equal("updateCustomer", Scalar(Mapping(Mapping(paths, "/api/v1/customers/{customerId}"), "patch"), "operationId"));
+        var patchResponses = Mapping(Mapping(paths, "/api/v1/customers/{customerId}"), "patch");
+        Assert.Equal("#/components/responses/PreconditionFailed", Scalar(Assert.IsType<YamlMappingNode>(Mapping(patchResponses, "responses")[new YamlScalarNode("412")]), "$ref"));
+        var addressPatch = Mapping(Mapping(Mapping(paths, "/api/v1/customers/{customerId}/addresses/{addressId}"), "patch"), "requestBody");
+        var addressPatchContent = Mapping(addressPatch, "content");
+        var addressPatchSchema = Mapping(addressPatchContent, "application/merge-patch+json");
+        Assert.Equal("#/components/schemas/CustomerAddressMergePatch", Scalar(Mapping(addressPatchSchema, "schema"), "$ref"));
+        var customerSchema = Mapping(Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]), "schemas");
+        var customerProperties = Mapping(Mapping(customerSchema, "Customer"), "properties");
+        foreach (var property in new[] { "createdByUserDisplayName", "createdByIntegrationName", "updatedByUserDisplayName", "updatedByIntegrationName" })
+            Assert.Contains(customerProperties.Children.Keys, candidate => candidate.ToString() == property);
+    }
+
     private static YamlMappingNode LoadContract()
     {
         var root = FindRepositoryRoot();

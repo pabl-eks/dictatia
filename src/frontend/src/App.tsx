@@ -11,6 +11,9 @@ type Integration = { id: string; identifier: string; name: string; status: Integ
 type IntegrationCredential = { id: string; integrationId: string; keyId: string; name: string; permissions: string[]; status: CredentialStatus; createdAtUtc: string; expiresAtUtc: string; revokedAtUtc: string | null }
 type IntegrationSecretResponse = { integration: Integration; credential: IntegrationCredential; secret: string | null; replayed: boolean }
 type PagedResponse<T> = { items: T[]; page: number; pageSize: number; totalCount: number }
+type Customer = { id: string; legalName: string; tradeName: string | null; taxIdentifier: string | null; taxCountryCode: string; email: string | null; phone: string | null; website: string | null; notes: string | null; isActive: boolean; addresses: CustomerAddress[] }
+type CustomerAddress = { id: string; customerId: string; label: string | null; addressLine1: string | null; addressLine2: string | null; addressLine3: string | null; postalCode: string | null; locality: string | null; province: string | null; countryCode: string; isPrimary: boolean }
+type CustomerListItem = Pick<Customer, 'id' | 'legalName' | 'tradeName' | 'taxIdentifier' | 'taxCountryCode' | 'email' | 'phone' | 'isActive'> & { updatedAtUtc: string }
 
 const genericOtpMessage = 'If the address has a valid invitation, a verification code has been sent.'
 
@@ -397,10 +400,148 @@ export default function App() {
 
     if (screen === 'change-password') return <ChangePasswordForm onSubmit={submitPasswordChange} error={error} onBack={() => setScreen('authenticated')} />
 
-    return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Welcome, {user?.displayName}</h1><p className="lead">You are signed in as {user?.role}.</p>{message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}{user?.role === 'ADMIN' && <AdminPanel invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} />}<div className="session-actions"><button type="button" onClick={() => setScreen('change-password')}>Change password</button><button type="button" onClick={() => void logout()}>Sign out</button></div></section></main>
+    return <main className="shell"><section className="card" aria-labelledby="title"><p className="eyebrow">Shared workspace</p><h1 id="title">Welcome, {user?.displayName}</h1><p className="lead">You are signed in as {user?.role}.</p>{message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}<CustomerArea readProblem={readProblem} /><div className="session-actions"><button type="button" onClick={() => setScreen('change-password')}>Change password</button><button type="button" onClick={() => void logout()}>Sign out</button></div>{user?.role === 'ADMIN' && <AdminPanel invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} />}</section></main>
   }
 
   return <>{renderContent()}{emailSendingMessage && <EmailSendingOverlay message={emailSendingMessage} />}{secretResponse && <IntegrationSecretModal result={secretResponse} onClose={() => setSecretResponse(null)} />}</>
+}
+
+function CustomerArea({ readProblem }: { readProblem: (response: Response) => Promise<string> }) {
+  const [open, setOpen] = useState(false)
+  const [items, setItems] = useState<CustomerListItem[]>([])
+  const [total, setTotal] = useState(0)
+  const [query, setQuery] = useState('')
+  const [locality, setLocality] = useState('')
+  const [countryCode, setCountryCode] = useState('')
+  const [activeFilter, setActiveFilter] = useState('')
+  const [page, setPage] = useState(1)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [selected, setSelected] = useState<Customer | null>(null)
+  const [etag, setEtag] = useState<string | null>(null)
+  const [countries, setCountries] = useState<{ code: string; name: string }[]>([])
+  const [showCreate, setShowCreate] = useState(false)
+
+  const csrf = async () => {
+    const response = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
+    if (!response.ok) throw new Error('Unable to obtain a CSRF token.')
+    return (await response.json() as { token: string }).token
+  }
+
+  const load = async (search = query, targetPage = page) => {
+    setLoading(true); setError(null)
+    try {
+      const params = new URLSearchParams({ page: String(targetPage), pageSize: '25', sort: 'legalName', direction: 'asc' })
+      if (search.trim()) params.set('q', search.trim())
+      if (locality.trim()) params.set('locality', locality.trim())
+      if (countryCode) params.set('countryCode', countryCode)
+      if (activeFilter) params.set('isActive', activeFilter)
+      const response = await fetch(`/api/v1/customers?${params.toString()}`, { credentials: 'include', cache: 'no-store' })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      const result = await response.json() as { items: CustomerListItem[]; total: number }
+      setItems(result.items); setTotal(result.total)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Customers could not be loaded.') }
+    finally { setLoading(false) }
+  }
+
+  useEffect(() => {
+    if (!open) return
+    void fetch('/api/v1/reference/countries', { credentials: 'include', cache: 'no-store' }).then(async response => response.ok ? setCountries(await response.json() as { code: string; name: string }[]) : undefined).catch(() => undefined)
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const timer = window.setTimeout(() => void load(query, page), 300)
+    return () => window.clearTimeout(timer)
+  }, [open, query, locality, countryCode, activeFilter, page])
+
+  const openCustomer = async (id: string) => {
+    setError(null)
+    try {
+      const response = await fetch(`/api/v1/customers/${id}`, { credentials: 'include', cache: 'no-store' })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      setSelected(await response.json() as Customer); setEtag(response.headers.get('ETag'))
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Customer could not be loaded.') }
+  }
+
+  const confirmPossibleDuplicate = async (legalName: string, tradeName: string | null, excludeCustomerId?: string) => {
+    const params = new URLSearchParams({ legalName })
+    if (tradeName) params.set('tradeName', tradeName)
+    if (excludeCustomerId) params.set('excludeCustomerId', excludeCustomerId)
+    try {
+      const response = await fetch(`/api/v1/customers/duplicate-check?${params.toString()}`, { credentials: 'include', cache: 'no-store' })
+      if (!response.ok) return true
+      const candidates = await response.json() as { legalName: string }[]
+      return candidates.length === 0 || window.confirm(`Possible duplicate customer: ${candidates[0].legalName}. Continue?`)
+    } catch { return true }
+  }
+
+  const createCustomer = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); const form = new FormData(event.currentTarget); setError(null)
+    try {
+      const legalName = String(form.get('legalName') ?? '')
+      if (!await confirmPossibleDuplicate(legalName, null)) return
+      const addressLine1 = String(form.get('addressLine1') ?? '').trim()
+      const response = await fetch('/api/v1/customers', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await csrf(), 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ legalName, taxIdentifier: form.get('taxIdentifier') || null, taxCountryCode: form.get('taxCountryCode') || 'ES', addresses: addressLine1 ? [{ addressLine1, countryCode: form.get('addressCountryCode') || 'ES', isPrimary: true }] : [] }) })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      const created = await response.json() as Customer; setSelected(created); setEtag(response.headers.get('ETag')); setShowCreate(false); setPage(1); await load(query, 1)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Customer could not be created.') }
+  }
+
+  const updateCustomer = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); if (!selected || !etag) return
+    const form = new FormData(event.currentTarget); setError(null)
+    try {
+      const legalName = String(form.get('legalName') ?? '').trim()
+      const tradeName = String(form.get('tradeName') ?? '').trim() || null
+      if ((legalName !== selected.legalName || tradeName !== selected.tradeName) && !await confirmPossibleDuplicate(legalName, tradeName, selected.id)) return
+      const response = await fetch(`/api/v1/customers/${selected.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag }, body: JSON.stringify({ legalName: form.get('legalName'), tradeName: form.get('tradeName') || null, email: form.get('email') || null, phone: form.get('phone') || null, notes: form.get('notes') || null }) })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      setSelected(await response.json() as Customer); setEtag(response.headers.get('ETag')); await load()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Customer could not be updated.') }
+  }
+
+  const addAddress = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); if (!selected || !etag) return
+    const form = new FormData(event.currentTarget); setError(null)
+    try {
+      const response = await fetch(`/api/v1/customers/${selected.id}/addresses`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag, 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ label: form.get('label') || null, addressLine1: form.get('addressLine1') || null, locality: form.get('locality') || null, countryCode: form.get('countryCode') || 'ES', isPrimary: form.get('isPrimary') === 'on' }) })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      await openCustomer(selected.id); event.currentTarget.reset()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Address could not be added.') }
+  }
+
+  const updateAddress = async (address: CustomerAddress, event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); if (!selected || !etag) return
+    const form = new FormData(event.currentTarget); setError(null)
+    try {
+      const response = await fetch(`/api/v1/customers/${selected.id}/addresses/${address.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag }, body: JSON.stringify({ addressLine1: form.get('addressLine1'), isPrimary: form.get('isPrimary') === 'on' }) })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      await openCustomer(selected.id)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Address could not be updated.') }
+  }
+
+  const deleteAddress = async (address: CustomerAddress) => {
+    if (!selected || !etag || !window.confirm('Delete this address?')) return
+    setError(null)
+    try {
+      const response = await fetch(`/api/v1/customers/${selected.id}/addresses/${address.id}`, { method: 'DELETE', credentials: 'include', headers: { 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag } })
+      if (!response.ok) { setError(await readProblem(response)); return }
+      await openCustomer(selected.id)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Address could not be deleted.') }
+  }
+
+  const pageCount = Math.max(1, Math.ceil(total / 25))
+  if (!open) return <button type="button" onClick={() => { setPage(1); setOpen(true) }}>Customers</button>
+  return <div className="customer-panel" aria-label="Customers">
+    <div className="customer-panel-header"><h2>Customers</h2><button type="button" onClick={() => setOpen(false)}>Hide customers</button><button type="button" onClick={() => setShowCreate(value => !value)}>New customer</button></div>
+    {showCreate && <form className="auth-form" onSubmit={createCustomer}><label>Legal name<input name="legalName" required maxLength={100} /></label><label>Tax identifier<input name="taxIdentifier" maxLength={20} /></label><label>Tax country<select name="taxCountryCode" defaultValue="ES"><option value="ES">Spain (ES)</option>{countries.filter(country => country.code !== 'ES').map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label>Initial address<input name="addressLine1" maxLength={50} /></label><label>Address country<select name="addressCountryCode" defaultValue="ES">{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><button type="submit">Create customer</button></form>}
+    <div className="customer-filters"><label>Search customers<input aria-label="Search customers" value={query} maxLength={100} onChange={event => { setPage(1); setQuery(event.target.value) }} /></label><label>Locality<input aria-label="Filter by locality" value={locality} maxLength={50} onChange={event => { setPage(1); setLocality(event.target.value) }} /></label><label>Status<select aria-label="Filter by status" value={activeFilter} onChange={event => { setPage(1); setActiveFilter(event.target.value) }}><option value="">All statuses</option><option value="true">Active</option><option value="false">Inactive</option></select></label><label>Country<select aria-label="Filter by country" value={countryCode} onChange={event => { setPage(1); setCountryCode(event.target.value) }}><option value="">All countries</option>{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label></div>
+    {loading && <p role="status">Loading customers…</p>}{error && <p role="alert">{error}</p>}{!loading && items.length === 0 && <p role="status">No customers found.</p>}
+    {items.length > 0 && <ul className="admin-list customer-list">{items.map(item => <li className="admin-list-item" key={item.id}><button type="button" className="admin-list-content customer-link" onClick={() => void openCustomer(item.id)}><strong>{item.legalName}</strong><br /><small>{item.tradeName ?? item.taxIdentifier ?? 'No additional identification'} · {item.isActive ? 'Active' : 'Inactive'}</small></button></li>)}</ul>}
+    <p>{total} customer{total === 1 ? '' : 's'}</p><nav aria-label="Customer pagination" className="customer-pagination"><button type="button" disabled={page <= 1} onClick={() => setPage(value => Math.max(1, value - 1))}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" disabled={page >= pageCount} onClick={() => setPage(value => Math.min(pageCount, value + 1))}>Next</button></nav>
+    {selected && <section className="customer-detail" aria-labelledby="customer-detail-title"><div className="customer-panel-header"><h3 id="customer-detail-title">Customer detail</h3><button type="button" onClick={() => setSelected(null)}>Close</button></div><form className="auth-form" onSubmit={updateCustomer}><label>Legal name<input name="legalName" required maxLength={100} defaultValue={selected.legalName} /></label><label>Trade name<input name="tradeName" maxLength={100} defaultValue={selected.tradeName ?? ''} /></label><label>Email<input name="email" type="email" defaultValue={selected.email ?? ''} /></label><label>Phone<input name="phone" defaultValue={selected.phone ?? ''} /></label><label>Notes<textarea name="notes" defaultValue={selected.notes ?? ''} maxLength={4000} /></label><button type="submit">Save customer</button></form><h4>Addresses</h4><ul className="admin-list">{selected.addresses.map(address => <li className="admin-list-item" key={address.id}><form className="address-edit-form" onSubmit={event => void updateAddress(address, event)}><label>Address line<input name="addressLine1" maxLength={50} defaultValue={address.addressLine1 ?? ''} /></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" defaultChecked={address.isPrimary} /> Primary</label><button type="submit">Save address</button><button type="button" onClick={() => void deleteAddress(address)}>Delete address</button></form></li>)}</ul><form className="auth-form" onSubmit={addAddress}><label>Label<input name="label" maxLength={50} /></label><label>Address line<input name="addressLine1" maxLength={50} /></label><label>Locality<input name="locality" maxLength={50} /></label><label>Country<select name="countryCode" defaultValue="ES">{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" /> Primary</label><button type="submit">Add address</button></form></section>}
+  </div>
 }
 
 function EmailSendingOverlay({ message }: { message: string }) {

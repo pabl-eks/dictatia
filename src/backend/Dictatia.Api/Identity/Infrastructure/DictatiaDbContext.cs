@@ -227,6 +227,8 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.Property(customer => customer.TaxIdentifier).HasMaxLength(20);
             entity.Property(customer => customer.TaxCountryCode).HasMaxLength(2).IsRequired();
             entity.Property(customer => customer.NormalizedLegalName).HasMaxLength(100).IsRequired();
+            entity.Property(customer => customer.SearchLegalName).HasMaxLength(100).IsRequired();
+            entity.Property(customer => customer.SearchTradeName).HasMaxLength(100);
             entity.Property(customer => customer.NormalizedTaxIdentifier).HasMaxLength(20);
             entity.Property(customer => customer.Email).HasMaxLength(254);
             entity.Property(customer => customer.Phone).HasMaxLength(32);
@@ -239,6 +241,9 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 .HasDatabaseName("UX_Customers_FiscalIdentity")
                 .HasFilter("\"NormalizedTaxIdentifier\" IS NOT NULL")
                 .IsUnique();
+            entity.HasIndex(customer => customer.SearchLegalName).HasDatabaseName("IX_Customers_SearchLegalName");
+            entity.HasIndex(customer => customer.SearchTradeName).HasDatabaseName("IX_Customers_SearchTradeName");
+            entity.HasIndex(customer => new { customer.IsActive, customer.UpdatedAtUtc, customer.Id }).HasDatabaseName("IX_Customers_ListOrder");
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(customer => customer.CreatedByUserId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(customer => customer.UpdatedByUserId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<Integration>().WithMany().HasForeignKey(customer => customer.CreatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
@@ -281,9 +286,11 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.Property(operation => operation.Operation).HasMaxLength(64).IsRequired();
             entity.Property(operation => operation.IdempotencyKey).HasMaxLength(128).IsRequired();
             entity.Property(operation => operation.RequestFingerprint).HasMaxLength(128).IsRequired();
+            entity.Property(operation => operation.TargetCustomerId);
+            entity.Property(operation => operation.AddressId);
             entity.Property(operation => operation.CreatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(operation => operation.ExpiresAtUtc).HasColumnType("timestamp with time zone");
-            entity.HasIndex(operation => new { operation.ActorKind, operation.ActorId, operation.Operation, operation.IdempotencyKey })
+            entity.HasIndex(operation => new { operation.ActorKind, operation.ActorId, operation.Operation, operation.TargetCustomerId, operation.IdempotencyKey })
                 .HasDatabaseName("UX_CustomerCreationOperations_Scope").IsUnique();
         });
     }
