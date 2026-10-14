@@ -220,6 +220,13 @@ public sealed class OpenApiContractTests
         Assert.Contains("customers.write", enumValues);
 
         var addressProperties = Mapping(Mapping(schemas, "CreateCustomerAddressRequest"), "properties");
+        var addressRequired = Sequence(Mapping(schemas, "CreateCustomerAddressRequest"), "required").Children.Select(node => node.ToString()).ToArray();
+        Assert.Contains("label", addressRequired);
+        Assert.Contains("addressLine1", addressRequired);
+        Assert.Equal("string", Scalar(Mapping(addressProperties, "label"), "type"));
+        Assert.Equal("80", Scalar(Mapping(addressProperties, "label"), "maxLength"));
+        Assert.Equal("200", Scalar(Mapping(addressProperties, "addressLine1"), "maxLength"));
+        Assert.Contains("City", Scalar(Mapping(addressProperties, "locality"), "description"), StringComparison.OrdinalIgnoreCase);
         var primaryProperty = Mapping(addressProperties, "isPrimary");
         Assert.Null(Scalar(primaryProperty, "default"));
         Assert.Contains("first address defaults to primary", Scalar(primaryProperty, "description"), StringComparison.OrdinalIgnoreCase);
@@ -250,6 +257,29 @@ public sealed class OpenApiContractTests
         var customerProperties = Mapping(Mapping(customerSchema, "Customer"), "properties");
         foreach (var property in new[] { "createdByUserDisplayName", "createdByIntegrationName", "updatedByUserDisplayName", "updatedByIntegrationName" })
             Assert.Contains(customerProperties.Children.Keys, candidate => candidate.ToString() == property);
+    }
+
+    [Fact]
+    public void Mvp0051_slice_three_contract_defines_admin_only_customer_deletion()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var delete = Mapping(Mapping(paths, "/api/v1/customers/{customerId}"), "delete");
+
+        Assert.Equal("deleteCustomer", Scalar(delete, "operationId"));
+        var security = Sequence(delete, "security");
+        Assert.Single(security.Children);
+        Assert.Contains(Assert.IsType<YamlMappingNode>(security.Children.Single()).Children.Keys,
+            key => key.ToString() == "cookieAuth");
+
+        var parameters = Sequence(delete, "parameters");
+        foreach (var reference in new[] { "CustomerId", "ConditionalCsrfHeader", "IfMatch" })
+            Assert.Contains(parameters.Children,
+                parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == $"#/components/parameters/{reference}");
+
+        var responses = Mapping(delete, "responses");
+        foreach (var status in new[] { "204", "401", "403", "404", "409", "412", "428", "429" })
+            Assert.Contains(responses.Children.Keys, key => key.ToString() == status);
     }
 
     private static YamlMappingNode LoadContract()

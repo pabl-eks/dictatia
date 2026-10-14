@@ -18,6 +18,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
     public DbSet<Customer> Customers => Set<Customer>();
     public DbSet<CustomerAddress> CustomerAddresses => Set<CustomerAddress>();
     public DbSet<CustomerCreationOperation> CustomerCreationOperations => Set<CustomerCreationOperation>();
+    public DbSet<CustomerDeletionAudit> CustomerDeletionAudits => Set<CustomerDeletionAudit>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -258,13 +259,13 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 table.HasCheckConstraint("CK_CustomerAddresses_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
             });
             entity.HasKey(address => address.Id);
-            entity.Property(address => address.Label).HasMaxLength(50);
-            entity.Property(address => address.AddressLine1).HasMaxLength(50);
-            entity.Property(address => address.AddressLine2).HasMaxLength(50);
-            entity.Property(address => address.AddressLine3).HasMaxLength(50);
-            entity.Property(address => address.PostalCode).HasMaxLength(10);
-            entity.Property(address => address.Locality).HasMaxLength(50);
-            entity.Property(address => address.Province).HasMaxLength(50);
+            entity.Property(address => address.Label).HasMaxLength(80);
+            entity.Property(address => address.AddressLine1).HasMaxLength(200);
+            entity.Property(address => address.AddressLine2).HasMaxLength(200);
+            entity.Property(address => address.AddressLine3).HasMaxLength(200);
+            entity.Property(address => address.PostalCode).HasMaxLength(32);
+            entity.Property(address => address.Locality).HasMaxLength(120);
+            entity.Property(address => address.Province).HasMaxLength(120);
             entity.Property(address => address.CountryCode).HasMaxLength(2).IsRequired();
             entity.Property(address => address.CreatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(address => address.UpdatedAtUtc).HasColumnType("timestamp with time zone");
@@ -292,6 +293,20 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.Property(operation => operation.ExpiresAtUtc).HasColumnType("timestamp with time zone");
             entity.HasIndex(operation => new { operation.ActorKind, operation.ActorId, operation.Operation, operation.TargetCustomerId, operation.IdempotencyKey })
                 .HasDatabaseName("UX_CustomerCreationOperations_Scope").IsUnique();
+            entity.HasIndex(operation => operation.ExpiresAtUtc)
+                .HasDatabaseName("IX_CustomerCreationOperations_ExpiresAtUtc");
+        });
+
+        builder.Entity<CustomerDeletionAudit>(entity =>
+        {
+            entity.ToTable("CustomerDeletionAudits");
+            entity.HasKey(audit => audit.CustomerId);
+            entity.Property(audit => audit.LegalName).HasMaxLength(100).IsRequired();
+            entity.Property(audit => audit.DeletedAtUtc).HasColumnType("timestamp with time zone");
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(audit => audit.DeletedByUserId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
     }
 }

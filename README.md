@@ -2,7 +2,7 @@
 
 > **A CRM that remembers for you.** Open-source, voice-first customer visit management with privacy-conscious AI.
 
-**Status:** MVP-005.1 Customer Foundation implementation is in progress; MVP-003 administrative invitations and email OTP registration are implemented. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
+**Status:** MVP-005.1 Customer Foundation Slice 3 is implemented and pending validation/review; MVP-003 administrative invitations and email OTP registration are implemented. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
 
 ## Why
 Traditional CRMs require manual data entry after every customer interaction. Dictatia aims to capture a visit in seconds: dictate or upload audio, review a structured AI-generated summary, and save reliable follow-ups and customer context in a shared team workspace.
@@ -120,7 +120,7 @@ Dictatia is **API-first**, not merely an application that happens to expose endp
 - Publish stable, documented REST endpoints under `/api/v1`, with consistent pagination, filtering, errors (RFC 9457 Problem Details), UTC timestamps and explicit authorization.
 - Provide machine-readable examples and a minimal integration guide. The PWA must use the same endpoints and permissions as third-party clients.
 - Keep integrations optional: MVP-004 supports Admin-managed inbound `Integration` identities with multiple scoped, revocable and hashed `IntegrationCredential` records using `Authorization: Bearer`, in addition to interactive login. Credential lifetimes are mandatory, selected at creation between 1 and 1,825 days (365 by default), and cannot be changed; replacement is create, configure and revoke. The initial permission is `integration.self.read`, exposed by the contract-defined technical-identity verification endpoint; resource-specific permissions are introduced with their corresponding API increments. V1 introduces outbound webhooks and integration-oriented reliability.
-- MVP-005.1 adds shared customer foundation endpoints (`POST /api/v1/customers`, `GET /api/v1/customers/{customerId}` and authenticated country reference data). Technical credentials receive independent `customers.read` and `customers.write` scopes; write never implies read. Customer creation requires an idempotency key and returns an opaque strong ETag; browser-cookie writes also require CSRF protection.
+- MVP-005.1 adds shared customer management endpoints, authenticated country reference data, optimistic concurrency and Admin-only physical customer deletion with a durable minimal audit. Technical credentials receive independent `customers.read` and `customers.write` scopes; write never implies read and Bearer credentials cannot delete customers. Customer creation requires an idempotency key and returns an opaque strong ETag; browser-cookie writes also require CSRF protection.
 - Never expose AI provider credentials, private recordings or other users' data through integration APIs.
 
 See `SPECS.md` for phase-specific API deliverables and compatibility rules.

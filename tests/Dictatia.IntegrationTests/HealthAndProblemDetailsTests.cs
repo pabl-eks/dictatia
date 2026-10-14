@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
@@ -115,6 +116,27 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         Assert.Contains("/api/v1/auth/invitations/otp/request", body, StringComparison.Ordinal);
         Assert.Contains("/api/v1/auth/invitations/accept", body, StringComparison.Ordinal);
         Assert.Contains("/api/v1/customers", body, StringComparison.Ordinal);
+
+        using var document = JsonDocument.Parse(body);
+        var root = document.RootElement;
+        Assert.StartsWith("3.1.", root.GetProperty("openapi").GetString());
+        var paths = root.GetProperty("paths");
+        foreach (var path in new[]
+                 {
+                     "/api/v1/customers",
+                     "/api/v1/customers/{customerId}",
+                     "/api/v1/customers/{customerId}/addresses",
+                     "/api/v1/admin/integrations",
+                     "/api/v1/admin/integrations/{integrationId}/credentials"
+                 })
+        {
+            Assert.True(paths.TryGetProperty(path, out _), $"Runtime OpenAPI is missing {path}.");
+        }
+
+        Assert.True(paths.GetProperty("/api/v1/customers").GetProperty("get").GetProperty("responses").TryGetProperty("429", out _));
+        Assert.True(paths.GetProperty("/api/v1/customers/{customerId}/addresses").GetProperty("get").GetProperty("responses").TryGetProperty("429", out _));
+        Assert.True(paths.GetProperty("/api/v1/admin/integrations").GetProperty("get").GetProperty("responses").TryGetProperty("429", out _));
+        Assert.True(paths.GetProperty("/api/v1/admin/integrations/{integrationId}/credentials").GetProperty("get").GetProperty("responses").TryGetProperty("429", out _));
     }
 
     private static WebApplicationFactory<Program> CreateFactory(string connectionString) =>

@@ -145,16 +145,16 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<string>("AddressLine1")
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
 
                     b.Property<string>("AddressLine2")
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
 
                     b.Property<string>("AddressLine3")
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
 
                     b.Property<string>("CountryCode")
                         .IsRequired()
@@ -177,20 +177,20 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .HasColumnType("boolean");
 
                     b.Property<string>("Label")
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
 
                     b.Property<string>("Locality")
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
 
                     b.Property<string>("PostalCode")
-                        .HasMaxLength(10)
-                        .HasColumnType("character varying(10)");
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.Property<string>("Province")
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)");
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
 
                     b.Property<DateTime>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -270,11 +270,38 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ExpiresAtUtc")
+                        .HasDatabaseName("IX_CustomerCreationOperations_ExpiresAtUtc");
+
                     b.HasIndex("ActorKind", "ActorId", "Operation", "TargetCustomerId", "IdempotencyKey")
                         .IsUnique()
                         .HasDatabaseName("UX_CustomerCreationOperations_Scope");
 
                     b.ToTable("CustomerCreationOperations", "dictatia");
+                });
+
+            modelBuilder.Entity("Dictatia.Api.Customers.Domain.CustomerDeletionAudit", b =>
+                {
+                    b.Property<Guid>("CustomerId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("DeletedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DeletedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("LegalName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("CustomerId");
+
+                    b.HasIndex("DeletedByUserId");
+
+                    b.ToTable("CustomerDeletionAudits", "dictatia");
                 });
 
             modelBuilder.Entity("Dictatia.Api.Identity.Domain.ApplicationUser", b =>
@@ -859,6 +886,14 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                     b.HasOne("Dictatia.Api.Identity.Domain.ApplicationUser", null)
                         .WithMany()
                         .HasForeignKey("UpdatedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("Dictatia.Api.Customers.Domain.CustomerDeletionAudit", b =>
+                {
+                    b.HasOne("Dictatia.Api.Identity.Domain.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("DeletedByUserId")
                         .OnDelete(DeleteBehavior.SetNull);
                 });
 

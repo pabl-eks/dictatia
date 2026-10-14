@@ -46,7 +46,10 @@ builder.Services.AddOpenApi("v1", options =>
             foreach (var operation in operations.Values)
             {
                 var customerOrReference = path.StartsWith("/api/v1/customers", StringComparison.Ordinal) || path == "/api/v1/reference/countries";
-                var scheme = customerOrReference
+                var customerDelete = path == "/api/v1/customers/{customerId}" && operation.OperationId == "deleteCustomer";
+                var scheme = customerDelete
+                    ? "cookieAuth"
+                    : customerOrReference
                     ? null
                     : path == "/api/v1/integrations/self"
                     ? "bearerAuth"
