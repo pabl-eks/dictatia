@@ -84,8 +84,8 @@ MVP-004 implements the technical authentication and permission infrastructure on
 
 ### M2. Customers and addresses (MVP-005.1)
 MVP-005.1 is complete. MVP-005.2 Commercial Groups is a separate increment
-approved for implementation; Slices 1-2 backend runtime are implemented
-pending review, while the PWA group experience remains deferred.
+approved for implementation; Slices 1-3 runtime are implemented pending
+review, while final hardening remains Slice 4.
 
 - Shared Customer CRUD, list, search, filters, stable pagination and
   active/inactive lifecycle, with multiple Address records per customer.
@@ -120,10 +120,9 @@ pending review, while the PWA group experience remains deferred.
   versioned API as external clients.
 
 ### M2.0. Commercial Groups (MVP-005.2)
-MVP-005.2 is approved for implementation and Slices 1-2 are implemented
-pending human review. Its group lifecycle, customer assignment and filtering
-OpenAPI entries are available at runtime; the PWA group experience remains
-deferred to Slice 3.
+MVP-005.2 is approved for implementation and Slices 1-3 are implemented
+pending human review. Its group lifecycle, customer assignment, filtering and
+PWA entries are available at runtime; final hardening remains Slice 4.
 
 - A Commercial Group has a required name and optional description. The display
   name trims Unicode whitespace, collapses each whitespace run to one ASCII
@@ -299,7 +298,7 @@ Not in MVP: Kubernetes, microservices, message broker, event sourcing, CQRS fram
 ### MVP — contract and external access
 - Contract-first OpenAPI 3.1; `/api/v1`; first-party PWA is an API consumer.
 - MVP-004 establishes inbound Bearer credentials and per-credential permission evaluation. Customer, contact, activity, recording and AI operations become available to integration credentials only in the increments that introduce those resources; explicit human confirmation remains interactive-only and cannot be performed by an integration credential.
-- MVP-005.2 adds the commercial-group lifecycle and nullable customer assignment/filter contract. Slices 1-2 provide the backend runtime; the PWA group experience remains deferred until Slice 3.
+- MVP-005.2 adds the commercial-group lifecycle, nullable customer assignment/filter contract and PWA group/customer experience. Slices 1-3 provide the runtime; final release hardening remains Slice 4.
 - Deterministic errors, pagination, validation, idempotent retries for critical creates, API contract and authorization tests.
 
 ### V1 — outbound integrations

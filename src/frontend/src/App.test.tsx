@@ -14,6 +14,16 @@ function mockLoginFlow(loginResponse: Response) {
   })
 }
 
+const groupId = '00000000-0000-0000-0000-000000000101'
+const secondGroupId = '00000000-0000-0000-0000-000000000102'
+type TestCommercialGroup = { id: string; name: string; description: string | null }
+const group: TestCommercialGroup = { id: groupId, name: 'Retail', description: 'Retail accounts' }
+const secondGroup: TestCommercialGroup = { id: secondGroupId, name: 'Wholesale', description: null }
+
+function commercialGroupListResponse(items = [group, secondGroup], total = items.length) {
+  return new Response(JSON.stringify({ items, page: 1, pageSize: 25, total }), { status: 200 })
+}
+
 describe('App', () => {
   afterEach(() => {
     cleanup()
@@ -322,6 +332,7 @@ describe('App', () => {
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ ...customer, updatedAtUtc: '2026-01-01T00:00:00Z' }], page: 1, pageSize: 25, total: 1 }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
       if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"customer-etag"' } })
@@ -357,6 +368,7 @@ describe('App', () => {
       if (path === '/api/v1/auth/login' && init?.method === 'POST') return new Response(null, { status: 204 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ ...customer, updatedAtUtc: '2026-01-01T00:00:00Z' }], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path === '/api/v1/admin/invitations?page=1&pageSize=25' || path === '/api/v1/admin/users?page=1&pageSize=25') return new Response(JSON.stringify({ items: [] }), { status: 200 })
       throw new Error(`Unexpected request: ${path}`)
     })
@@ -386,6 +398,7 @@ describe('App', () => {
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ ...currentCustomer, updatedAtUtc: '2026-01-01T00:00:00Z' }], page: 1, pageSize: 25, total: 1 }), { status: 200 })
       if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify(currentCustomer), { status: 200, headers: { ETag: currentEtag } })
@@ -433,6 +446,7 @@ describe('App', () => {
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
       if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"fiscal-etag"' } })
       if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-fiscal' }), { status: 200 })
@@ -476,6 +490,7 @@ describe('App', () => {
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [], page: 1, pageSize: 25, total: 0 }), { status: 200 })
       if (path.startsWith('/api/v1/customers/duplicate-check?')) return new Response(JSON.stringify([]), { status: 200 })
@@ -527,6 +542,7 @@ describe('App', () => {
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
       if (path.startsWith('/api/v1/customers/duplicate-check?')) { duplicateChecks++; return new Response(JSON.stringify([{ legalName: 'Existing Customer' }]), { status: 200 }) }
       if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-duplicate' }), { status: 200 })
@@ -546,7 +562,7 @@ describe('App', () => {
     expect(dialog).toHaveTextContent('A matching customer was found.')
     expect(fetchMock.mock.calls.some(([input, request]) => String(input) === '/api/v1/customers' && request?.method === 'POST')).toBe(false)
     await within(dialog).getByRole('button', { name: 'Cancel' }).click()
-    expect(screen.queryByRole('dialog', { name: 'Possible duplicate customer: Existing Customer. Continue?' })).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Possible duplicate customer: Existing Customer. Continue?' })).not.toBeInTheDocument())
     expect(fetchMock.mock.calls.some(([input, request]) => String(input) === '/api/v1/customers' && request?.method === 'POST')).toBe(false)
 
     await act(async () => { fireEvent.submit(form); await Promise.resolve(); await Promise.resolve() })
@@ -567,6 +583,7 @@ describe('App', () => {
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
       if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) {
         const currentCustomer = addressCreated ? { ...customer, addresses: [address] } : customer
@@ -642,6 +659,7 @@ describe('App', () => {
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
       if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"draft-etag"' } })
       if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-draft' }), { status: 200 })
@@ -696,6 +714,7 @@ describe('App', () => {
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
       if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify({ ...customer, addresses: currentAddresses }), { status: 200, headers: { ETag: currentEtag } })
       if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-multi' }), { status: 200 })
@@ -763,6 +782,7 @@ describe('App', () => {
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
       if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify({ ...customer, addresses: currentAddresses }), { status: 200, headers: { ETag: currentEtag } })
       if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-delete' }), { status: 200 })
@@ -824,6 +844,7 @@ describe('App', () => {
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }, { code: 'FR', name: 'France' }]), { status: 200 })
       if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify({ ...customer, addresses: currentAddresses }), { status: 200, headers: { ETag: currentEtag } })
       if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-edit' }), { status: 200 })
@@ -933,6 +954,7 @@ describe('App', () => {
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path === '/api/v1/admin/invitations?page=1&pageSize=25' || path === '/api/v1/admin/users?page=1&pageSize=25') return new Response(JSON.stringify({ items: [] }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
       if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"admin-edit-etag"' } })
@@ -982,6 +1004,7 @@ describe('App', () => {
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
       if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify({ ...customer, addresses: addressCreated ? [createdAddress] : [] }), { status: 200, headers: { ETag: addressCreated ? '"pending-etag-2"' : '"pending-etag-1"' } })
       if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-pending' }), { status: 200 })
@@ -1022,6 +1045,7 @@ describe('App', () => {
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path === '/api/v1/admin/invitations?page=1&pageSize=25' || path === '/api/v1/admin/users?page=1&pageSize=25') return new Response(JSON.stringify({ items: [] }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
       if (path === `/api/v1/customers/${customerId}` && (!init || init.method === undefined)) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"customer-etag"' } })
@@ -1178,6 +1202,7 @@ describe('App', () => {
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
       if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"direct-etag"' } })
       throw new Error(`Unexpected request: ${path}`)
@@ -1219,5 +1244,233 @@ describe('App', () => {
     window.history.back()
     window.dispatchEvent(new PopStateEvent('popstate'))
     await waitFor(() => expect(window.location.pathname).toBe('/admin/users'))
+  })
+
+  it.each(['MEMBER', 'ADMIN'] as const)('opens Commercial Groups for %s users', async role => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: role.toLowerCase(), email: role.toLowerCase() + '@example.com', displayName: role, role }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse()
+      if (path === '/api/v1/admin/invitations?page=1&pageSize=25' || path === '/api/v1/admin/users?page=1&pageSize=25') return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      throw new Error('Unexpected request: ' + path)
+    })
+
+    window.history.replaceState({}, '', '/commercial-groups')
+    render(<App />)
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Commercial Groups' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Retail')).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Commercial Groups' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('creates and edits a commercial group with CSRF, idempotency and ETag headers', async () => {
+    let groups = [group]
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse(groups, groups.length)
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-group' }), { status: 200 })
+      if (path === '/api/v1/commercial-groups' && init?.method === 'POST') {
+        const body = JSON.parse(init.body as string) as { name: string; description: string | null }
+        const created = { id: secondGroupId, ...body }
+        groups = [...groups, created]
+        return new Response(JSON.stringify(created), { status: 201, headers: { ETag: '"group-etag-1"' } })
+      }
+      if (path === '/api/v1/commercial-groups/' + groupId && (!init || init.method === undefined)) return new Response(JSON.stringify(group), { status: 200, headers: { ETag: '"group-etag-1"' } })
+      if (path === '/api/v1/commercial-groups/' + groupId && init?.method === 'PATCH') {
+        const body = JSON.parse(init.body as string) as { name: string; description: string | null }
+        groups = groups.map(item => item.id === groupId ? { ...item, ...body } : item)
+        return new Response(JSON.stringify(groups[0]), { status: 200, headers: { ETag: '"group-etag-2"' } })
+      }
+      throw new Error('Unexpected request: ' + path)
+    })
+
+    window.history.replaceState({}, '', '/commercial-groups')
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Retail')).toBeInTheDocument())
+
+    await screen.getByRole('button', { name: 'New commercial group' }).click()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Wholesale' } })
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Wholesale accounts' } })
+    await screen.getByRole('button', { name: 'Save group' }).click()
+    await waitFor(() => expect(screen.getByText('Wholesale accounts')).toBeInTheDocument())
+
+    const createCall = fetchMock.mock.calls.find(([input, request]) => String(input) === '/api/v1/commercial-groups' && request?.method === 'POST')
+    expect(createCall).toBeDefined()
+    expect((createCall?.[1] as RequestInit).headers).toEqual(expect.objectContaining({ 'Content-Type': 'application/json', 'X-CSRF-TOKEN': 'csrf-group', 'Idempotency-Key': expect.any(String) }))
+    expect(JSON.parse((createCall?.[1] as RequestInit).body as string)).toEqual({ name: 'Wholesale', description: 'Wholesale accounts' })
+
+    await within(screen.getByText('Retail').closest('li')!).getByRole('button', { name: 'Edit' }).click()
+    await waitFor(() => expect(screen.getByDisplayValue('Retail')).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Retail updated' } })
+    await screen.getByRole('button', { name: 'Save group' }).click()
+    await waitFor(() => expect(screen.getByText('Retail updated')).toBeInTheDocument())
+
+    const patchCall = fetchMock.mock.calls.find(([input, request]) => String(input) === '/api/v1/commercial-groups/' + groupId && request?.method === 'PATCH')
+    expect((patchCall?.[1] as RequestInit).headers).toEqual({ 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': 'csrf-group', 'If-Match': '"group-etag-1"' })
+  })
+
+  it('uses the custom delete dialog and preserves the list when deletion is blocked by assigned customers', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([group], 1)
+      if (path === '/api/v1/commercial-groups/' + groupId && (!init || init.method === undefined)) return new Response(JSON.stringify(group), { status: 200, headers: { ETag: '"delete-etag"' } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-delete-group' }), { status: 200 })
+      if (path === '/api/v1/commercial-groups/' + groupId && init?.method === 'DELETE') return new Response(JSON.stringify({ code: 'commercial_group_in_use', title: 'Conflict' }), { status: 409, headers: { 'Content-Type': 'application/problem+json' } })
+      throw new Error('Unexpected request: ' + path)
+    })
+
+    window.history.replaceState({}, '', '/commercial-groups')
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Retail')).toBeInTheDocument())
+    await within(screen.getByText('Retail').closest('li')!).getByRole('button', { name: 'Delete' }).click()
+    expect(screen.getByRole('dialog', { name: 'Delete commercial group?' })).toBeInTheDocument()
+    await screen.getByRole('button', { name: 'Cancel' }).click()
+    expect(fetchMock.mock.calls.some(([input, request]) => String(input) === '/api/v1/commercial-groups/' + groupId && request?.method === 'DELETE')).toBe(false)
+    expect(confirmSpy).not.toHaveBeenCalled()
+
+    await within(screen.getByText('Retail').closest('li')!).getByRole('button', { name: 'Delete' }).click()
+    await screen.getByRole('button', { name: 'Delete group' }).click()
+    expect(await screen.findByRole('alert')).toHaveTextContent('cannot be deleted because customers are still assigned')
+    expect(screen.getByText('Retail')).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([input, request]) => String(input) === '/api/v1/commercial-groups/' + groupId && request?.method === 'DELETE')).toBe(true)
+  })
+
+  it('preserves the group draft and idempotency key after a duplicate-name conflict', async () => {
+    let createAttempts = 0
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([group], 1)
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-duplicate-group' }), { status: 200 })
+      if (path === '/api/v1/commercial-groups' && init?.method === 'POST') {
+        createAttempts++
+        return createAttempts === 1
+          ? new Response(JSON.stringify({ code: 'commercial_group_name_conflict', title: 'Conflict' }), { status: 409, headers: { 'Content-Type': 'application/problem+json' } })
+          : new Response(JSON.stringify(secondGroup), { status: 201, headers: { ETag: '"group-created-etag"' } })
+      }
+      throw new Error('Unexpected request: ' + path)
+    })
+
+    window.history.replaceState({}, '', '/commercial-groups')
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Retail')).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'New commercial group' }).click()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Retail' } })
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Updated description' } })
+    await screen.getByRole('button', { name: 'Save group' }).click()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('already exists')
+    expect(screen.getByLabelText('Name')).toHaveValue('Retail')
+    expect(screen.getByLabelText('Description')).toHaveValue('Updated description')
+    const firstCreate = fetchMock.mock.calls.find(([input, request]) => String(input) === '/api/v1/commercial-groups' && request?.method === 'POST')
+    expect(firstCreate).toBeDefined()
+    const firstKey = (firstCreate?.[1] as RequestInit).headers as Record<string, string>
+
+    await screen.getByRole('button', { name: 'Save group' }).click()
+    await waitFor(() => expect(createAttempts).toBe(2))
+    const createCalls = fetchMock.mock.calls.filter(([input, request]) => String(input) === '/api/v1/commercial-groups' && request?.method === 'POST')
+    expect((createCalls[1]?.[1] as RequestInit).headers).toEqual(expect.objectContaining({ 'Idempotency-Key': firstKey['Idempotency-Key'] }))
+  })
+
+  it('assigns a group when creating a customer and sends only the opaque group ID', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000150'
+    const createdCustomer = { id: customerId, legalName: 'Grouped customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', commercialGroupId: groupId, email: null, phone: null, website: null, notes: null, isActive: true, addresses: [] }
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path === '/api/v1/commercial-groups?page=1&pageSize=100') return new Response(JSON.stringify({ items: [group, secondGroup], page: 1, pageSize: 100, total: 2 }), { status: 200 })
+      if (path.startsWith('/api/v1/customers/duplicate-check?')) return new Response(JSON.stringify([]), { status: 200 })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-customer-group' }), { status: 200 })
+      if (path === '/api/v1/customers' && init?.method === 'POST') return new Response(JSON.stringify(createdCustomer), { status: 201, headers: { ETag: '"customer-group-etag"' } })
+      if (path === '/api/v1/customers/' + customerId) return new Response(JSON.stringify(createdCustomer), { status: 200, headers: { ETag: '"customer-group-etag"' } })
+      throw new Error('Unexpected request: ' + path)
+    })
+
+    window.history.replaceState({}, '', '/customers/new')
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'New customer' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Retail' })).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText('Legal name'), { target: { value: 'Grouped customer' } })
+    fireEvent.change(screen.getByLabelText('Commercial Group'), { target: { value: groupId } })
+    await screen.getByRole('button', { name: 'Create customer' }).click()
+
+    await waitFor(() => expect(window.location.pathname).toBe('/customers/' + customerId))
+    const postCall = fetchMock.mock.calls.find(([input, request]) => String(input) === '/api/v1/customers' && request?.method === 'POST')
+    expect(JSON.parse((postCall?.[1] as RequestInit).body as string)).toMatchObject({ legalName: 'Grouped customer', commercialGroupId: groupId })
+  })
+
+  it('combines the commercial-group customer filter with existing search and resets pagination', async () => {
+    const customerUrls: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path === '/api/v1/commercial-groups?page=1&pageSize=100') return new Response(JSON.stringify({ items: [group, secondGroup], page: 1, pageSize: 100, total: 2 }), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) { customerUrls.push(path); return new Response(JSON.stringify({ items: [], page: 1, pageSize: 25, total: 0 }), { status: 200 }) }
+      throw new Error('Unexpected request: ' + path)
+    })
+
+    window.history.replaceState({}, '', '/customers')
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Filter by commercial group')).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText('Search customers'), { target: { value: 'Acme' } })
+    fireEvent.change(screen.getByLabelText('Filter by commercial group'), { target: { value: '__without_group__' } })
+    await waitFor(() => expect(customerUrls.some(url => url.includes('q=Acme') && url.includes('withoutGroup=true') && !url.includes('page=2'))).toBe(true))
+    expect(window.location.search).toContain('withoutGroup=true')
+  })
+
+  it('changes and clears a customer assignment in General while preserving ETag headers', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000151'
+    let currentCustomer = { id: customerId, legalName: 'Editable grouped customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', commercialGroupId: groupId as string | null, email: null, phone: null, website: null, notes: null, isActive: true, addresses: [] }
+    let currentEtag = '"customer-group-edit-1"'
+    const patchBodies: Array<Record<string, unknown>> = []
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path === '/api/v1/commercial-groups?page=1&pageSize=100') return new Response(JSON.stringify({ items: [group, secondGroup], page: 1, pageSize: 100, total: 2 }), { status: 200 })
+      if (path === '/api/v1/customers/' + customerId && (!init || init.method === undefined)) return new Response(JSON.stringify(currentCustomer), { status: 200, headers: { ETag: currentEtag } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-customer-edit-group' }), { status: 200 })
+      if (path === '/api/v1/customers/' + customerId && init?.method === 'PATCH') {
+        const body = JSON.parse(init.body as string) as Record<string, unknown>
+        patchBodies.push(body)
+        currentCustomer = { ...currentCustomer, commercialGroupId: body.commercialGroupId as string | null }
+        currentEtag = patchBodies.length === 1 ? '"customer-group-edit-2"' : '"customer-group-edit-3"'
+        return new Response(JSON.stringify(currentCustomer), { status: 200, headers: { ETag: currentEtag } })
+      }
+      throw new Error('Unexpected request: ' + path)
+    })
+
+    window.history.replaceState({}, '', '/customers/' + customerId)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByLabelText('Commercial Group')).toHaveValue(groupId))
+    fireEvent.change(screen.getByLabelText('Commercial Group'), { target: { value: secondGroupId } })
+    await screen.getByRole('button', { name: 'Save customer' }).click()
+    await waitFor(() => expect(patchBodies[0]?.commercialGroupId).toBe(secondGroupId))
+    expect((fetchMock.mock.calls.find(([input, request]) => String(input) === '/api/v1/customers/' + customerId && request?.method === 'PATCH')?.[1] as RequestInit).headers).toEqual({ 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': 'csrf-customer-edit-group', 'If-Match': '"customer-group-edit-1"' })
+
+    fireEvent.change(screen.getByLabelText('Commercial Group'), { target: { value: '' } })
+    await screen.getByRole('button', { name: 'Save customer' }).click()
+    await waitFor(() => expect(patchBodies[1]?.commercialGroupId).toBeNull())
+    expect((fetchMock.mock.calls.filter(([input, request]) => String(input) === '/api/v1/customers/' + customerId && request?.method === 'PATCH')[1]?.[1] as RequestInit).headers).toEqual(expect.objectContaining({ 'If-Match': '"customer-group-edit-2"' }))
   })
 })
