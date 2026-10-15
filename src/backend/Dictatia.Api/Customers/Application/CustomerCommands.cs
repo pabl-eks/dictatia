@@ -9,6 +9,7 @@ public sealed record CreateCustomerCommand(
     string? Phone,
     string? Website,
     string? Notes,
+    Guid? CommercialGroupId,
     IReadOnlyList<CreateAddressCommand>? Addresses);
 
 public sealed record CreateAddressCommand(

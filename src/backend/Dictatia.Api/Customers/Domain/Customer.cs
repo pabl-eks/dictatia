@@ -10,7 +10,7 @@ public sealed class Customer
 
     public Customer(string legalName, string? tradeName, string? taxIdentifier, string taxCountryCode,
         string? normalizedTaxIdentifier, string? email, string? phone, string? website, string? notes,
-        DateTime nowUtc, Guid? userId, Guid? integrationId, Guid? id = null)
+        Guid? commercialGroupId, DateTime nowUtc, Guid? userId, Guid? integrationId, Guid? id = null)
     {
         Id = id ?? Guid.NewGuid();
         LegalName = legalName;
@@ -25,6 +25,7 @@ public sealed class Customer
         Phone = phone;
         Website = website;
         Notes = notes;
+        CommercialGroupId = commercialGroupId;
         IsActive = true;
         CreatedAtUtc = UpdatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         CreatedByUserId = UpdatedByUserId = userId;
@@ -45,6 +46,7 @@ public sealed class Customer
     public string? Phone { get; private set; }
     public string? Website { get; private set; }
     public string? Notes { get; private set; }
+    public Guid? CommercialGroupId { get; private set; }
     public bool IsActive { get; private set; }
     public DateTime CreatedAtUtc { get; private set; }
     public DateTime UpdatedAtUtc { get; private set; }
@@ -57,7 +59,7 @@ public sealed class Customer
 
     public void ApplyUpdate(string legalName, string? tradeName, string? taxIdentifier, string taxCountryCode,
         string? normalizedTaxIdentifier, string? email, string? phone, string? website, string? notes,
-        bool isActive, DateTime nowUtc, Guid? userId, Guid? integrationId)
+        Guid? commercialGroupId, bool isActive, DateTime nowUtc, Guid? userId, Guid? integrationId)
     {
         LegalName = legalName;
         TradeName = tradeName;
@@ -71,6 +73,7 @@ public sealed class Customer
         Phone = phone;
         Website = website;
         Notes = notes;
+        CommercialGroupId = commercialGroupId;
         IsActive = isActive;
         Touch(nowUtc, userId, integrationId);
     }
@@ -189,6 +192,107 @@ public sealed class CustomerCreationOperation
     public Guid? CustomerId { get; private set; }
     public Guid? TargetCustomerId { get; private set; }
     public Guid? AddressId { get; private set; }
+    public DateTime CreatedAtUtc { get; private set; }
+    public DateTime ExpiresAtUtc { get; private set; }
+}
+
+public sealed class CommercialGroup
+{
+    private CommercialGroup() { }
+
+    public CommercialGroup(string name, string? description, DateTime nowUtc,
+        Guid? userId, Guid? integrationId, Guid? id = null)
+    {
+        Id = id ?? Guid.NewGuid();
+        SetName(name);
+        Description = description;
+        CreatedAtUtc = UpdatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        CreatedByUserId = UpdatedByUserId = userId;
+        CreatedByIntegrationId = UpdatedByIntegrationId = integrationId;
+        ConcurrencyToken = Guid.NewGuid();
+    }
+
+    public Guid Id { get; private set; }
+    public string Name { get; private set; } = string.Empty;
+    public string NormalizedName { get; private set; } = string.Empty;
+    public string? Description { get; private set; }
+    public DateTime CreatedAtUtc { get; private set; }
+    public DateTime UpdatedAtUtc { get; private set; }
+    public Guid? CreatedByUserId { get; private set; }
+    public Guid? CreatedByIntegrationId { get; private set; }
+    public Guid? UpdatedByUserId { get; private set; }
+    public Guid? UpdatedByIntegrationId { get; private set; }
+    public Guid ConcurrencyToken { get; private set; }
+
+    public void ApplyUpdate(string name, string? description, DateTime nowUtc,
+        Guid? userId, Guid? integrationId)
+    {
+        SetName(name);
+        Description = description;
+        UpdatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        UpdatedByUserId = userId;
+        UpdatedByIntegrationId = integrationId;
+        ConcurrencyToken = Guid.NewGuid();
+    }
+
+    private void SetName(string name)
+    {
+        Name = CommercialGroupNameNormalization.NormalizeDisplay(name);
+        NormalizedName = CommercialGroupNameNormalization.NormalizeComparison(Name);
+    }
+}
+
+public static class CommercialGroupNameNormalization
+{
+    public static string NormalizeDisplay(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        var builder = new StringBuilder(value.Length);
+        var pendingSpace = false;
+        foreach (var character in value)
+        {
+            if (char.IsWhiteSpace(character))
+            {
+                if (builder.Length > 0) pendingSpace = true;
+                continue;
+            }
+
+            if (pendingSpace) builder.Append(' ');
+            builder.Append(character);
+            pendingSpace = false;
+        }
+
+        return builder.ToString().Normalize(NormalizationForm.FormC);
+    }
+
+    public static string NormalizeComparison(string displayName) => displayName.ToUpperInvariant();
+}
+
+public sealed class CommercialGroupCreationOperation
+{
+    private CommercialGroupCreationOperation() { }
+
+    public CommercialGroupCreationOperation(string actorKind, Guid actorId, string operation, string key,
+        string fingerprint, Guid? groupId, DateTime nowUtc)
+    {
+        Id = Guid.NewGuid();
+        ActorKind = actorKind;
+        ActorId = actorId;
+        Operation = operation;
+        IdempotencyKey = key;
+        RequestFingerprint = fingerprint;
+        GroupId = groupId;
+        CreatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        ExpiresAtUtc = CreatedAtUtc.AddDays(7);
+    }
+
+    public Guid Id { get; private set; }
+    public string ActorKind { get; private set; } = string.Empty;
+    public Guid ActorId { get; private set; }
+    public string Operation { get; private set; } = string.Empty;
+    public string IdempotencyKey { get; private set; } = string.Empty;
+    public string RequestFingerprint { get; private set; } = string.Empty;
+    public Guid? GroupId { get; private set; }
     public DateTime CreatedAtUtc { get; private set; }
     public DateTime ExpiresAtUtc { get; private set; }
 }

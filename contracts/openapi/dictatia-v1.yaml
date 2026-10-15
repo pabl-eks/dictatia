@@ -14,10 +14,10 @@ info:
     global API conventions. MVP-004 adds Admin-managed inbound integration
     identities and Bearer-authenticated technical-identity verification. CRM
     resource permissions are added only by the increments that introduce those
-    resources. MVP-005.2 adds Commercial Groups and nullable customer group
-    assignment. Its contract entries are prepared ahead of runtime while the
-    approved slices are implemented; clients must not treat those operations
-    as deployed until runtime OpenAPI and endpoint checks pass.
+    resources. MVP-005.2 Slices 1-2 add the Commercial Groups lifecycle API,
+    nullable customer assignment and deterministic customer filters, including
+    runtime authorization, idempotency and concurrency guarantees. The PWA
+    group experience remains deferred to Slice 3.
 servers:
   - url: /
     description: Current deployment

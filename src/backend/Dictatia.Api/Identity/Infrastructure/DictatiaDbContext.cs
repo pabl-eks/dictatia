@@ -18,6 +18,8 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
     public DbSet<Customer> Customers => Set<Customer>();
     public DbSet<CustomerAddress> CustomerAddresses => Set<CustomerAddress>();
     public DbSet<CustomerCreationOperation> CustomerCreationOperations => Set<CustomerCreationOperation>();
+    public DbSet<CommercialGroup> CommercialGroups => Set<CommercialGroup>();
+    public DbSet<CommercialGroupCreationOperation> CommercialGroupCreationOperations => Set<CommercialGroupCreationOperation>();
     public DbSet<CustomerDeletionAudit> CustomerDeletionAudits => Set<CustomerDeletionAudit>();
 
     protected override void OnModelCreating(ModelBuilder builder)
@@ -235,6 +237,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.Property(customer => customer.Phone).HasMaxLength(32);
             entity.Property(customer => customer.Website).HasMaxLength(255);
             entity.Property(customer => customer.Notes).HasMaxLength(4000);
+            entity.Property(customer => customer.CommercialGroupId);
             entity.Property(customer => customer.CreatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(customer => customer.UpdatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(customer => customer.ConcurrencyToken).IsConcurrencyToken();
@@ -245,10 +248,12 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.HasIndex(customer => customer.SearchLegalName).HasDatabaseName("IX_Customers_SearchLegalName");
             entity.HasIndex(customer => customer.SearchTradeName).HasDatabaseName("IX_Customers_SearchTradeName");
             entity.HasIndex(customer => new { customer.IsActive, customer.UpdatedAtUtc, customer.Id }).HasDatabaseName("IX_Customers_ListOrder");
+            entity.HasIndex(customer => customer.CommercialGroupId).HasDatabaseName("IX_Customers_CommercialGroupId");
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(customer => customer.CreatedByUserId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(customer => customer.UpdatedByUserId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<Integration>().WithMany().HasForeignKey(customer => customer.CreatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<Integration>().WithMany().HasForeignKey(customer => customer.UpdatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<CommercialGroup>().WithMany().HasForeignKey(customer => customer.CommercialGroupId).OnDelete(DeleteBehavior.Restrict);
         });
 
         builder.Entity<CustomerAddress>(entity =>
@@ -295,6 +300,45 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 .HasDatabaseName("UX_CustomerCreationOperations_Scope").IsUnique();
             entity.HasIndex(operation => operation.ExpiresAtUtc)
                 .HasDatabaseName("IX_CustomerCreationOperations_ExpiresAtUtc");
+        });
+
+        builder.Entity<CommercialGroup>(entity =>
+        {
+            entity.ToTable("CommercialGroups", table =>
+            {
+                table.HasCheckConstraint("CK_CommercialGroups_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
+                table.HasCheckConstraint("CK_CommercialGroups_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
+            });
+            entity.HasKey(group => group.Id);
+            entity.Property(group => group.Name).HasMaxLength(100).IsRequired();
+            entity.Property(group => group.NormalizedName).HasMaxLength(100).IsRequired();
+            entity.Property(group => group.Description).HasMaxLength(500);
+            entity.Property(group => group.CreatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(group => group.UpdatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(group => group.ConcurrencyToken).IsConcurrencyToken();
+            entity.HasIndex(group => group.NormalizedName)
+                .HasDatabaseName("UX_CommercialGroups_NormalizedName")
+                .IsUnique();
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(group => group.CreatedByUserId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(group => group.UpdatedByUserId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<Integration>().WithMany().HasForeignKey(group => group.CreatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<Integration>().WithMany().HasForeignKey(group => group.UpdatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        builder.Entity<CommercialGroupCreationOperation>(entity =>
+        {
+            entity.ToTable("CommercialGroupCreationOperations");
+            entity.HasKey(operation => operation.Id);
+            entity.Property(operation => operation.ActorKind).HasMaxLength(16).IsRequired();
+            entity.Property(operation => operation.Operation).HasMaxLength(64).IsRequired();
+            entity.Property(operation => operation.IdempotencyKey).HasMaxLength(128).IsRequired();
+            entity.Property(operation => operation.RequestFingerprint).HasMaxLength(128).IsRequired();
+            entity.Property(operation => operation.CreatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(operation => operation.ExpiresAtUtc).HasColumnType("timestamp with time zone");
+            entity.HasIndex(operation => new { operation.ActorKind, operation.ActorId, operation.Operation, operation.IdempotencyKey })
+                .HasDatabaseName("UX_CommercialGroupCreationOperations_Scope").IsUnique();
+            entity.HasIndex(operation => operation.ExpiresAtUtc)
+                .HasDatabaseName("IX_CommercialGroupCreationOperations_ExpiresAtUtc");
         });
 
         builder.Entity<CustomerDeletionAudit>(entity =>

@@ -41,9 +41,19 @@ public sealed class CustomerService(DictatiaDbContext db)
             }
             if (operation is not null) db.CustomerCreationOperations.Remove(operation);
 
+            if (request.CommercialGroupId is { } requestedGroupId && await LockCommercialGroupAsync(requestedGroupId, cancellationToken) is null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return (null, new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    ["commercialGroupId"] = ["The commercial group was not found."]
+                }, null);
+            }
+
             var customer = new Customer(
                 normalized.LegalName!, normalized.TradeName, normalized.TaxIdentifier, normalized.TaxCountryCode!, normalized.NormalizedTaxIdentifier,
-                normalized.Email, normalized.Phone, normalized.Website, normalized.Notes, now, actor.UserId, actor.IntegrationId);
+                normalized.Email, normalized.Phone, normalized.Website, normalized.Notes, normalized.CommercialGroupId,
+                now, actor.UserId, actor.IntegrationId);
             var addresses = normalized.Addresses!;
             foreach (var address in addresses)
             {
@@ -71,6 +81,14 @@ public sealed class CustomerService(DictatiaDbContext db)
             }
             return (null, [], "customer_fiscal_identity_conflict");
         }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return (null, new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["commercialGroupId"] = ["The commercial group was not found."]
+            }, null);
+        }
     }
 
     public Task<Customer?> GetAsync(Guid id, CancellationToken cancellationToken) =>
@@ -89,6 +107,12 @@ public sealed class CustomerService(DictatiaDbContext db)
         if (errors.Count > 0) return new MutationResult(null, errors, null);
         var validation = Validate(values, out var normalized);
         if (validation.Count > 0) return new MutationResult(null, validation, null);
+        if (values.CommercialGroupId is { } requestedGroupId && requestedGroupId != customer.CommercialGroupId &&
+            await LockCommercialGroupAsync(requestedGroupId, cancellationToken) is null)
+            return new MutationResult(null, new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["commercialGroupId"] = ["The commercial group was not found."]
+            }, null);
         if (values.EqualsCurrent(customer))
         {
             await transaction.CommitAsync(cancellationToken);
@@ -97,7 +121,7 @@ public sealed class CustomerService(DictatiaDbContext db)
 
         customer.ApplyUpdate(normalized.LegalName!, normalized.TradeName, normalized.TaxIdentifier,
             normalized.TaxCountryCode!, normalized.NormalizedTaxIdentifier, normalized.Email, normalized.Phone,
-            normalized.Website, normalized.Notes, values.IsActive, DateTime.UtcNow, actor.UserId, actor.IntegrationId);
+            normalized.Website, normalized.Notes, normalized.CommercialGroupId, values.IsActive, DateTime.UtcNow, actor.UserId, actor.IntegrationId);
         try
         {
             await db.SaveChangesAsync(cancellationToken);
@@ -113,6 +137,14 @@ public sealed class CustomerService(DictatiaDbContext db)
         {
             await transaction.RollbackAsync(cancellationToken);
             return new MutationResult(null, [], "customer_fiscal_identity_conflict");
+        }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return new MutationResult(null, new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["commercialGroupId"] = ["The commercial group was not found."]
+            }, null);
         }
     }
 
@@ -277,6 +309,9 @@ public sealed class CustomerService(DictatiaDbContext db)
     private async Task<Customer?> LockCustomerAsync(Guid customerId, CancellationToken cancellationToken) =>
         await db.Customers.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"Customers\" WHERE \"Id\" = {customerId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
 
+    private async Task<CommercialGroup?> LockCommercialGroupAsync(Guid groupId, CancellationToken cancellationToken) =>
+        await db.CommercialGroups.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"CommercialGroups\" WHERE \"Id\" = {groupId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
+
     private static Dictionary<string, string[]> ApplyCustomerPatch(CustomerPatchValues values, JsonObject patch)
     {
         var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
@@ -292,6 +327,7 @@ public sealed class CustomerService(DictatiaDbContext db)
                 case "phone": if (ReadNullableString(item.Value, out var phone, errors, item.Key)) values.Phone = phone; break;
                 case "website": if (ReadNullableString(item.Value, out var website, errors, item.Key)) values.Website = website; break;
                 case "notes": if (ReadNullableString(item.Value, out var notes, errors, item.Key)) values.Notes = notes; break;
+                case "commercialGroupId": if (ReadNullableGuid(item.Value, out var commercialGroupId, errors, item.Key)) values.CommercialGroupId = commercialGroupId; break;
                 case "isActive": if (ReadBoolean(item.Value, out var isActive, errors, item.Key)) values.IsActive = isActive; break;
                 default: errors[item.Key] = ["The field is not writable."]; break;
             }
@@ -359,6 +395,15 @@ public sealed class CustomerService(DictatiaDbContext db)
         return false;
     }
 
+    private static bool ReadNullableGuid(JsonNode? node, out Guid? value, Dictionary<string, string[]> errors, string name)
+    {
+        if (node is null || node.GetValueKind() == System.Text.Json.JsonValueKind.Null) { value = null; return true; }
+        if (node is JsonValue json && json.TryGetValue<string>(out var text) && Guid.TryParse(text, out var parsed)) { value = parsed; return true; }
+        value = null;
+        errors[name] = ["The field must be a UUID or null."];
+        return false;
+    }
+
     private static Dictionary<string, string[]> Validate(CreateCustomerCommand request, out NormalizedCustomer normalized)
     {
         var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
@@ -409,16 +454,16 @@ public sealed class CustomerService(DictatiaDbContext db)
                 CustomerNormalization.Optional(input.Locality), CustomerNormalization.Optional(input.Province), country, primary));
         }
         if (primaryCount > 1) errors["addresses"] = ["At most one initial address may be primary."];
-        normalized = new NormalizedCustomer(legalName, tradeName, taxInput, taxCountry, normalizedTax, email, phone, website, notes, normalizedAddresses);
+        normalized = new NormalizedCustomer(legalName, tradeName, taxInput, taxCountry, normalizedTax, email, phone, website, notes, request.CommercialGroupId, normalizedAddresses);
         return errors;
     }
 
-    private sealed record NormalizedCustomer(string? LegalName, string? TradeName, string? TaxIdentifier, string? TaxCountryCode, string? NormalizedTaxIdentifier, string? Email, string? Phone, string? Website, string? Notes, IReadOnlyList<NormalizedAddress> Addresses);
+    private sealed record NormalizedCustomer(string? LegalName, string? TradeName, string? TaxIdentifier, string? TaxCountryCode, string? NormalizedTaxIdentifier, string? Email, string? Phone, string? Website, string? Notes, Guid? CommercialGroupId, IReadOnlyList<NormalizedAddress> Addresses);
     private sealed record NormalizedAddress(string? Label, string? AddressLine1, string? AddressLine2, string? AddressLine3, string? PostalCode, string? Locality, string? Province, string? CountryCode, bool IsPrimary);
 
     private static Dictionary<string, string[]> Validate(CustomerPatchValues values, out NormalizedCustomer normalized) =>
         Validate(new CreateCustomerCommand(values.LegalName, values.TradeName, values.TaxIdentifier, values.TaxCountryCode,
-            values.Email, values.Phone, values.Website, values.Notes, null), out normalized);
+            values.Email, values.Phone, values.Website, values.Notes, values.CommercialGroupId, null), out normalized);
 
     private static Dictionary<string, string[]> ValidateAddress(CreateAddressCommand request, out NormalizedAddress normalized)
     {
@@ -448,6 +493,7 @@ public sealed class CustomerService(DictatiaDbContext db)
         public string? Phone { get; set; } = customer.Phone;
         public string? Website { get; set; } = customer.Website;
         public string? Notes { get; set; } = customer.Notes;
+        public Guid? CommercialGroupId { get; set; } = customer.CommercialGroupId;
         public bool IsActive { get; set; } = customer.IsActive;
 
         public bool EqualsCurrent(Customer value) => string.Equals(value.LegalName, CustomerNormalization.Optional(LegalName), StringComparison.Ordinal) &&
@@ -457,7 +503,7 @@ public sealed class CustomerService(DictatiaDbContext db)
             string.Equals(value.Email, CustomerNormalization.Optional(Email), StringComparison.Ordinal) &&
             string.Equals(value.Phone, CustomerNormalization.Optional(Phone), StringComparison.Ordinal) &&
             string.Equals(value.Website, CustomerNormalization.Optional(Website), StringComparison.Ordinal) &&
-            string.Equals(value.Notes, CustomerNormalization.Optional(Notes), StringComparison.Ordinal) && value.IsActive == IsActive;
+            string.Equals(value.Notes, CustomerNormalization.Optional(Notes), StringComparison.Ordinal) && value.CommercialGroupId == CommercialGroupId && value.IsActive == IsActive;
     }
 
     private sealed class AddressPatchValues(CustomerAddress address)

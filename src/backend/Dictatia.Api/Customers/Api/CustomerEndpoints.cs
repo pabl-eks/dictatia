@@ -104,7 +104,7 @@ public static class CustomerEndpoints
         try { request = document.RootElement.Deserialize<CreateCustomerRequest>(JsonOptions); }
         catch (JsonException) { return await Problem(context, StatusCodes.Status400BadRequest, "Bad Request", "invalid_json"); }
         if (request is null) return await Problem(context, StatusCodes.Status400BadRequest, "Bad Request", "invalid_json");
-        var command = new CreateCustomerCommand(request.LegalName, request.TradeName, request.TaxIdentifier, request.TaxCountryCode, request.Email, request.Phone, request.Website, request.Notes,
+        var command = new CreateCustomerCommand(request.LegalName, request.TradeName, request.TaxIdentifier, request.TaxCountryCode, request.Email, request.Phone, request.Website, request.Notes, request.CommercialGroupId,
             request.Addresses?.Select(address => new CreateAddressCommand(address.Label, address.AddressLine1, address.AddressLine2, address.AddressLine3, address.PostalCode, address.Locality, address.Province, address.CountryCode, address.IsPrimary)).ToArray());
         var result = await service.CreateAsync(command, actor, key, CanonicalJson.Fingerprint(document), cancellationToken);
         if (result.Errors.Count > 0) return await Validation(context, result.Errors);
@@ -296,7 +296,15 @@ public static class CustomerEndpoints
         if (!new[] { "legalName", "updatedAt", "createdAt", "taxIdentifier", "relevance" }.Contains(sort, StringComparer.OrdinalIgnoreCase)) errors["sort"] = ["Unsupported sort field."];
         var country = context.Request.Query["countryCode"].ToString();
         if (!string.IsNullOrWhiteSpace(country) && (country.Length != 2 || !CountryCatalog.IsKnown(country.ToUpperInvariant()))) errors["countryCode"] = ["countryCode is not a known ISO alpha-2 code."];
-        query = new CustomerListQuery(active, EmptyToNull(context.Request.Query["locality"].ToString()), EmptyToNull(context.Request.Query["province"].ToString()), EmptyToNull(country)?.ToUpperInvariant(), EmptyToNull(queryText), EmptyToNull(context.Request.Query["taxIdentifier"].ToString()), sort, direction.Equals("desc", StringComparison.OrdinalIgnoreCase), page, pageSize);
+        Guid? groupId = null;
+        var groupIdText = context.Request.Query["groupId"].ToString();
+        if (!string.IsNullOrWhiteSpace(groupIdText) && !Guid.TryParse(groupIdText, out var parsedGroupId)) errors["groupId"] = ["groupId must be a valid UUID."];
+        else if (Guid.TryParse(groupIdText, out parsedGroupId)) groupId = parsedGroupId;
+        var withoutGroupText = context.Request.Query["withoutGroup"].ToString();
+        var withoutGroup = false;
+        if (!string.IsNullOrWhiteSpace(withoutGroupText) && !bool.TryParse(withoutGroupText, out withoutGroup)) errors["withoutGroup"] = ["withoutGroup must be a boolean."];
+        if (groupId is not null && withoutGroup) errors["groupId"] = ["groupId and withoutGroup cannot be used together."];
+        query = new CustomerListQuery(active, EmptyToNull(context.Request.Query["locality"].ToString()), EmptyToNull(context.Request.Query["province"].ToString()), EmptyToNull(country)?.ToUpperInvariant(), EmptyToNull(queryText), EmptyToNull(context.Request.Query["taxIdentifier"].ToString()), groupId, withoutGroup, sort, direction.Equals("desc", StringComparison.OrdinalIgnoreCase), page, pageSize);
         return errors.Count == 0;
     }
 
@@ -333,7 +341,7 @@ public static class CustomerEndpoints
     private static async Task<bool> ValidateCsrfAsync(HttpContext context, IAntiforgery antiforgery)
     { try { await antiforgery.ValidateRequestAsync(context); return true; } catch (AntiforgeryValidationException) { await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status403Forbidden, "CSRF Validation Failed", "csrf_validation_failed"); return false; } }
 
-    private static CustomerResponse ToResponse(Customer customer, CustomerActorDisplay display) => new(customer.Id, customer.LegalName, customer.TradeName, customer.TaxIdentifier, customer.TaxCountryCode, customer.Email, customer.Phone, customer.Website, customer.Notes, customer.IsActive, customer.CreatedAtUtc, customer.UpdatedAtUtc, customer.CreatedByUserId, customer.CreatedByIntegrationId, customer.UpdatedByUserId, customer.UpdatedByIntegrationId, display.CreatedByUserDisplayName, display.CreatedByIntegrationName, display.UpdatedByUserDisplayName, display.UpdatedByIntegrationName, customer.Addresses.OrderBy(address => address.Id).Select(ToResponse).ToArray());
+    private static CustomerResponse ToResponse(Customer customer, CustomerActorDisplay display) => new(customer.Id, customer.LegalName, customer.TradeName, customer.TaxIdentifier, customer.TaxCountryCode, customer.Email, customer.Phone, customer.Website, customer.Notes, customer.IsActive, customer.CommercialGroupId, customer.CreatedAtUtc, customer.UpdatedAtUtc, customer.CreatedByUserId, customer.CreatedByIntegrationId, customer.UpdatedByUserId, customer.UpdatedByIntegrationId, display.CreatedByUserDisplayName, display.CreatedByIntegrationName, display.UpdatedByUserDisplayName, display.UpdatedByIntegrationName, customer.Addresses.OrderBy(address => address.Id).Select(ToResponse).ToArray());
     private static CustomerAddressResponse ToResponse(CustomerAddress address) => new(address.Id, address.CustomerId, address.Label, address.AddressLine1, address.AddressLine2, address.AddressLine3, address.PostalCode, address.Locality, address.Province, address.CountryCode, address.IsPrimary, address.CreatedAtUtc, address.UpdatedAtUtc, address.CreatedByUserId, address.CreatedByIntegrationId, address.UpdatedByUserId, address.UpdatedByIntegrationId);
 }
 
