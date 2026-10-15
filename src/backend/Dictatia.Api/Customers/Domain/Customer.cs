@@ -10,7 +10,7 @@ public sealed class Customer
 
     public Customer(string legalName, string? tradeName, string? taxIdentifier, string taxCountryCode,
         string? normalizedTaxIdentifier, string? email, string? phone, string? website, string? notes,
-        DateTime nowUtc, Guid? userId, Guid? integrationId, Guid? id = null)
+        Guid? commercialGroupId, DateTime nowUtc, Guid? userId, Guid? integrationId, Guid? id = null)
     {
         Id = id ?? Guid.NewGuid();
         LegalName = legalName;
@@ -25,6 +25,7 @@ public sealed class Customer
         Phone = phone;
         Website = website;
         Notes = notes;
+        CommercialGroupId = commercialGroupId;
         IsActive = true;
         CreatedAtUtc = UpdatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         CreatedByUserId = UpdatedByUserId = userId;
@@ -45,6 +46,7 @@ public sealed class Customer
     public string? Phone { get; private set; }
     public string? Website { get; private set; }
     public string? Notes { get; private set; }
+    public Guid? CommercialGroupId { get; private set; }
     public bool IsActive { get; private set; }
     public DateTime CreatedAtUtc { get; private set; }
     public DateTime UpdatedAtUtc { get; private set; }
@@ -57,7 +59,7 @@ public sealed class Customer
 
     public void ApplyUpdate(string legalName, string? tradeName, string? taxIdentifier, string taxCountryCode,
         string? normalizedTaxIdentifier, string? email, string? phone, string? website, string? notes,
-        bool isActive, DateTime nowUtc, Guid? userId, Guid? integrationId)
+        Guid? commercialGroupId, bool isActive, DateTime nowUtc, Guid? userId, Guid? integrationId)
     {
         LegalName = legalName;
         TradeName = tradeName;
@@ -71,6 +73,7 @@ public sealed class Customer
         Phone = phone;
         Website = website;
         Notes = notes;
+        CommercialGroupId = commercialGroupId;
         IsActive = isActive;
         Touch(nowUtc, userId, integrationId);
     }

@@ -11,6 +11,7 @@ public sealed record CreateCustomerRequest(
     string? Phone,
     string? Website,
     string? Notes,
+    Guid? CommercialGroupId,
     IReadOnlyList<CreateCustomerAddressRequest>? Addresses);
 
 public sealed record CreateCustomerAddressRequest(
@@ -27,6 +28,7 @@ public sealed record CreateCustomerAddressRequest(
 public sealed record CustomerResponse(
     Guid Id, string LegalName, string? TradeName, string? TaxIdentifier, string TaxCountryCode,
     string? Email, string? Phone, string? Website, string? Notes, bool IsActive,
+    Guid? CommercialGroupId,
     DateTime CreatedAtUtc, DateTime UpdatedAtUtc, Guid? CreatedByUserId, Guid? CreatedByIntegrationId,
     Guid? UpdatedByUserId, Guid? UpdatedByIntegrationId, string? CreatedByUserDisplayName,
     string? CreatedByIntegrationName, string? UpdatedByUserDisplayName, string? UpdatedByIntegrationName,

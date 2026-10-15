@@ -201,6 +201,192 @@ public sealed class CommercialGroupIntegrationTests(IdentityPostgresFixture post
     }
 
     [Fact]
+    public async Task Customers_can_be_created_assigned_changed_cleared_and_filtered_by_group()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+
+        var groupResponse = await SendRawAsync(client, HttpMethod.Post, "/api/v1/commercial-groups", "{\"name\":\"Assigned customers\"}", csrf,
+            ("Idempotency-Key", "customer-group-test-01"));
+        Assert.Equal(HttpStatusCode.Created, groupResponse.StatusCode);
+        var group = (await groupResponse.Content.ReadFromJsonAsync<CommercialGroupResponse>())!;
+
+        var ungroupedResponse = await CreateCustomerAsync(client, csrf, "customer-group-test-02", "Ungrouped customer", null);
+        Assert.Equal(HttpStatusCode.Created, ungroupedResponse.StatusCode);
+        var ungrouped = (await ungroupedResponse.Content.ReadFromJsonAsync<CustomerBody>())!;
+        Assert.Null(ungrouped.CommercialGroupId);
+
+        var assignedResponse = await CreateCustomerAsync(client, csrf, "customer-group-test-03", "Assigned customer", group.Id);
+        Assert.Equal(HttpStatusCode.Created, assignedResponse.StatusCode);
+        var assigned = (await assignedResponse.Content.ReadFromJsonAsync<CustomerBody>())!;
+        Assert.Equal(group.Id, assigned.CommercialGroupId);
+        var replay = await CreateCustomerAsync(client, csrf, "customer-group-test-03", "Assigned customer", group.Id);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.Equal(assigned.Id, (await replay.Content.ReadFromJsonAsync<CustomerBody>())!.Id);
+        var etag = assignedResponse.Headers.GetValues("ETag").Single();
+
+        var preserved = await SendRawAsync(client, HttpMethod.Patch, $"/api/v1/customers/{assigned.Id}", "{\"notes\":\"kept\"}", csrf,
+            ("If-Match", etag), ("Content-Type", "application/merge-patch+json"));
+        Assert.Equal(HttpStatusCode.OK, preserved.StatusCode);
+        Assert.Equal(group.Id, (await preserved.Content.ReadFromJsonAsync<CustomerBody>())!.CommercialGroupId);
+        etag = preserved.Headers.GetValues("ETag").Single();
+
+        var cleared = await SendRawAsync(client, HttpMethod.Patch, $"/api/v1/customers/{assigned.Id}", "{\"commercialGroupId\":null}", csrf,
+            ("If-Match", etag), ("Content-Type", "application/merge-patch+json"));
+        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
+        Assert.Null((await cleared.Content.ReadFromJsonAsync<CustomerBody>())!.CommercialGroupId);
+
+        etag = cleared.Headers.GetValues("ETag").Single();
+        var reassigned = await SendRawAsync(client, HttpMethod.Patch, $"/api/v1/customers/{assigned.Id}", $"{{\"commercialGroupId\":\"{group.Id:D}\"}}", csrf,
+            ("If-Match", etag), ("Content-Type", "application/merge-patch+json"));
+        Assert.Equal(HttpStatusCode.OK, reassigned.StatusCode);
+        Assert.Equal(group.Id, (await reassigned.Content.ReadFromJsonAsync<CustomerBody>())!.CommercialGroupId);
+
+        var groupPage = await client.GetFromJsonAsync<CustomerListResponse>("/api/v1/customers?groupId=" + group.Id);
+        Assert.NotNull(groupPage);
+        Assert.Single(groupPage!.Items);
+        Assert.Equal(assigned.Id, groupPage.Items[0].Id);
+
+        var withoutGroup = await client.GetFromJsonAsync<CustomerListResponse>("/api/v1/customers?withoutGroup=true");
+        Assert.NotNull(withoutGroup);
+        Assert.Single(withoutGroup!.Items);
+        Assert.Equal(ungrouped.Id, withoutGroup.Items[0].Id);
+
+        var mutuallyExclusive = await client.GetAsync($"/api/v1/customers?groupId={group.Id}&withoutGroup=true");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, mutuallyExclusive.StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.GetAsync("/api/v1/customers?groupId=not-a-uuid")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Customer_group_assignment_respects_member_and_write_bearer_permissions()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+        var groupResponse = await SendRawAsync(admin, HttpMethod.Post, "/api/v1/commercial-groups", "{\"name\":\"Permission group\"}", await GetCsrfAsync(admin),
+            ("Idempotency-Key", "customer-group-permissions-01"));
+        var group = (await groupResponse.Content.ReadFromJsonAsync<CommercialGroupResponse>())!;
+
+        _ = await CreateMemberAsync(factory, "group-assignment-member@example.com");
+        using var member = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.NoContent, await LoginAsync(member, "group-assignment-member@example.com"));
+        var memberCreated = await CreateCustomerAsync(member, await GetCsrfAsync(member), "customer-group-permissions-02", "Member assigned", group.Id);
+        Assert.Equal(HttpStatusCode.Created, memberCreated.StatusCode);
+        Assert.Equal(group.Id, (await memberCreated.Content.ReadFromJsonAsync<CustomerBody>())!.CommercialGroupId);
+
+        var writeSecret = await CreateIntegrationCredentialAsync(admin, "customer-group-assignment-write", "customers.write", "customer-group-permissions-03");
+        using var writeClient = factory.CreateClient();
+        writeClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", writeSecret);
+        var bearerCreated = await CreateCustomerAsync(writeClient, "", "customer-group-permissions-04", "Bearer assigned", group.Id);
+        Assert.Equal(HttpStatusCode.Created, bearerCreated.StatusCode);
+        var bearerCustomer = (await bearerCreated.Content.ReadFromJsonAsync<CustomerBody>())!;
+        Assert.Equal(group.Id, bearerCustomer.CommercialGroupId);
+        Assert.Equal(HttpStatusCode.Forbidden, (await writeClient.GetAsync($"/api/v1/customers/{bearerCustomer.Id}")).StatusCode);
+
+        var readSecret = await CreateIntegrationCredentialAsync(admin, "customer-group-assignment-read", "customers.read", "customer-group-permissions-05");
+        using var readClient = factory.CreateClient();
+        readClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", readSecret);
+        var readResponse = await readClient.GetAsync($"/api/v1/customers/{bearerCustomer.Id}");
+        Assert.Equal(HttpStatusCode.OK, readResponse.StatusCode);
+        Assert.Equal(group.Id, (await readResponse.Content.ReadFromJsonAsync<CustomerBody>())!.CommercialGroupId);
+        var deniedAssignment = await CreateCustomerAsync(readClient, "", "customer-group-permissions-06", "Read cannot assign", group.Id);
+        Assert.Equal(HttpStatusCode.Forbidden, deniedAssignment.StatusCode);
+    }
+
+    [Fact]
+    public async Task Concurrent_customer_group_updates_use_etags_and_only_one_assignment_wins()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var firstResponse = await SendRawAsync(client, HttpMethod.Post, "/api/v1/commercial-groups", "{\"name\":\"Update one\"}", csrf,
+            ("Idempotency-Key", "customer-group-test-10"));
+        var first = (await firstResponse.Content.ReadFromJsonAsync<CommercialGroupResponse>())!;
+        var secondResponse = await SendRawAsync(client, HttpMethod.Post, "/api/v1/commercial-groups", "{\"name\":\"Update two\"}", csrf,
+            ("Idempotency-Key", "customer-group-test-11"));
+        var second = (await secondResponse.Content.ReadFromJsonAsync<CommercialGroupResponse>())!;
+        var created = await CreateCustomerAsync(client, csrf, "customer-group-test-12", "Concurrent assignment", null);
+        var customer = (await created.Content.ReadFromJsonAsync<CustomerBody>())!;
+        var etag = created.Headers.GetValues("ETag").Single();
+
+        async Task<HttpResponseMessage> AssignAsync(Guid groupId) => await SendRawAsync(client, HttpMethod.Patch, $"/api/v1/customers/{customer.Id}",
+            $"{{\"commercialGroupId\":\"{groupId:D}\"}}", csrf, ("If-Match", etag), ("Content-Type", "application/merge-patch+json"));
+        var responses = await Task.WhenAll(AssignAsync(first.Id), AssignAsync(second.Id));
+        Assert.Equal(1, responses.Count(response => response.StatusCode == HttpStatusCode.OK));
+        Assert.Equal(1, responses.Count(response => response.StatusCode == HttpStatusCode.PreconditionFailed));
+        var current = (await client.GetFromJsonAsync<CustomerBody>($"/api/v1/customers/{customer.Id}"))!;
+        Assert.True(current.CommercialGroupId == first.Id || current.CommercialGroupId == second.Id);
+    }
+
+    [Fact]
+    public async Task Invalid_group_assignment_is_rejected_atomically_and_assigned_group_cannot_be_deleted()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var groupResponse = await SendRawAsync(client, HttpMethod.Post, "/api/v1/commercial-groups", "{\"name\":\"Protected customer group\"}", csrf,
+            ("Idempotency-Key", "customer-group-test-04"));
+        var group = (await groupResponse.Content.ReadFromJsonAsync<CommercialGroupResponse>())!;
+
+        var missing = await CreateCustomerAsync(client, csrf, "customer-group-test-05", "Rejected customer", Guid.NewGuid());
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, missing.StatusCode);
+        Assert.Equal(0, await CountCustomersAsync(factory));
+
+        var created = await CreateCustomerAsync(client, csrf, "customer-group-test-06", "Protected customer", group.Id);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var customer = (await created.Content.ReadFromJsonAsync<CustomerBody>())!;
+        var groupEtag = groupResponse.Headers.GetValues("ETag").Single();
+        var delete = await SendAsync(client, HttpMethod.Delete, $"/api/v1/commercial-groups/{group.Id}", csrf, ("If-Match", groupEtag));
+        Assert.Equal(HttpStatusCode.Conflict, delete.StatusCode);
+        Assert.Contains("commercial_group_in_use", await delete.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(1, await CountCustomersAsync(factory));
+        Assert.Equal(group.Id, (await client.GetFromJsonAsync<CustomerBody>($"/api/v1/customers/{customer.Id}"))!.CommercialGroupId);
+    }
+
+    [Fact]
+    public async Task Concurrent_group_assignment_and_group_deletion_leave_consistent_postgresql_state()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var firstResponse = await SendRawAsync(client, HttpMethod.Post, "/api/v1/commercial-groups", "{\"name\":\"Race source\"}", csrf,
+            ("Idempotency-Key", "customer-group-test-07"));
+        var first = (await firstResponse.Content.ReadFromJsonAsync<CommercialGroupResponse>())!;
+        var secondResponse = await SendRawAsync(client, HttpMethod.Post, "/api/v1/commercial-groups", "{\"name\":\"Race target\"}", csrf,
+            ("Idempotency-Key", "customer-group-test-08"));
+        var second = (await secondResponse.Content.ReadFromJsonAsync<CommercialGroupResponse>())!;
+        var created = await CreateCustomerAsync(client, csrf, "customer-group-test-09", "Race customer", first.Id);
+        var customer = (await created.Content.ReadFromJsonAsync<CustomerBody>())!;
+        var customerEtag = created.Headers.GetValues("ETag").Single();
+        var firstEtag = firstResponse.Headers.GetValues("ETag").Single();
+
+        var deleteTask = SendAsync(client, HttpMethod.Delete, $"/api/v1/commercial-groups/{first.Id}", csrf, ("If-Match", firstEtag));
+        var assignTask = SendRawAsync(client, HttpMethod.Patch, $"/api/v1/customers/{customer.Id}", $"{{\"commercialGroupId\":\"{second.Id:D}\"}}", csrf,
+            ("If-Match", customerEtag), ("Content-Type", "application/merge-patch+json"));
+        await Task.WhenAll(deleteTask, assignTask);
+        var delete = await deleteTask;
+        var assign = await assignTask;
+        Assert.Contains(delete.StatusCode, new[] { HttpStatusCode.NoContent, HttpStatusCode.Conflict });
+        Assert.Equal(HttpStatusCode.OK, assign.StatusCode);
+
+        var current = (await client.GetFromJsonAsync<CustomerBody>($"/api/v1/customers/{customer.Id}"))!;
+        Assert.Equal(second.Id, current.CommercialGroupId);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        Assert.False(await db.Customers.AnyAsync(item => item.CommercialGroupId == first.Id && !db.CommercialGroups.Any(group => group.Id == first.Id)));
+    }
+
+    [Fact]
     public async Task Cleanup_removes_expired_group_operations_and_keeps_valid_records()
     {
         await postgres.ResetAsync();
@@ -282,6 +468,17 @@ public sealed class CommercialGroupIntegrationTests(IdentityPostgresFixture post
         return await scope.ServiceProvider.GetRequiredService<DictatiaDbContext>().CommercialGroups.CountAsync();
     }
 
+    private static async Task<int> CountCustomersAsync(WebApplicationFactory<Program> factory)
+    {
+        using var scope = factory.Services.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<DictatiaDbContext>().Customers.CountAsync();
+    }
+
+    private static Task<HttpResponseMessage> CreateCustomerAsync(HttpClient client, string csrf, string key, string legalName, Guid? groupId) =>
+        SendRawAsync(client, HttpMethod.Post, "/api/v1/customers",
+            $"{{\"legalName\":\"{legalName}\",\"commercialGroupId\":{(groupId is null ? "null" : $"\"{groupId:D}\"")}}}", csrf,
+            ("Idempotency-Key", key));
+
     private async Task ExecuteSqlAsync(string sql)
     {
         await using var connection = new NpgsqlConnection(postgres.Container.GetConnectionString());
@@ -312,4 +509,7 @@ public sealed class CommercialGroupIntegrationTests(IdentityPostgresFixture post
         await SendRawAsync(client, method, path, "{}", csrf, headers);
 
     private sealed record CsrfToken(string Token);
+    private sealed record CustomerBody(Guid Id, Guid? CommercialGroupId);
+    private sealed record CustomerListResponse(CustomerListItem[] Items, int Page, int PageSize, int Total);
+    private sealed record CustomerListItem(Guid Id, Guid? CommercialGroupId);
 }

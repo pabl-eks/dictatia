@@ -237,6 +237,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.Property(customer => customer.Phone).HasMaxLength(32);
             entity.Property(customer => customer.Website).HasMaxLength(255);
             entity.Property(customer => customer.Notes).HasMaxLength(4000);
+            entity.Property(customer => customer.CommercialGroupId);
             entity.Property(customer => customer.CreatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(customer => customer.UpdatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(customer => customer.ConcurrencyToken).IsConcurrencyToken();
@@ -247,10 +248,12 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.HasIndex(customer => customer.SearchLegalName).HasDatabaseName("IX_Customers_SearchLegalName");
             entity.HasIndex(customer => customer.SearchTradeName).HasDatabaseName("IX_Customers_SearchTradeName");
             entity.HasIndex(customer => new { customer.IsActive, customer.UpdatedAtUtc, customer.Id }).HasDatabaseName("IX_Customers_ListOrder");
+            entity.HasIndex(customer => customer.CommercialGroupId).HasDatabaseName("IX_Customers_CommercialGroupId");
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(customer => customer.CreatedByUserId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(customer => customer.UpdatedByUserId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<Integration>().WithMany().HasForeignKey(customer => customer.CreatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<Integration>().WithMany().HasForeignKey(customer => customer.UpdatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<CommercialGroup>().WithMany().HasForeignKey(customer => customer.CommercialGroupId).OnDelete(DeleteBehavior.Restrict);
         });
 
         builder.Entity<CustomerAddress>(entity =>

@@ -143,6 +143,9 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("CommercialGroupId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("ConcurrencyToken")
                         .IsConcurrencyToken()
                         .HasColumnType("uuid");
@@ -221,6 +224,9 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .HasColumnType("character varying(255)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CommercialGroupId")
+                        .HasDatabaseName("IX_Customers_CommercialGroupId");
 
                     b.HasIndex("CreatedByIntegrationId");
 
@@ -976,6 +982,11 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
 
             modelBuilder.Entity("Dictatia.Api.Customers.Domain.Customer", b =>
                 {
+                    b.HasOne("Dictatia.Api.Customers.Domain.CommercialGroup", null)
+                        .WithMany()
+                        .HasForeignKey("CommercialGroupId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("Dictatia.Api.Identity.Domain.Integration", null)
                         .WithMany()
                         .HasForeignKey("CreatedByIntegrationId")

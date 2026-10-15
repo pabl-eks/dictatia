@@ -86,3 +86,4 @@ Architectural decisions receive ADRs. Reversible product or configuration choice
 | 2026-10-14 | Completed the MVP-005.1 address field model, validation, contract and responsive read/edit UX; incremental length migration and regression validation remain subject to human review. |
 | 2026-10-14 | Approved MVP-005.2 Commercial Groups decisions and prepared the v1 OpenAPI contract; the increment is READY for implementation, runtime work has not started. |
 | 2026-10-14 | Implemented MVP-005.2 Slice 1 group lifecycle persistence, API authorization, idempotency and tests; runtime group paths are reconciled, while Slice 2 customer assignment/filtering remains pending review. |
+| 2026-10-14 | Implemented MVP-005.2 Slice 2 nullable customer assignment/filtering, restrictive PostgreSQL FK, ETag/transactional concurrency handling and regression tests; frontend Slice 3 remains deferred. |

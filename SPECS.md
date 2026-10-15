@@ -84,8 +84,8 @@ MVP-004 implements the technical authentication and permission infrastructure on
 
 ### M2. Customers and addresses (MVP-005.1)
 MVP-005.1 is complete. MVP-005.2 Commercial Groups is a separate increment
-approved for implementation; Slice 1 group lifecycle runtime is implemented
-pending review, while customer assignment/filtering remains deferred.
+approved for implementation; Slices 1-2 backend runtime are implemented
+pending review, while the PWA group experience remains deferred.
 
 - Shared Customer CRUD, list, search, filters, stable pagination and
   active/inactive lifecycle, with multiple Address records per customer.
@@ -120,10 +120,10 @@ pending review, while customer assignment/filtering remains deferred.
   versioned API as external clients.
 
 ### M2.0. Commercial Groups (MVP-005.2)
-MVP-005.2 is approved for implementation and Slice 1 is implemented pending
-human review. Its group lifecycle OpenAPI entries are available at runtime;
-customer assignment and filtering entries remain staged ahead of runtime until
-Slice 2.
+MVP-005.2 is approved for implementation and Slices 1-2 are implemented
+pending human review. Its group lifecycle, customer assignment and filtering
+OpenAPI entries are available at runtime; the PWA group experience remains
+deferred to Slice 3.
 
 - A Commercial Group has a required name and optional description. The display
   name trims Unicode whitespace, collapses each whitespace run to one ASCII
@@ -143,7 +143,8 @@ Slice 2.
   concurrent identical requests converge on one group.
 - Slice 1 owns the group lifecycle and its idempotency persistence. Slice 2
   owns the separate nullable customer foreign-key/index migration and filters
-  (`groupId` and mutually exclusive `withoutGroup`). Hierarchies, many-to-many
+  (`groupId` and mutually exclusive `withoutGroup`), including transactional
+  assignment and restrictive deletion behavior. Hierarchies, many-to-many
   membership, group-specific authorization, import and AI assignment remain
   out of scope.
 
@@ -298,7 +299,7 @@ Not in MVP: Kubernetes, microservices, message broker, event sourcing, CQRS fram
 ### MVP — contract and external access
 - Contract-first OpenAPI 3.1; `/api/v1`; first-party PWA is an API consumer.
 - MVP-004 establishes inbound Bearer credentials and per-credential permission evaluation. Customer, contact, activity, recording and AI operations become available to integration credentials only in the increments that introduce those resources; explicit human confirmation remains interactive-only and cannot be performed by an integration credential.
-- MVP-005.2 adds the commercial-group lifecycle and nullable customer assignment/filter contract. Slice 1 provides the group lifecycle runtime; customer assignment and filtering remain unavailable until Slice 2 and its runtime contract checks pass.
+- MVP-005.2 adds the commercial-group lifecycle and nullable customer assignment/filter contract. Slices 1-2 provide the backend runtime; the PWA group experience remains deferred until Slice 3.
 - Deterministic errors, pagination, validation, idempotent retries for critical creates, API contract and authorization tests.
 
 ### V1 — outbound integrations

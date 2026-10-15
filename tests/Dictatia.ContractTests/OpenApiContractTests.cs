@@ -260,6 +260,29 @@ public sealed class OpenApiContractTests
     }
 
     [Fact]
+    public void Mvp0052_slice_two_contract_defines_customer_group_assignment_and_filters()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var components = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]);
+        var schemas = Mapping(components, "schemas");
+        var customers = Mapping(paths, "/api/v1/customers");
+        var listParameters = Sequence(Mapping(customers, "get"), "parameters");
+        Assert.Contains(listParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CommercialGroupIdFilter");
+        Assert.Contains(listParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CustomerWithoutGroup");
+
+        var customerProperties = Mapping(Mapping(schemas, "Customer"), "properties");
+        var groupProperty = Mapping(customerProperties, "commercialGroupId");
+        Assert.Equal("uuid", Scalar(groupProperty, "format"));
+        var groupTypes = Assert.IsType<YamlSequenceNode>(groupProperty[new YamlScalarNode("type")]).Children.Select(node => node.ToString()).ToArray();
+        Assert.Equal(new[] { "string", "null" }, groupTypes);
+        var patchProperties = Mapping(Mapping(schemas, "CustomerMergePatch"), "properties");
+        Assert.Contains("Omitted preserves", Scalar(Mapping(patchProperties, "commercialGroupId"), "description"), StringComparison.OrdinalIgnoreCase);
+        var createProperties = Mapping(Mapping(schemas, "CreateCustomerRequest"), "properties");
+        Assert.Equal("uuid", Scalar(Mapping(createProperties, "commercialGroupId"), "format"));
+    }
+
+    [Fact]
     public void Mvp0051_slice_three_contract_defines_admin_only_customer_deletion()
     {
         var document = LoadContract();

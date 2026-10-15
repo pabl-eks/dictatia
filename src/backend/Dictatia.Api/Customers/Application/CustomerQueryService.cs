@@ -5,10 +5,10 @@ using Microsoft.EntityFrameworkCore;
 namespace Dictatia.Api.Customers.Application;
 
 public sealed record CustomerListQuery(bool? IsActive, string? Locality, string? Province, string? CountryCode,
-    string? Query, string? TaxIdentifier, string Sort, bool Descending, int Page, int PageSize);
+    string? Query, string? TaxIdentifier, Guid? CommercialGroupId, bool WithoutGroup, string Sort, bool Descending, int Page, int PageSize);
 
 public sealed record CustomerListItem(Guid Id, string LegalName, string? TradeName, string? TaxIdentifier,
-    string TaxCountryCode, string? Email, string? Phone, bool IsActive, DateTime UpdatedAtUtc);
+    string TaxCountryCode, Guid? CommercialGroupId, string? Email, string? Phone, bool IsActive, DateTime UpdatedAtUtc);
 
 public sealed record CustomerListResult(IReadOnlyList<CustomerListItem> Items, int Page, int PageSize, int Total);
 
@@ -26,6 +26,8 @@ public sealed class CustomerQueryService(DictatiaDbContext db)
         var locality = string.IsNullOrWhiteSpace(request.Locality) ? null : request.Locality.Trim();
         var province = string.IsNullOrWhiteSpace(request.Province) ? null : request.Province.Trim();
         var countryCode = string.IsNullOrWhiteSpace(request.CountryCode) ? null : request.CountryCode.Trim().ToUpperInvariant();
+        if (request.CommercialGroupId is { } groupId) query = query.Where(customer => customer.CommercialGroupId == groupId);
+        if (request.WithoutGroup) query = query.Where(customer => customer.CommercialGroupId == null);
         if (locality is not null || province is not null || countryCode is not null)
             query = query.Where(customer => customer.Addresses.Any(address =>
                 (locality == null || address.Locality == locality) &&
@@ -78,7 +80,7 @@ public sealed class CustomerQueryService(DictatiaDbContext db)
         };
         var items = await ordered.Skip((request.Page - 1) * request.PageSize).Take(request.PageSize)
             .Select(customer => new CustomerListItem(customer.Id, customer.LegalName, customer.TradeName, customer.TaxIdentifier,
-                customer.TaxCountryCode, customer.Email, customer.Phone, customer.IsActive, customer.UpdatedAtUtc))
+                customer.TaxCountryCode, customer.CommercialGroupId, customer.Email, customer.Phone, customer.IsActive, customer.UpdatedAtUtc))
             .ToListAsync(cancellationToken);
         return new CustomerListResult(items, request.Page, request.PageSize, total);
     }
