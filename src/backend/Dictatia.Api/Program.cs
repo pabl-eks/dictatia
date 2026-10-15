@@ -30,6 +30,38 @@ builder.Services.AddOpenApi("v1", options =>
             BearerFormat = "dtia_<key-id>.<secret>"
         };
 
+        static OpenApiOperation? FindOperation(OpenApiDocument openApiDocument, string operationId) =>
+            openApiDocument.Paths.Values
+                .SelectMany(pathItem => pathItem.Operations is null ? Enumerable.Empty<OpenApiOperation>() : pathItem.Operations.Values)
+                .FirstOrDefault(operation => operation.OperationId == operationId);
+
+        static void AddParameter(OpenApiOperation operation, string name, ParameterLocation location, bool required, JsonSchemaType type, string? format = null)
+        {
+            operation.Parameters ??= [];
+            if (operation.Parameters.Any(parameter => parameter.Name == name && parameter.In == location)) return;
+            operation.Parameters.Add(new OpenApiParameter
+            {
+                Name = name,
+                In = location,
+                Required = required,
+                Schema = new OpenApiSchema { Type = type, Format = format }
+            });
+        }
+
+        static void AddResponseHeader(OpenApiOperation operation, string status, string name, string? format = null)
+        {
+            if (operation.Responses is null || !operation.Responses.TryGetValue(status, out var response)) return;
+            if (response.Headers is null && response is OpenApiResponse concreteResponse)
+                concreteResponse.Headers = new Dictionary<string, IOpenApiHeader>();
+            if (response.Headers is null) return;
+            response.Headers[name] = new OpenApiHeader { Schema = new OpenApiSchema { Type = JsonSchemaType.String, Format = format } };
+        }
+
+        static void AddEtag(OpenApiOperation operation, params string[] statuses)
+        {
+            foreach (var status in statuses) AddResponseHeader(operation, status, "ETag");
+        }
+
         foreach (var (path, pathItem) in document.Paths)
         {
             if (pathItem is null)
@@ -86,6 +118,41 @@ builder.Services.AddOpenApi("v1", options =>
                     }
                 ];
             }
+        }
+
+        foreach (var operationId in new[] { "createCommercialGroup" })
+        {
+            if (FindOperation(document, operationId) is not { } operation) continue;
+            AddParameter(operation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String);
+            AddParameter(operation, "Idempotency-Key", ParameterLocation.Header, true, JsonSchemaType.String);
+            AddResponseHeader(operation, "200", "Location", "uri-reference");
+            AddResponseHeader(operation, "201", "Location", "uri-reference");
+            AddEtag(operation, "200", "201");
+        }
+
+        foreach (var operationId in new[] { "updateCommercialGroup", "deleteCommercialGroup", "updateCustomer" })
+        {
+            if (FindOperation(document, operationId) is not { } operation) continue;
+            AddParameter(operation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String);
+            AddParameter(operation, "If-Match", ParameterLocation.Header, true, JsonSchemaType.String);
+        }
+
+        foreach (var operationId in new[] { "getCommercialGroup", "updateCommercialGroup", "getCustomer", "updateCustomer" })
+        {
+            if (FindOperation(document, operationId) is { } operation) AddEtag(operation, "200");
+        }
+
+        if (FindOperation(document, "listCommercialGroups") is { } commercialGroupList)
+        {
+            AddParameter(commercialGroupList, "page", ParameterLocation.Query, false, JsonSchemaType.Integer);
+            AddParameter(commercialGroupList, "pageSize", ParameterLocation.Query, false, JsonSchemaType.Integer);
+            AddParameter(commercialGroupList, "query", ParameterLocation.Query, false, JsonSchemaType.String);
+        }
+
+        if (FindOperation(document, "listCustomers") is { } customerList)
+        {
+            AddParameter(customerList, "groupId", ParameterLocation.Query, false, JsonSchemaType.String, "uuid");
+            AddParameter(customerList, "withoutGroup", ParameterLocation.Query, false, JsonSchemaType.Boolean);
         }
 
         return Task.CompletedTask;

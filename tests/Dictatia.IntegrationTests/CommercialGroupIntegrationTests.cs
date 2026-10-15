@@ -13,6 +13,8 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql;
 using Xunit;
 
@@ -20,6 +22,61 @@ namespace Dictatia.IntegrationTests;
 
 public sealed class CommercialGroupIntegrationTests(IdentityPostgresFixture postgres) : IClassFixture<IdentityPostgresFixture>
 {
+    [Fact]
+    public async Task Mvp0051_customer_and_address_data_survive_the_commercial_group_migrations()
+    {
+        await postgres.ResetAsync();
+        var options = new DbContextOptionsBuilder<DictatiaDbContext>().UseNpgsql(postgres.Container.GetConnectionString()).Options;
+        await using var db = new DictatiaDbContext(options);
+        var migrator = db.Database.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261014125555_CustomerAddressFieldLengths");
+
+        var userId = Guid.NewGuid();
+        db.Users.Add(new ApplicationUser
+        {
+            Id = userId,
+            UserName = "legacy@example.com",
+            NormalizedUserName = "LEGACY@EXAMPLE.COM",
+            Email = "legacy@example.com",
+            NormalizedEmail = "LEGACY@EXAMPLE.COM",
+            DisplayName = "Legacy user",
+            SecurityStamp = Guid.NewGuid().ToString(),
+            ConcurrencyStamp = Guid.NewGuid().ToString()
+        });
+        await db.SaveChangesAsync();
+
+        var customerId = Guid.NewGuid();
+        var addressId = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "dictatia"."Customers" ("Id","LegalName","TradeName","TaxIdentifier","TaxCountryCode","NormalizedLegalName","NormalizedTaxIdentifier","Email","Phone","Website","Notes","IsActive","CreatedAtUtc","UpdatedAtUtc","CreatedByUserId","CreatedByIntegrationId","UpdatedByUserId","UpdatedByIntegrationId","ConcurrencyToken","SearchLegalName","SearchTradeName") VALUES ({customerId}, {"Legacy customer"}, NULL, NULL, {"ES"}, {"LEGACY CUSTOMER"}, NULL, NULL, NULL, NULL, NULL, TRUE, {now}, {now}, {userId}, NULL, {userId}, NULL, {Guid.NewGuid()}, {"LEGACY CUSTOMER"}, NULL);
+            """);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "dictatia"."CustomerAddresses" ("Id","CustomerId","Label","AddressLine1","AddressLine2","AddressLine3","PostalCode","Locality","Province","CountryCode","IsPrimary","CreatedAtUtc","UpdatedAtUtc","CreatedByUserId","CreatedByIntegrationId","UpdatedByUserId","UpdatedByIntegrationId") VALUES ({addressId}, {customerId}, {"Legacy address"}, {"One legacy street"}, NULL, NULL, {"28001"}, {"Madrid"}, NULL, {"ES"}, TRUE, {now}, {now}, {userId}, NULL, {userId}, NULL);
+            """);
+
+        await migrator.MigrateAsync();
+
+        var restored = await db.Customers.Include(customer => customer.Addresses).SingleAsync(customer => customer.Id == customerId);
+        Assert.Equal("Legacy customer", restored.LegalName);
+        Assert.Null(restored.CommercialGroupId);
+        Assert.Single(restored.Addresses);
+        Assert.Equal("One legacy street", restored.Addresses.Single().AddressLine1);
+
+        await using var connection = new NpgsqlConnection(postgres.Container.GetConnectionString());
+        await connection.OpenAsync();
+        await using var indexCommand = connection.CreateCommand();
+        indexCommand.CommandText = "SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'dictatia' AND tablename = 'Customers' AND indexname = 'IX_Customers_CommercialGroupId')";
+        Assert.True((bool)(await indexCommand.ExecuteScalarAsync())!);
+
+        await using var foreignKeyCommand = connection.CreateCommand();
+        foreignKeyCommand.CommandText = "UPDATE \"dictatia\".\"Customers\" SET \"CommercialGroupId\" = @groupId WHERE \"Id\" = @customerId";
+        foreignKeyCommand.Parameters.AddWithValue("groupId", Guid.NewGuid());
+        foreignKeyCommand.Parameters.AddWithValue("customerId", customerId);
+        var exception = await Assert.ThrowsAsync<PostgresException>(() => foreignKeyCommand.ExecuteNonQueryAsync());
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, exception.SqlState);
+    }
+
     [Fact]
     public async Task Admin_can_create_list_patch_and_delete_an_empty_group()
     {
@@ -60,6 +117,38 @@ public sealed class CommercialGroupIntegrationTests(IdentityPostgresFixture post
             await GetCsrfAsync(client), ("If-Match", updatedEtag));
         Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/v1/commercial-groups/{body.Id}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Group_pagination_is_stable_across_pages_without_duplicates_or_omissions()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var created = new List<CommercialGroupResponse>();
+        foreach (var name in new[] { "Delta", "Alpha", "Charlie", "Bravo", "Echo" })
+        {
+            var response = await SendRawAsync(client, HttpMethod.Post, "/api/v1/commercial-groups", $"{{\"name\":\"{name}\"}}", csrf,
+                ("Idempotency-Key", "commercial-group-page-" + name.ToLowerInvariant()));
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            created.Add((await response.Content.ReadFromJsonAsync<CommercialGroupResponse>())!);
+        }
+
+        var first = (await client.GetFromJsonAsync<CommercialGroupListResponse>("/api/v1/commercial-groups?page=1&pageSize=2"))!;
+        var second = (await client.GetFromJsonAsync<CommercialGroupListResponse>("/api/v1/commercial-groups?page=2&pageSize=2"))!;
+        var third = (await client.GetFromJsonAsync<CommercialGroupListResponse>("/api/v1/commercial-groups?page=3&pageSize=2"))!;
+        var expectedIds = created.OrderBy(group => group.Name, StringComparer.Ordinal).Select(group => group.Id).ToArray();
+        var actualIds = first.Items.Concat(second.Items).Concat(third.Items).Select(group => group.Id).ToArray();
+
+        Assert.Equal(5, first.Total);
+        Assert.Equal(new[] { 2, 2, 1 }, new[] { first.Items.Count, second.Items.Count, third.Items.Count });
+        Assert.Equal(expectedIds, actualIds);
+        Assert.Equal(actualIds.Length, actualIds.Distinct().Count());
+        var query = (await client.GetFromJsonAsync<CommercialGroupListResponse>("/api/v1/commercial-groups?page=1&pageSize=2&query=bravo"))!;
+        Assert.Single(query.Items);
+        Assert.Equal("Bravo", query.Items[0].Name);
     }
 
     [Fact]
@@ -250,6 +339,12 @@ public sealed class CommercialGroupIntegrationTests(IdentityPostgresFixture post
         Assert.Single(groupPage!.Items);
         Assert.Equal(assigned.Id, groupPage.Items[0].Id);
 
+        var composedGroupPage = await client.GetFromJsonAsync<CustomerListResponse>($"/api/v1/customers?groupId={group.Id:D}&q=Assigned&isActive=true&sort=legalName&direction=asc&page=1&pageSize=1");
+        Assert.NotNull(composedGroupPage);
+        Assert.Equal(1, composedGroupPage!.Total);
+        Assert.Single(composedGroupPage.Items);
+        Assert.Equal(assigned.Id, composedGroupPage.Items[0].Id);
+
         var withoutGroup = await client.GetFromJsonAsync<CustomerListResponse>("/api/v1/customers?withoutGroup=true");
         Assert.NotNull(withoutGroup);
         Assert.Single(withoutGroup!.Items);
@@ -258,6 +353,42 @@ public sealed class CommercialGroupIntegrationTests(IdentityPostgresFixture post
         var mutuallyExclusive = await client.GetAsync($"/api/v1/customers?groupId={group.Id}&withoutGroup=true");
         Assert.Equal(HttpStatusCode.UnprocessableEntity, mutuallyExclusive.StatusCode);
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.GetAsync("/api/v1/customers?groupId=not-a-uuid")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Active_admin_and_member_see_the_same_shared_groups_assignments_and_filtered_customers()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+        _ = await CreateMemberAsync(factory, "shared-visibility-member@example.com");
+        using var member = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.NoContent, await LoginAsync(member, "shared-visibility-member@example.com"));
+
+        var groupResponse = await SendRawAsync(admin, HttpMethod.Post, "/api/v1/commercial-groups", "{\"name\":\"Shared visibility\"}", await GetCsrfAsync(admin),
+            ("Idempotency-Key", "commercial-group-shared-visibility-01"));
+        Assert.Equal(HttpStatusCode.Created, groupResponse.StatusCode);
+        var group = (await groupResponse.Content.ReadFromJsonAsync<CommercialGroupResponse>())!;
+        var customerResponse = await CreateCustomerAsync(admin, await GetCsrfAsync(admin), "commercial-group-shared-visibility-02", "Shared assigned customer", group.Id);
+        Assert.Equal(HttpStatusCode.Created, customerResponse.StatusCode);
+        var customer = (await customerResponse.Content.ReadFromJsonAsync<CustomerBody>())!;
+
+        var adminGroups = (await admin.GetFromJsonAsync<CommercialGroupListResponse>("/api/v1/commercial-groups?page=1&pageSize=25"))!;
+        var memberGroups = (await member.GetFromJsonAsync<CommercialGroupListResponse>("/api/v1/commercial-groups?page=1&pageSize=25"))!;
+        Assert.Equal(adminGroups.Total, memberGroups.Total);
+        Assert.Equal(adminGroups.Items.Select(item => item.Id), memberGroups.Items.Select(item => item.Id));
+
+        var adminFiltered = (await admin.GetFromJsonAsync<CustomerListResponse>("/api/v1/customers?groupId=" + group.Id))!;
+        var memberFiltered = (await member.GetFromJsonAsync<CustomerListResponse>("/api/v1/customers?groupId=" + group.Id))!;
+        Assert.Equal(adminFiltered.Items.Select(item => item.Id), memberFiltered.Items.Select(item => item.Id));
+        Assert.Equal(customer.Id, Assert.Single(memberFiltered.Items).Id);
+        Assert.Equal(group.Id, Assert.Single(memberFiltered.Items).CommercialGroupId);
+
+        var adminDetail = (await admin.GetFromJsonAsync<CustomerBody>($"/api/v1/customers/{customer.Id:D}"))!;
+        var memberDetail = (await member.GetFromJsonAsync<CustomerBody>($"/api/v1/customers/{customer.Id:D}"))!;
+        Assert.Equal(adminDetail.CommercialGroupId, memberDetail.CommercialGroupId);
+        Assert.Equal(group.Id, memberDetail.CommercialGroupId);
     }
 
     [Fact]

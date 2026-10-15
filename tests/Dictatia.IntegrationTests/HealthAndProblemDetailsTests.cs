@@ -142,6 +142,74 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         Assert.True(paths.GetProperty("/api/v1/admin/integrations/{integrationId}/credentials").GetProperty("get").GetProperty("responses").TryGetProperty("429", out _));
         Assert.True(paths.GetProperty("/api/v1/commercial-groups").GetProperty("get").GetProperty("responses").TryGetProperty("429", out _));
         Assert.True(paths.GetProperty("/api/v1/commercial-groups/{groupId}").GetProperty("delete").GetProperty("responses").TryGetProperty("429", out _));
+
+        var commercialGroupCollection = paths.GetProperty("/api/v1/commercial-groups");
+        Assert.Equal("listCommercialGroups", commercialGroupCollection.GetProperty("get").GetProperty("operationId").GetString());
+        Assert.Equal("createCommercialGroup", commercialGroupCollection.GetProperty("post").GetProperty("operationId").GetString());
+        foreach (var status in new[] { "200", "401", "403", "422", "429" })
+            Assert.True(commercialGroupCollection.GetProperty("get").GetProperty("responses").TryGetProperty(status, out _),
+                $"Runtime OpenAPI is missing GET /api/v1/commercial-groups response {status}.");
+        foreach (var status in new[] { "200", "201", "400", "401", "403", "409", "413", "422", "429" })
+            Assert.True(commercialGroupCollection.GetProperty("post").GetProperty("responses").TryGetProperty(status, out _),
+                $"Runtime OpenAPI is missing POST /api/v1/commercial-groups response {status}.");
+
+        var commercialGroupDetail = paths.GetProperty("/api/v1/commercial-groups/{groupId}");
+        Assert.Equal("getCommercialGroup", commercialGroupDetail.GetProperty("get").GetProperty("operationId").GetString());
+        Assert.Equal("updateCommercialGroup", commercialGroupDetail.GetProperty("patch").GetProperty("operationId").GetString());
+        Assert.Equal("deleteCommercialGroup", commercialGroupDetail.GetProperty("delete").GetProperty("operationId").GetString());
+        foreach (var status in new[] { "204", "401", "403", "404", "409", "412", "428", "429" })
+            Assert.True(commercialGroupDetail.GetProperty("delete").GetProperty("responses").TryGetProperty(status, out _),
+                $"Runtime OpenAPI is missing DELETE /api/v1/commercial-groups/{{groupId}} response {status}.");
+
+        static void AssertHeader(JsonElement operation, string status, string name) =>
+            Assert.True(operation.GetProperty("responses").GetProperty(status).GetProperty("headers").TryGetProperty(name, out _),
+                $"Runtime OpenAPI is missing response header {name} for status {status}.");
+        static void AssertParameter(JsonElement operation, string name) =>
+            Assert.Contains(operation.GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == name);
+        static void AssertCookieAndBearerSecurity(JsonElement operation)
+        {
+            var alternatives = operation.GetProperty("security").EnumerateArray().ToArray();
+            Assert.Contains(alternatives, alternative => alternative.TryGetProperty("cookieAuth", out _));
+            Assert.Contains(alternatives, alternative => alternative.TryGetProperty("bearerAuth", out _));
+        }
+
+        var groupCreate = commercialGroupCollection.GetProperty("post");
+        AssertParameter(groupCreate, "X-CSRF-TOKEN");
+        AssertParameter(groupCreate, "Idempotency-Key");
+        AssertHeader(groupCreate, "201", "Location");
+        AssertHeader(groupCreate, "201", "ETag");
+        AssertHeader(groupCreate, "200", "Location");
+        AssertHeader(groupCreate, "200", "ETag");
+        AssertCookieAndBearerSecurity(commercialGroupCollection.GetProperty("get"));
+        AssertCookieAndBearerSecurity(groupCreate);
+
+        var groupGet = commercialGroupDetail.GetProperty("get");
+        var groupPatch = commercialGroupDetail.GetProperty("patch");
+        AssertHeader(groupGet, "200", "ETag");
+        AssertParameter(groupPatch, "X-CSRF-TOKEN");
+        AssertParameter(groupPatch, "If-Match");
+        Assert.True(groupPatch.GetProperty("requestBody").GetProperty("content").TryGetProperty("application/merge-patch+json", out _));
+        AssertHeader(groupPatch, "200", "ETag");
+        AssertCookieAndBearerSecurity(groupPatch);
+        var groupDelete = commercialGroupDetail.GetProperty("delete");
+        AssertParameter(groupDelete, "X-CSRF-TOKEN");
+        AssertParameter(groupDelete, "If-Match");
+        AssertCookieAndBearerSecurity(groupDelete);
+
+        var customers = paths.GetProperty("/api/v1/customers");
+        var customerList = customers.GetProperty("get");
+        AssertParameter(customerList, "groupId");
+        AssertParameter(customerList, "withoutGroup");
+        AssertCookieAndBearerSecurity(customerList);
+        var customerPatch = paths.GetProperty("/api/v1/customers/{customerId}").GetProperty("patch");
+        AssertParameter(customerPatch, "X-CSRF-TOKEN");
+        AssertParameter(customerPatch, "If-Match");
+        Assert.True(customerPatch.GetProperty("requestBody").GetProperty("content").TryGetProperty("application/merge-patch+json", out _));
+        AssertHeader(customerPatch, "200", "ETag");
+        var customerSchemaReference = customerPatch.GetProperty("responses").GetProperty("200").GetProperty("content").GetProperty("application/json").GetProperty("schema").GetProperty("$ref").GetString();
+        Assert.NotNull(customerSchemaReference);
+        var customerSchema = root.GetProperty("components").GetProperty("schemas").GetProperty(customerSchemaReference!.Split('/').Last());
+        Assert.True(customerSchema.GetProperty("properties").TryGetProperty("commercialGroupId", out _));
     }
 
     private static WebApplicationFactory<Program> CreateFactory(string connectionString) =>
