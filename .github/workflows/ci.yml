@@ -1,3 +1,4 @@
+
 name: CI
 
 on:
@@ -11,7 +12,8 @@ jobs:
   backend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
       - name: Scan tracked files for obvious credentials
         shell: bash
         run: |
@@ -19,22 +21,30 @@ jobs:
             echo 'Potential credential material found in tracked files.'
             exit 1
           fi
-      - uses: actions/setup-dotnet@v4
+
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
-      - uses: actions/setup-node@v4
+
+      - uses: actions/setup-node@v7
         with:
           node-version: '24.x'
+
       - name: Restore backend
         run: dotnet restore Dictatia.slnx
+
       - name: Build backend
         run: dotnet build Dictatia.slnx --no-restore --configuration Release
+
       - name: Check backend formatting
         run: dotnet format --verify-no-changes Dictatia.slnx --no-restore
+
       - name: Test backend
         run: dotnet test Dictatia.slnx --no-build --no-restore --configuration Release --logger trx
+
       - name: Validate OpenAPI 3.1 contract
         run: npx --yes @redocly/cli@latest lint contracts/openapi/dictatia-v1.yaml
+
       - name: Check vulnerable NuGet dependencies
         run: dotnet list src/backend/Dictatia.Api/Dictatia.Api.csproj package --vulnerable --include-transitive
 
@@ -44,16 +54,22 @@ jobs:
       run:
         working-directory: src/frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
         with:
           node-version: '24.x'
           cache: npm
           cache-dependency-path: src/frontend/package-lock.json
+
       - run: npm ci
+
       - run: npm run lint
+
       - run: npm test -- --run
+
       - run: npm run build
+
       - name: Check vulnerable npm dependencies
         run: npm audit --audit-level=high
 
@@ -61,9 +77,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: [backend, frontend]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
       - name: Validate Compose configuration
         run: docker compose -f deploy/compose.yaml config
+
       - name: Start the complete local stack
         run: |
           set -euo pipefail
