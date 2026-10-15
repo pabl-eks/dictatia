@@ -2,7 +2,7 @@ import { FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, useId, use
 
 type Screen = 'checking' | 'unavailable' | 'bootstrap' | 'login' | 'invite-request' | 'invite-accept' | 'password-recovery-request' | 'password-recovery-confirm' | 'change-password' | 'authenticated'
 type User = { id: string; email: string; displayName: string; role: 'ADMIN' | 'MEMBER' }
-type Problem = { code?: string; title?: string; detail?: string }
+type Problem = { code?: string; title?: string; detail?: string; errors?: Record<string, string[]> }
 type Invitation = { id: string; email: string; status: string; createdAtUtc: string; expiresAtUtc: string; lastOtpDeliveryStatus?: string | null; lastInvitationEmailAttemptAtUtc?: string | null; lastInvitationEmailDeliveryStatus?: 'PENDING' | 'SENT' | 'FAILED' | null }
 type AdminUser = { id: string; email: string; displayName: string; role: 'ADMIN' | 'MEMBER'; isActive: boolean }
 type IntegrationStatus = 'ACTIVE' | 'DEACTIVATED'
@@ -11,15 +11,17 @@ type Integration = { id: string; identifier: string; name: string; status: Integ
 type IntegrationCredential = { id: string; integrationId: string; keyId: string; name: string; permissions: string[]; status: CredentialStatus; createdAtUtc: string; expiresAtUtc: string; revokedAtUtc: string | null }
 type IntegrationSecretResponse = { integration: Integration; credential: IntegrationCredential; secret: string | null; replayed: boolean }
 type PagedResponse<T> = { items: T[]; page: number; pageSize: number; totalCount: number }
-type Customer = { id: string; legalName: string; tradeName: string | null; taxIdentifier: string | null; taxCountryCode: string; email: string | null; phone: string | null; website: string | null; notes: string | null; isActive: boolean; addresses: CustomerAddress[] }
+type CommercialGroup = { id: string; name: string; description: string | null }
+type Customer = { id: string; legalName: string; tradeName: string | null; taxIdentifier: string | null; taxCountryCode: string; commercialGroupId: string | null; email: string | null; phone: string | null; website: string | null; notes: string | null; isActive: boolean; addresses: CustomerAddress[] }
 type CustomerAddress = { id: string; customerId: string; label: string | null; addressLine1: string | null; addressLine2: string | null; addressLine3: string | null; postalCode: string | null; locality: string | null; province: string | null; countryCode: string; isPrimary: boolean }
-type CustomerListItem = Pick<Customer, 'id' | 'legalName' | 'tradeName' | 'taxIdentifier' | 'taxCountryCode' | 'email' | 'phone' | 'isActive'> & { updatedAtUtc: string }
+type CustomerListItem = Pick<Customer, 'id' | 'legalName' | 'tradeName' | 'taxIdentifier' | 'taxCountryCode' | 'commercialGroupId' | 'email' | 'phone' | 'isActive'> & { updatedAtUtc: string }
 type AdminSection = 'users' | 'invitations' | 'integrations'
 type CustomerTab = 'general' | 'addresses'
-type ConfirmationDialogConfig = { title: string; description: string; confirmLabel: string; confirmClassName?: string }
+type ConfirmationDialogConfig = { title: string; description: string; confirmLabel: string; confirmClassName?: string; busyLabel?: string }
 
 const ADDRESS_EDITING_REASON = 'Finish editing the address to continue.'
 const ADDRESS_EDITING_HELP_ID = 'address-editing-help'
+const WITHOUT_GROUP_FILTER = '__without_group__'
 
 function defaultPathForUser(user: User) {
   return user.role === 'ADMIN' ? '/admin/invitations' : '/'
@@ -41,6 +43,10 @@ function adminSectionFromPath(path: string): AdminSection | null {
 
 function isCustomerPath(path: string) {
   return getPathWithoutQuery(path) === '/customers' || getPathWithoutQuery(path) === '/customers/new' || customerIdFromPath(path) !== undefined
+}
+
+function isCommercialGroupsPath(path: string) {
+  return getPathWithoutQuery(path) === '/commercial-groups'
 }
 
 function authenticatedNotificationContext(path: string) {
@@ -74,6 +80,11 @@ function formatCountdown(seconds: number) {
   const minutes = Math.floor(seconds / 60).toString().padStart(2, '0')
   const remainingSeconds = (seconds % 60).toString().padStart(2, '0')
   return `${minutes}:${remainingSeconds}`
+}
+
+function formatRetryAfterSeconds(seconds: number) {
+  if (seconds < 60) return `${seconds} seconds`
+  return formatRetryAfterMinutes(seconds)
 }
 
 const genericOtpMessage = 'If the address has a valid invitation, a verification code has been sent.'
@@ -234,7 +245,7 @@ export default function App() {
       return
     }
     if (path === '/' && window.location.pathname !== '/') return
-    if (path === '/' || (!isCustomerPath(locationPath) && adminSectionFromPath(locationPath) === null)) {
+    if (path === '/' || (!isCustomerPath(locationPath) && !isCommercialGroupsPath(locationPath) && adminSectionFromPath(locationPath) === null)) {
       navigate(defaultPathForUser(user), true)
     }
   }, [locationPath, navigate, screen, user])
@@ -275,10 +286,26 @@ export default function App() {
   }
 
   const readProblem = async (response: Response) => {
-    try {
-      const problem = await response.json() as Problem
-      return problem.detail ?? problem.title ?? problem.code ?? `Request failed (${response.status}).`
-    } catch { return `Request failed (${response.status}).` }
+    let problem: Problem = {}
+    try { problem = await response.json() as Problem } catch { /* use the status fallback below */ }
+
+    if (problem.code === 'commercial_group_name_conflict') return 'A commercial group with this name already exists.'
+    if (problem.code === 'commercial_group_in_use') return 'This commercial group cannot be deleted because customers are still assigned to it.'
+    if (problem.code === 'commercial_group_not_found') return 'The selected commercial group is no longer available. Refresh the group list and try again.'
+    if (problem.code === 'idempotency_conflict') return 'This create operation conflicted with an earlier request. Review the form and try again.'
+    if (response.status === 401 && !problem.code && !problem.title && !problem.detail) return 'Your session has expired. Sign in again to continue.'
+    if (response.status === 403 && !problem.code && !problem.title && !problem.detail) return 'You are not authorized to perform this action.'
+    if (response.status === 412 && !problem.code && !problem.title && !problem.detail && !problem.errors) return 'This record changed elsewhere. Reload it before saving your changes.'
+    if (response.status === 428 && !problem.code && !problem.title && !problem.detail && !problem.errors) return 'The save could not be completed because the current version was not provided.'
+    if (response.status === 429) {
+      const retryAfter = parseRetryAfterSeconds(response.headers.get('Retry-After'))
+      return retryAfter === null ? 'Too many requests. Please try again later.' : `Too many requests. Please try again in ${formatRetryAfterSeconds(retryAfter)}.`
+    }
+    if (problem.errors) {
+      const fieldError = Object.values(problem.errors).flat()[0]
+      if (fieldError) return fieldError
+    }
+    return problem.detail ?? problem.title ?? problem.code ?? `Request failed (${response.status}).`
   }
 
   const submitBootstrap = async (event: FormEvent<HTMLFormElement>) => {
@@ -595,8 +622,9 @@ export default function App() {
       <div className="workspace-heading"><p className="eyebrow">Shared workspace</p><h1 id="title">Welcome, {user?.displayName}</h1><p className="lead">You are signed in as {user?.role}.</p></div>
       {message && <p role="status" className="feedback success-feedback">{message}</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{navigationWarning && <p role="status" className="feedback warning-feedback">{navigationWarning}</p>}
       {isCustomerPath(locationPath) && <CustomerArea locationPath={locationPath} navigate={guardedNavigate} readProblem={readProblem} role={user!.role} onAddressEditingChange={setAddressEditing} />}
+      {isCommercialGroupsPath(locationPath) && <CommercialGroupsPage readProblem={readProblem} />}
       {user?.role === 'ADMIN' && adminSectionFromPath(locationPath) !== null && <AdminPanel section={adminSection} invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} />}
-      {!isCustomerPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>Choose a workspace area</h2><p className="page-description">Use the navigation to open Customers{user?.role === 'ADMIN' ? ' or an administration page' : ''}.</p></section>}
+      {!isCustomerPath(locationPath) && !isCommercialGroupsPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>Choose a workspace area</h2><p className="page-description">Use the navigation to open Customers or Commercial Groups{user?.role === 'ADMIN' ? ' or an administration page' : ''}.</p></section>}
     </ApplicationShell>
   }
 
@@ -619,6 +647,7 @@ function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked
   const activePath = getPathWithoutQuery(path)
   const isAdmin = user.role === 'ADMIN'
   const customerActive = activePath === '/customers' || activePath === '/customers/new' || activePath.startsWith('/customers/')
+  const commercialGroupsActive = activePath === '/commercial-groups'
   const adminSection = adminSectionFromPath(path)
   const navigationProps = navigationBlocked ? { title: ADDRESS_EDITING_REASON, 'aria-describedby': ADDRESS_EDITING_HELP_ID } : {}
   const navButton = (label: string, target: string, active: boolean) => <button type="button" className={`nav-item${active ? ' active' : ''}`} aria-current={active ? 'page' : undefined} disabled={navigationBlocked} {...navigationProps} onClick={() => onNavigate(target)}>{label}</button>
@@ -628,6 +657,7 @@ function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked
       <nav className="main-nav">
         <p className="nav-label">Workspace</p>
         {navButton('Customers', '/customers', customerActive)}
+        {navButton('Commercial Groups', '/commercial-groups', commercialGroupsActive)}
         {isAdmin && <>
           <p className="nav-label admin-nav-label">Administration</p>
           {navButton('Users', '/admin/users', adminSection === 'users')}
@@ -857,7 +887,7 @@ function AddressEditCard({ address, countries, onSubmit, onCancel, onDelete, isS
   </li>
 }
 
-function ConfirmationDialog({ title, description, confirmLabel, confirmClassName, onCancel, onConfirm }: ConfirmationDialogConfig & { onCancel: () => void; onConfirm: () => void }) {
+function ConfirmationDialog({ title, description, confirmLabel, confirmClassName, busyLabel, error, isSubmitting, onCancel, onConfirm }: ConfirmationDialogConfig & { error?: string | null; isSubmitting?: boolean; onCancel: () => void; onConfirm: () => void }) {
   const cancelButtonRef = useRef<HTMLButtonElement>(null)
   const titleId = useId()
   const descriptionId = useId()
@@ -874,11 +904,21 @@ function ConfirmationDialog({ title, description, confirmLabel, confirmClassName
     <div className="confirmation-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} onKeyDown={handleKeyDown}>
       <h2 id={titleId}>{title}</h2>
       <p id={descriptionId}>{description}</p>
+        {error && <p role="alert" className="feedback error-feedback">{error}</p>}
       <div className="confirmation-dialog-actions">
-        <button ref={cancelButtonRef} type="button" className="secondary-button" onClick={onCancel}>Cancel</button>
-        <button type="button" className={confirmClassName} onClick={onConfirm}>{confirmLabel}</button>
+          <button ref={cancelButtonRef} type="button" className="secondary-button" disabled={isSubmitting} onClick={onCancel}>Cancel</button>
+          <button type="button" className={confirmClassName} disabled={isSubmitting} onClick={onConfirm}>{isSubmitting ? busyLabel ?? 'Working…' : confirmLabel}</button>
       </div>
     </div>
+  </div>
+}
+
+function CommercialGroupSelect({ groups, loading, error, currentGroupId, defaultValue = '', onRetry }: { groups: CommercialGroup[]; loading: boolean; error: string | null; currentGroupId?: string | null; defaultValue?: string; onRetry: () => void }) {
+  const hasCurrentGroup = Boolean(currentGroupId && !groups.some(group => group.id === currentGroupId))
+  return <div className="commercial-group-field">
+    <label>Commercial Group<select name="commercialGroupId" defaultValue={defaultValue} aria-describedby={error ? 'commercial-group-catalog-error' : undefined}><option value="">Without group</option>{hasCurrentGroup && <option value={currentGroupId as string}>Current group (catalog unavailable)</option>}{groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
+    {loading && <span className="field-hint" role="status">Loading commercial groups…</span>}
+    {error && <span id="commercial-group-catalog-error" className="field-error" role="alert">{error} <button type="button" className="link-button inline-action" onClick={onRetry}>Retry</button></span>}
   </div>
 }
 
@@ -889,6 +929,7 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
   const [locality, setLocality] = useState('')
   const [countryCode, setCountryCode] = useState('')
   const [activeFilter, setActiveFilter] = useState('')
+  const [groupFilter, setGroupFilter] = useState('')
   const [sort, setSort] = useState('legalName')
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(false)
@@ -896,16 +937,25 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
   const [selected, setSelected] = useState<Customer | null>(null)
   const [etag, setEtag] = useState<string | null>(null)
   const [countries, setCountries] = useState<{ code: string; name: string }[]>([])
+  const [commercialGroups, setCommercialGroups] = useState<CommercialGroup[]>([])
+  const [commercialGroupsLoading, setCommercialGroupsLoading] = useState(false)
+  const [commercialGroupsError, setCommercialGroupsError] = useState<string | null>(null)
+  const [groupCatalogReload, setGroupCatalogReload] = useState(0)
   const [detailTab, setDetailTab] = useState<CustomerTab>('general')
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [confirmationDialog, setConfirmationDialog] = useState<ConfirmationDialogConfig | null>(null)
   const [deleteSubmitting, setDeleteSubmitting] = useState(false)
   const [addressSubmitting, setAddressSubmitting] = useState(false)
   const [addressUpdatingId, setAddressUpdatingId] = useState<string | null>(null)
+  const [customerSubmitting, setCustomerSubmitting] = useState(false)
   const [editingAddressId, setEditingAddressId] = useState<string | null>(null)
   const [addAddressOpen, setAddAddressOpen] = useState(false)
   const addressCreateInFlight = useRef(false)
   const addressUpdateInFlight = useRef(false)
+  const customerCreateInFlight = useRef(false)
+  const customerUpdateInFlight = useRef(false)
+  const groupCatalogRequestId = useRef(0)
+  const locationPathRef = useRef(locationPath)
   const route = getPathWithoutQuery(locationPath)
   const customerId = customerIdFromPath(locationPath)
   const isList = route === '/customers'
@@ -917,6 +967,8 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
   const wasAddAddressOpen = useRef(false)
   const previousRoute = useRef(route)
   const addressEditActive = editingAddressId !== null || addAddressOpen
+
+  locationPathRef.current = locationPath
 
   const requestConfirmation = (config: ConfirmationDialogConfig) => {
     if (confirmationResolver.current) return Promise.resolve(false)
@@ -957,10 +1009,50 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
     setLocality(searchParams.get('locality') ?? '')
     setCountryCode(searchParams.get('countryCode') ?? '')
     setActiveFilter(searchParams.get('isActive') ?? '')
+    setGroupFilter(searchParams.get('withoutGroup') === 'true' ? WITHOUT_GROUP_FILTER : searchParams.get('groupId') ?? '')
     setSort(searchParams.get('sort') ?? 'legalName')
     setPage(Math.max(1, Number(searchParams.get('page') ?? '1') || 1))
     setDetailTab(searchParams.get('tab') === 'addresses' ? 'addresses' : 'general')
   }, [searchParams])
+
+  useEffect(() => {
+    const customerRoute = isList || isCreate || isDetail
+    if (!customerRoute) return
+
+    const requestId = ++groupCatalogRequestId.current
+    setCommercialGroupsLoading(true)
+    setCommercialGroupsError(null)
+
+    const loadGroupCatalog = async () => {
+      try {
+        const firstResponse = await fetch('/api/v1/commercial-groups?page=1&pageSize=100', { credentials: 'include', cache: 'no-store' })
+        if (!firstResponse.ok) throw new Error(await readProblem(firstResponse))
+        const firstPage = await firstResponse.json() as { items: CommercialGroup[]; page: number; pageSize: number; total: number }
+        const pageSize = Math.max(1, firstPage.pageSize || 100)
+        const totalPages = Math.max(1, Math.ceil(firstPage.total / pageSize))
+        const groups = [...firstPage.items]
+
+        for (let nextPage = 2; nextPage <= totalPages; nextPage += 1) {
+          if (groupCatalogRequestId.current !== requestId) return
+          const response = await fetch(`/api/v1/commercial-groups?page=${nextPage}&pageSize=${pageSize}`, { credentials: 'include', cache: 'no-store' })
+          if (!response.ok) throw new Error(await readProblem(response))
+          const page = await response.json() as { items: CommercialGroup[] }
+          groups.push(...page.items)
+        }
+
+        if (groupCatalogRequestId.current !== requestId) return
+        setCommercialGroups(groups)
+        setCommercialGroupsLoading(false)
+      } catch (reason) {
+        if (groupCatalogRequestId.current !== requestId) return
+        setCommercialGroupsLoading(false)
+        setCommercialGroupsError(reason instanceof Error ? reason.message : 'Commercial groups could not be loaded.')
+      }
+    }
+
+    void loadGroupCatalog()
+    return () => { groupCatalogRequestId.current += 1 }
+  }, [isList, isCreate, isDetail, groupCatalogReload])
 
   const csrf = async () => {
     const response = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
@@ -976,6 +1068,8 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
       if (locality.trim()) params.set('locality', locality.trim())
       if (countryCode) params.set('countryCode', countryCode)
       if (activeFilter) params.set('isActive', activeFilter)
+      if (groupFilter === WITHOUT_GROUP_FILTER) params.set('withoutGroup', 'true')
+      else if (groupFilter) params.set('groupId', groupFilter)
       const response = await fetch(`/api/v1/customers?${params.toString()}`, { credentials: 'include', cache: 'no-store' })
       if (!response.ok) { setError(await readProblem(response)); return }
       const result = await response.json() as { items: CustomerListItem[]; total?: number; totalCount?: number }
@@ -997,14 +1091,18 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
   useEffect(() => {
     const customerRoute = isList || isCreate || isDetail
     if (!customerRoute) return
-    void fetch('/api/v1/reference/countries', { credentials: 'include', cache: 'no-store' }).then(async response => response.ok ? setCountries(await response.json() as { code: string; name: string }[]) : undefined).catch(() => undefined)
+    void fetch('/api/v1/reference/countries', { credentials: 'include', cache: 'no-store' }).then(async response => {
+      if (!response.ok) return
+      const result = await response.json() as unknown
+      if (Array.isArray(result)) setCountries(result as { code: string; name: string }[])
+    }).catch(() => undefined)
   }, [isList, isCreate, isDetail])
 
   useEffect(() => {
     if (!isList) return
     const timer = window.setTimeout(() => void loadList(), 300)
     return () => window.clearTimeout(timer)
-  }, [isList, query, locality, countryCode, activeFilter, sort, page, locationPath])
+  }, [isList, query, locality, countryCode, activeFilter, groupFilter, sort, page, locationPath])
 
   useEffect(() => {
     if (!isDetail || !customerId) {
@@ -1028,10 +1126,23 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
   }, [addAddressOpen])
 
   const updateListQuery = (name: string, value: string, targetPage = 1) => {
-    const values: Record<string, string> = { q: query, locality, countryCode, isActive: activeFilter, sort }
+    const currentParams = new URLSearchParams(window.location.search)
+    const values: Record<string, string> = {
+      q: currentParams.get('q') ?? query,
+      locality: currentParams.get('locality') ?? locality,
+      countryCode: currentParams.get('countryCode') ?? countryCode,
+      isActive: currentParams.get('isActive') ?? activeFilter,
+      commercialGroup: currentParams.get('withoutGroup') === 'true' ? WITHOUT_GROUP_FILTER : currentParams.get('groupId') ?? groupFilter,
+      sort: currentParams.get('sort') ?? sort,
+    }
     values[name] = value
     const params = new URLSearchParams()
-    Object.entries(values).forEach(([key, current]) => { if (current) params.set(key, current) })
+    Object.entries(values).forEach(([key, current]) => {
+      if (!current || key === 'commercialGroup') return
+      params.set(key, current)
+    })
+    if (values.commercialGroup === WITHOUT_GROUP_FILTER) params.set('withoutGroup', 'true')
+    else if (values.commercialGroup) params.set('groupId', values.commercialGroup)
     if (targetPage > 1) params.set('page', String(targetPage))
     navigate(withQuery('/customers', params))
   }
@@ -1048,8 +1159,26 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
     } catch { return true }
   }
 
+  const retryCommercialGroups = () => setGroupCatalogReload(value => value + 1)
+
+  const groupSelectionError = (groupId: string | null, currentGroupId?: string | null) => {
+    if (!groupId) return null
+    const isCurrentAssignment = currentGroupId === groupId
+    if (isCurrentAssignment && commercialGroupsError) return null
+    if (commercialGroupsLoading || commercialGroupsError) return 'Commercial groups are not ready. Retry loading them before assigning a group.'
+    if (!commercialGroups.some(group => group.id === groupId)) return 'The selected commercial group is no longer available. Refresh the list and try again.'
+    return null
+  }
+
   const createCustomer = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault(); const formElement = event.currentTarget; const form = new FormData(formElement); setError(null)
+    event.preventDefault()
+    if (customerCreateInFlight.current) return
+    customerCreateInFlight.current = true
+    setCustomerSubmitting(true)
+    const requestRoute = locationPath
+    const formElement = event.currentTarget
+    const form = new FormData(formElement)
+    setError(null)
     try {
       const legalName = String(form.get('legalName') ?? '')
       const tradeName = String(form.get('tradeName') ?? '').trim() || null
@@ -1057,23 +1186,40 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
       const address = readAddressForm(form)
       const hasAddressData = Boolean(address.label || address.addressLine1 || address.addressLine2 || address.addressLine3 || address.locality || address.province || address.postalCode || address.countryCode)
       if (hasAddressData && (!address.label || !address.addressLine1)) { setError('Label and address line 1 are required for the initial address.'); return }
-      const response = await fetch('/api/v1/customers', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await csrf(), 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ legalName, tradeName, taxIdentifier: form.get('taxIdentifier') || null, taxCountryCode: form.get('taxCountryCode') || 'ES', email: form.get('email') || null, phone: form.get('phone') || null, website: form.get('website') || null, notes: form.get('notes') || null, addresses: hasAddressData ? [{ label: address.label, addressLine1: address.addressLine1, addressLine2: address.addressLine2, addressLine3: address.addressLine3, locality: address.locality, province: address.province, postalCode: address.postalCode, countryCode: address.countryCode, isPrimary: address.isPrimary }] : [] }) })
+      const commercialGroupId = formText(form, 'commercialGroupId') || null
+      const selectionError = groupSelectionError(commercialGroupId)
+      if (selectionError) { setError(selectionError); return }
+      const payload: Record<string, unknown> = { legalName, tradeName, taxIdentifier: form.get('taxIdentifier') || null, taxCountryCode: form.get('taxCountryCode') || 'ES', email: form.get('email') || null, phone: form.get('phone') || null, website: form.get('website') || null, notes: form.get('notes') || null, addresses: hasAddressData ? [{ label: address.label, addressLine1: address.addressLine1, addressLine2: address.addressLine2, addressLine3: address.addressLine3, locality: address.locality, province: address.province, postalCode: address.postalCode, countryCode: address.countryCode, isPrimary: address.isPrimary }] : [] }
+      if (commercialGroupId) payload.commercialGroupId = commercialGroupId
+      const response = await fetch('/api/v1/customers', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await csrf(), 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(payload) })
       if (!response.ok) { setError(await readProblem(response)); return }
+      if (locationPathRef.current !== requestRoute) return
       const created = await response.json() as Customer
       setSelected(created); setEtag(response.headers.get('ETag')); navigate(`/customers/${created.id}`)
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Customer could not be created.') }
+    } catch (reason) { if (locationPathRef.current === requestRoute) setError(reason instanceof Error ? reason.message : 'Customer could not be created.') }
+    finally { customerCreateInFlight.current = false; setCustomerSubmitting(false) }
   }
 
   const updateCustomer = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault(); if (!selected || !etag) return
+    event.preventDefault(); if (!selected || !etag || customerUpdateInFlight.current) return
+    customerUpdateInFlight.current = true
+    setCustomerSubmitting(true)
+    const requestRoute = locationPath
     const form = new FormData(event.currentTarget); setError(null)
     try {
       const legalName = String(form.get('legalName') ?? '').trim(); const tradeName = String(form.get('tradeName') ?? '').trim() || null
       if ((legalName !== selected.legalName || tradeName !== selected.tradeName) && !await confirmPossibleDuplicate(legalName, tradeName, selected.id)) return
-      const response = await fetch(`/api/v1/customers/${selected.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag }, body: JSON.stringify({ legalName: form.get('legalName'), tradeName: form.get('tradeName') || null, taxIdentifier: form.get('taxIdentifier') || null, email: form.get('email') || null, phone: form.get('phone') || null, website: form.get('website') || null, notes: form.get('notes') || null }) })
+      const commercialGroupId = formText(form, 'commercialGroupId') || null
+      const selectionError = groupSelectionError(commercialGroupId, selected.commercialGroupId)
+      if (selectionError) { setError(selectionError); return }
+      const payload: Record<string, unknown> = { legalName: form.get('legalName'), tradeName: form.get('tradeName') || null, taxIdentifier: form.get('taxIdentifier') || null, email: form.get('email') || null, phone: form.get('phone') || null, website: form.get('website') || null, notes: form.get('notes') || null }
+      if (commercialGroupId !== null || (selected.commercialGroupId ?? null) !== null) payload.commercialGroupId = commercialGroupId
+      const response = await fetch(`/api/v1/customers/${selected.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag }, body: JSON.stringify(payload) })
       if (!response.ok) { setError(await readProblem(response)); return }
+      if (locationPathRef.current !== requestRoute) return
       setSelected(await response.json() as Customer); setEtag(response.headers.get('ETag'))
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Customer could not be updated.') }
+    } catch (reason) { if (locationPathRef.current === requestRoute) setError(reason instanceof Error ? reason.message : 'Customer could not be updated.') }
+    finally { customerUpdateInFlight.current = false; setCustomerSubmitting(false) }
   }
 
   const addAddress = async (event: FormEvent<HTMLFormElement>) => {
@@ -1139,27 +1285,28 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
   const pageCount = Math.max(1, Math.ceil(total / 25))
   if (isList) return <section className="page-section customer-page" aria-labelledby="customers-title">
     <div className="page-header"><div><p className="eyebrow">Workspace</p><h2 id="customers-title">Customers</h2><p className="page-description">Shared customer records for your workspace.</p></div><button type="button" onClick={() => navigate('/customers/new')}>New customer</button></div>
-    <div className="customer-filters"><label>Search customers<input aria-label="Search customers" value={query} maxLength={100} onChange={event => updateListQuery('q', event.target.value)} /></label><label>City<input aria-label="Filter by city" value={locality} maxLength={120} onChange={event => updateListQuery('locality', event.target.value)} /></label><label>Status<select aria-label="Filter by status" value={activeFilter} onChange={event => updateListQuery('isActive', event.target.value)}><option value="">All statuses</option><option value="true">Active</option><option value="false">Inactive</option></select></label><label>Country<select aria-label="Filter by country" value={countryCode} onChange={event => updateListQuery('countryCode', event.target.value)}><option value="">All countries</option>{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label>Sort<select aria-label="Sort customers" value={sort} onChange={event => updateListQuery('sort', event.target.value)}><option value="legalName">Name</option><option value="updatedAt">Recently updated</option></select></label></div>
-    {loading && <p role="status">Loading customers…</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{!loading && items.length === 0 && <p role="status" className="empty-state">No customers found.</p>}
+     <div className="customer-filters"><label>Search customers<input aria-label="Search customers" value={query} maxLength={100} onChange={event => updateListQuery('q', event.target.value)} /></label><label>City<input aria-label="Filter by city" value={locality} maxLength={120} onChange={event => updateListQuery('locality', event.target.value)} /></label><label>Status<select aria-label="Filter by status" value={activeFilter} onChange={event => updateListQuery('isActive', event.target.value)}><option value="">All statuses</option><option value="true">Active</option><option value="false">Inactive</option></select></label><label>Country<select aria-label="Filter by country" value={countryCode} onChange={event => updateListQuery('countryCode', event.target.value)}><option value="">All countries</option>{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label>Commercial Group<select aria-label="Filter by commercial group" value={groupFilter} onChange={event => updateListQuery('commercialGroup', event.target.value)}><option value="">All groups</option><option value={WITHOUT_GROUP_FILTER}>Without group</option>{groupFilter && groupFilter !== WITHOUT_GROUP_FILTER && !commercialGroups.some(group => group.id === groupFilter) && <option value={groupFilter}>Selected group</option>}{commercialGroups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label><label>Sort<select aria-label="Sort customers" value={sort} onChange={event => updateListQuery('sort', event.target.value)}><option value="legalName">Name</option><option value="updatedAt">Recently updated</option></select></label></div>
+     {commercialGroupsError && <p role="alert" className="feedback error-feedback">{commercialGroupsError} <button type="button" className="link-button inline-action" onClick={retryCommercialGroups}>Retry loading groups</button></p>}
+     {loading && <p role="status">Loading customers…</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{!loading && items.length === 0 && <p role="status" className="empty-state">No customers found.</p>}
     {items.length > 0 && <><div className="customer-table-wrap"><table className="customer-table"><caption className="visually-hidden">Customer list</caption><thead><tr><th scope="col">Customer</th><th scope="col">Tax identifier</th><th scope="col">Contact</th><th scope="col">Status</th></tr></thead><tbody>{items.map(item => <tr key={item.id}><td><button type="button" className="customer-link" onClick={() => navigate(`/customers/${item.id}`)}><strong>{item.legalName}</strong>{item.tradeName && <small>{item.tradeName}</small>}</button></td><td>{item.taxIdentifier ?? '—'}</td><td>{item.email ?? item.phone ?? '—'}</td><td><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{item.isActive ? 'Active' : 'Inactive'}</span></td></tr>)}</tbody></table></div><div className="customer-cards" aria-label="Customer cards">{items.map(item => <a href={`/customers/${item.id}`} className="customer-card" key={item.id} onClick={event => { event.preventDefault(); navigate(`/customers/${item.id}`) }}><span><strong>{item.legalName}</strong><small>{item.tradeName ?? item.taxIdentifier ?? 'No additional identification'}</small></span><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{item.isActive ? 'Active' : 'Inactive'}</span></a>)}</div></>}
     <div className="list-footer"><span>{total} customer{total === 1 ? '' : 's'}</span><nav aria-label="Customer pagination" className="customer-pagination"><button type="button" disabled={page <= 1} onClick={() => updateListQuery('page', String(Math.max(1, page - 1)), Math.max(1, page - 1))}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" disabled={page >= pageCount} onClick={() => updateListQuery('page', String(Math.min(pageCount, page + 1)), Math.min(pageCount, page + 1))}>Next</button></nav></div>
   </section>
   if (isCreate) return <section className="page-section customer-page" aria-labelledby="customer-create-title">
     <div className="page-header"><div><p className="eyebrow">Customers</p><h2 id="customer-create-title">New customer</h2><p className="page-description">Create a shared customer record and, optionally, its first address.</p></div><button type="button" className="secondary-button" onClick={() => navigate('/customers')}>Cancel</button></div>
     <form className="customer-form" onSubmit={createCustomer}>
-      <fieldset><legend>Identity</legend><div className="form-grid"><label>Legal name<input name="legalName" required maxLength={100} /></label><label>Trade name<input name="tradeName" maxLength={100} /></label><label>Tax identifier<input name="taxIdentifier" maxLength={20} /></label><label>Tax country<select name="taxCountryCode" defaultValue="ES"><option value="ES">Spain (ES)</option>{countries.filter(country => country.code !== 'ES').map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label></div></fieldset>
+       <fieldset><legend>Identity</legend><div className="form-grid"><label>Legal name<input name="legalName" required maxLength={100} /></label><label>Trade name<input name="tradeName" maxLength={100} /></label><label>Tax identifier<input name="taxIdentifier" maxLength={20} /></label><label>Tax country<select name="taxCountryCode" defaultValue="ES"><option value="ES">Spain (ES)</option>{countries.filter(country => country.code !== 'ES').map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><CommercialGroupSelect groups={commercialGroups} loading={commercialGroupsLoading} error={commercialGroupsError} onRetry={retryCommercialGroups} /></div></fieldset>
       <fieldset><legend>Contact</legend><div className="form-grid"><label>Email<input name="email" type="email" /></label><label>Phone<input name="phone" /></label><label>Website<input name="website" type="url" /></label><label>Notes<textarea name="notes" maxLength={4000} /></label></div></fieldset>
       <fieldset><legend>Initial address (optional)</legend><AddressFields countries={countries} countryFieldName="addressCountryCode" value={{ isPrimary: true }} requiredFields={false} /></fieldset>
-      {error && <p role="alert" className="feedback error-feedback">{error}</p>}<button type="submit">Create customer</button>
+       {error && <p role="alert" className="feedback error-feedback">{error}</p>}<button type="submit" disabled={customerSubmitting}>{customerSubmitting ? 'Creating customer…' : 'Create customer'}</button>
     </form>
     {confirmationDialog && <ConfirmationDialog {...confirmationDialog} onCancel={() => settleConfirmation(false)} onConfirm={() => settleConfirmation(true)} />}
   </section>
   if (isCreate) return <section className="page-section customer-page" aria-labelledby="customer-create-title"><div className="page-header"><div><p className="eyebrow">Customers</p><h2 id="customer-create-title">New customer</h2><p className="page-description">Create a shared customer record and, optionally, its first address.</p></div><button type="button" className="secondary-button" onClick={() => navigate('/customers')}>Cancel</button></div><form className="customer-form" onSubmit={createCustomer}><fieldset><legend>Identity</legend><div className="form-grid"><label>Legal name<input name="legalName" required maxLength={100} /></label><label>Trade name<input name="tradeName" maxLength={100} /></label><label>Tax identifier<input name="taxIdentifier" maxLength={20} /></label><label>Tax country<select name="taxCountryCode" defaultValue="ES"><option value="ES">Spain (ES)</option>{countries.filter(country => country.code !== 'ES').map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label></div></fieldset><fieldset><legend>Contact</legend><div className="form-grid"><label>Email<input name="email" type="email" /></label><label>Phone<input name="phone" /></label><label>Website<input name="website" type="url" /></label><label>Notes<textarea name="notes" maxLength={4000} /></label></div></fieldset><fieldset><legend>Initial address</legend><div className="form-grid"><label>Address line<input name="addressLine1" maxLength={50} /></label><label>Locality<input name="locality" maxLength={50} /></label><label>Country<select name="addressCountryCode" defaultValue="ES">{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" defaultChecked /> Primary address</label></div></fieldset>{error && <p role="alert" className="feedback error-feedback">{error}</p>}<button type="submit">Create customer</button></form></section>
   if (isDetail && selected) return <section className="page-section customer-page" aria-labelledby="customer-detail-title">
-     <div className="page-header customer-detail-header"><div><p className="eyebrow">Customers / Detail</p><h2 id="customer-detail-title">Customer detail</h2><div className="customer-identity"><strong>{selected.legalName}</strong>{selected.tradeName && <span>{selected.tradeName}</span>}<span className={`status-pill ${selected.isActive ? 'status-active' : 'status-inactive'}`}>{selected.isActive ? 'Active' : 'Inactive'}</span></div></div><div className="customer-detail-actions"><button type="submit" form={detailTab === 'general' ? 'customer-detail-form' : undefined} disabled={addressEditActive || detailTab !== 'general'} title={addressEditActive ? ADDRESS_EDITING_REASON : detailTab !== 'general' ? 'Open the General tab to save customer changes.' : undefined} aria-describedby={addressEditActive ? ADDRESS_EDITING_HELP_ID : undefined}>Save customer</button>{role === 'ADMIN' && <button type="button" className="danger-action" disabled={addressEditActive} title={addressEditActive ? ADDRESS_EDITING_REASON : undefined} aria-describedby={addressEditActive ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => setDeleteDialogOpen(true)}>Delete customer</button>}<button type="button" className="secondary-button" disabled={addressEditActive} title={addressEditActive ? ADDRESS_EDITING_REASON : undefined} aria-describedby={addressEditActive ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => navigate('/customers')}>Back to customers</button></div></div>
+      <div className="page-header customer-detail-header"><div><p className="eyebrow">Customers / Detail</p><h2 id="customer-detail-title">Customer detail</h2><div className="customer-identity"><strong>{selected.legalName}</strong>{selected.tradeName && <span>{selected.tradeName}</span>}<span className={`status-pill ${selected.isActive ? 'status-active' : 'status-inactive'}`}>{selected.isActive ? 'Active' : 'Inactive'}</span></div></div><div className="customer-detail-actions"><button type="submit" form={detailTab === 'general' ? 'customer-detail-form' : undefined} disabled={addressEditActive || detailTab !== 'general' || customerSubmitting} title={addressEditActive ? ADDRESS_EDITING_REASON : detailTab !== 'general' ? 'Open the General tab to save customer changes.' : undefined} aria-describedby={addressEditActive ? ADDRESS_EDITING_HELP_ID : undefined}>{customerSubmitting ? 'Saving customer…' : 'Save customer'}</button>{role === 'ADMIN' && <button type="button" className="danger-action" disabled={addressEditActive} title={addressEditActive ? ADDRESS_EDITING_REASON : undefined} aria-describedby={addressEditActive ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => setDeleteDialogOpen(true)}>Delete customer</button>}<button type="button" className="secondary-button" disabled={addressEditActive} title={addressEditActive ? ADDRESS_EDITING_REASON : undefined} aria-describedby={addressEditActive ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => navigate('/customers')}>Back to customers</button></div></div>
      <div className="detail-tabs" role="tablist" aria-label="Customer sections"><button type="button" role="tab" aria-selected={detailTab === 'general'} disabled={addressEditActive} title={addressEditActive ? ADDRESS_EDITING_REASON : undefined} aria-describedby={addressEditActive ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'general' ? 'active' : ''} onClick={() => { if (addressEditActive) return; setDetailTab('general'); navigate(`/customers/${selected.id}?tab=general`) }}>General</button><button type="button" role="tab" aria-selected={detailTab === 'addresses'} disabled={addressEditActive} title={addressEditActive ? ADDRESS_EDITING_REASON : undefined} aria-describedby={addressEditActive ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'addresses' ? 'active' : ''} onClick={() => { if (addressEditActive) return; setDetailTab('addresses'); navigate(`/customers/${selected.id}?tab=addresses`) }}>Addresses <span className="tab-count">{selected.addresses.length}</span></button></div>
     {error && <p role="alert" className="feedback error-feedback">{error}</p>}
-     {detailTab === 'general' ? <form id="customer-detail-form" className="customer-form" onSubmit={updateCustomer}><fieldset><legend>General information</legend><div className="form-grid"><label>Legal name<input name="legalName" required maxLength={100} defaultValue={selected.legalName} /></label><label>Trade name<input name="tradeName" maxLength={100} defaultValue={selected.tradeName ?? ''} /></label><label>Tax ID (CIF/NIF)<input name="taxIdentifier" maxLength={20} defaultValue={selected.taxIdentifier ?? ''} /></label><label>Email<input name="email" type="email" defaultValue={selected.email ?? ''} /></label><label>Phone<input name="phone" defaultValue={selected.phone ?? ''} /></label><label>Website<input name="website" type="url" defaultValue={selected.website ?? ''} /></label><label>Notes<textarea name="notes" defaultValue={selected.notes ?? ''} maxLength={4000} /></label></div></fieldset><p className="concurrency-note">Changes use the current customer ETag and preserve the draft when the server reports a conflict.</p></form> : <section className="address-section" aria-labelledby="addresses-title">
+       {detailTab === 'general' ? <form id="customer-detail-form" className="customer-form" onSubmit={updateCustomer}><fieldset><legend>General information</legend><div className="form-grid"><label>Legal name<input name="legalName" required maxLength={100} defaultValue={selected.legalName} /></label><label>Trade name<input name="tradeName" maxLength={100} defaultValue={selected.tradeName ?? ''} /></label><label>Tax ID (CIF/NIF)<input name="taxIdentifier" maxLength={20} defaultValue={selected.taxIdentifier ?? ''} /></label><CommercialGroupSelect groups={commercialGroups} loading={commercialGroupsLoading} error={commercialGroupsError} currentGroupId={selected.commercialGroupId} defaultValue={selected.commercialGroupId ?? ''} onRetry={retryCommercialGroups} /><label>Email<input name="email" type="email" defaultValue={selected.email ?? ''} /></label><label>Phone<input name="phone" defaultValue={selected.phone ?? ''} /></label><label>Website<input name="website" type="url" defaultValue={selected.website ?? ''} /></label><label>Notes<textarea name="notes" defaultValue={selected.notes ?? ''} maxLength={4000} /></label></div></fieldset><p className="concurrency-note">Changes use the current customer ETag and preserve the draft when the server reports a conflict.</p></form> : <section className="address-section" aria-labelledby="addresses-title">
       <div className="section-heading"><div><h3 id="addresses-title">Addresses</h3><p className="page-description">Address changes update the customer ETag.</p></div></div>
        <ul className="record-list">{selected.addresses.map(address => editingAddressId === address.id
          ? <AddressEditCard key={address.id} address={address} countries={countries} isSubmitting={addressUpdatingId === address.id} onSubmit={event => void updateAddress(address, event)} onCancel={() => { if (!addressUpdatingId) { setError(null); setEditingAddressId(null) } }} onDelete={() => void deleteAddress(address)} />
@@ -1173,6 +1320,169 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
   if (isDetail && !selected) return <section className="page-section customer-page"><p role={loading ? 'status' : 'alert'}>{loading ? 'Loading customer…' : error ?? 'Customer could not be loaded.'}</p><button type="button" className="secondary-button" onClick={() => navigate('/customers')}>Back to customers</button></section>
   if (isDetail && selected) return <section className="page-section customer-page" aria-labelledby="customer-detail-title"><div className="page-header customer-detail-header"><div><p className="eyebrow">Customers / Detail</p><h2 id="customer-detail-title">Customer detail</h2><div className="customer-identity"><strong>{selected.legalName}</strong>{selected.tradeName && <span>{selected.tradeName}</span>}<span className={`status-pill ${selected.isActive ? 'status-active' : 'status-inactive'}`}>{selected.isActive ? 'Active' : 'Inactive'}</span></div></div><div className="customer-detail-actions">{role === 'ADMIN' && <button type="button" className="danger-action" onClick={() => setDeleteDialogOpen(true)}>Delete customer</button>}<button type="button" className="secondary-button" onClick={() => navigate('/customers')}>Back to customers</button></div></div><div className="detail-tabs" role="tablist" aria-label="Customer sections"><button type="button" role="tab" aria-selected={detailTab === 'general'} className={detailTab === 'general' ? 'active' : ''} onClick={() => { setDetailTab('general'); navigate(`/customers/${selected.id}?tab=general`) }}>General</button><button type="button" role="tab" aria-selected={detailTab === 'addresses'} className={detailTab === 'addresses' ? 'active' : ''} onClick={() => { setDetailTab('addresses'); navigate(`/customers/${selected.id}?tab=addresses`) }}>Addresses <span className="tab-count">{selected.addresses.length}</span></button></div>{error && <p role="alert" className="feedback error-feedback">{error}</p>}{detailTab === 'general' ? <form className="customer-form" onSubmit={updateCustomer}><fieldset><legend>General information</legend><div className="form-grid"><label>Legal name<input name="legalName" required maxLength={100} defaultValue={selected.legalName} /></label><label>Trade name<input name="tradeName" maxLength={100} defaultValue={selected.tradeName ?? ''} /></label><label>Email<input name="email" type="email" defaultValue={selected.email ?? ''} /></label><label>Phone<input name="phone" defaultValue={selected.phone ?? ''} /></label><label>Website<input name="website" type="url" defaultValue={selected.website ?? ''} /></label><label>Notes<textarea name="notes" defaultValue={selected.notes ?? ''} maxLength={4000} /></label></div></fieldset><p className="concurrency-note">Changes use the current customer ETag and preserve the draft when the server reports a conflict.</p><button type="submit">Save customer</button></form> : <section className="address-section" aria-labelledby="addresses-title"><div className="section-heading"><div><h3 id="addresses-title">Addresses</h3><p className="page-description">Address changes update the customer ETag.</p></div></div><ul className="record-list">{selected.addresses.map(address => <li className="record-card" key={address.id}><form className="address-edit-form" onSubmit={event => void updateAddress(address, event)}><label>Address line<input name="addressLine1" maxLength={50} defaultValue={address.addressLine1 ?? ''} /></label><label>Locality<input name="locality" maxLength={50} defaultValue={address.locality ?? ''} /></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" defaultChecked={address.isPrimary} /> Primary</label><div className="record-actions"><button type="submit">Save address</button><button type="button" className="danger-action" onClick={() => void deleteAddress(address)}>Delete address</button></div></form></li>)}</ul><form className="customer-form address-create-form" onSubmit={addAddress}><fieldset><legend>Add address</legend><div className="form-grid"><label>Label<input name="label" maxLength={50} /></label><label>Address line<input name="addressLine1" maxLength={50} /></label><label>Locality<input name="locality" maxLength={50} /></label><label>Country<select name="countryCode" defaultValue="ES">{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" /> Primary</label></div></fieldset><button type="submit">Add address</button></form></section>}<>{deleteDialogOpen && <div className="customer-delete-overlay"><div className="customer-delete-dialog" role="dialog" aria-modal="true" aria-labelledby="customer-delete-title" aria-describedby="customer-delete-description"><h2 id="customer-delete-title">Delete customer?</h2><p id="customer-delete-description">This will permanently delete <strong>{selected.legalName}</strong> and its addresses. This action cannot be undone.</p>{error && <p role="alert" className="feedback error-feedback">{error}</p>}<div className="customer-delete-actions"><button type="button" className="secondary-button" onClick={() => setDeleteDialogOpen(false)} disabled={deleteSubmitting}>Cancel</button><button type="button" className="danger-action" onClick={() => void deleteCustomer()} disabled={deleteSubmitting}>{deleteSubmitting ? 'Deleting…' : 'Delete'}</button></div></div></div>}</></section>
   return <section className="page-section customer-page" aria-labelledby="customers-title"><div className="page-header"><div><p className="eyebrow">Workspace</p><h2 id="customers-title">Customers</h2><p className="page-description">Shared customer records for your workspace.</p></div><button type="button" onClick={() => navigate('/customers/new')}>New customer</button></div><div className="customer-filters"><label>Search customers<input aria-label="Search customers" value={query} maxLength={100} onChange={event => updateListQuery('q', event.target.value)} /></label><label>Locality<input aria-label="Filter by locality" value={locality} maxLength={50} onChange={event => updateListQuery('locality', event.target.value)} /></label><label>Status<select aria-label="Filter by status" value={activeFilter} onChange={event => updateListQuery('isActive', event.target.value)}><option value="">All statuses</option><option value="true">Active</option><option value="false">Inactive</option></select></label><label>Country<select aria-label="Filter by country" value={countryCode} onChange={event => updateListQuery('countryCode', event.target.value)}><option value="">All countries</option>{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label>Sort<select aria-label="Sort customers" value={sort} onChange={event => updateListQuery('sort', event.target.value)}><option value="legalName">Name</option><option value="updatedAt">Recently updated</option></select></label></div>{loading && <p role="status">Loading customers…</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{!loading && items.length === 0 && <p role="status" className="empty-state">No customers found.</p>}{items.length > 0 && <><div className="customer-table-wrap"><table className="customer-table"><caption className="visually-hidden">Customer list</caption><thead><tr><th scope="col">Customer</th><th scope="col">Tax identifier</th><th scope="col">Contact</th><th scope="col">Status</th></tr></thead><tbody>{items.map(item => <tr key={item.id}><td><button type="button" className="customer-link" onClick={() => navigate(`/customers/${item.id}`)}><strong>{item.legalName}</strong>{item.tradeName && <small>{item.tradeName}</small>}</button></td><td>{item.taxIdentifier ?? '—'}</td><td>{item.email ?? item.phone ?? '—'}</td><td><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{item.isActive ? 'Active' : 'Inactive'}</span></td></tr>)}</tbody></table></div><div className="customer-cards" aria-label="Customer cards">{items.map(item => <a href={`/customers/${item.id}`} className="customer-card" key={item.id} onClick={event => { event.preventDefault(); navigate(`/customers/${item.id}`) }}><span><strong>{item.legalName}</strong><small>{item.tradeName ?? item.taxIdentifier ?? 'No additional identification'}</small></span><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{item.isActive ? 'Active' : 'Inactive'}</span></a>)}</div></>}<div className="list-footer"><span>{total} customer{total === 1 ? '' : 's'}</span><nav aria-label="Customer pagination" className="customer-pagination"><button type="button" disabled={page <= 1} onClick={() => updateListQuery('page', String(Math.max(1, page - 1)), Math.max(1, page - 1))}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" disabled={page >= pageCount} onClick={() => updateListQuery('page', String(Math.min(pageCount, page + 1)), Math.min(pageCount, page + 1))}>Next</button></nav></div></section>
+}
+
+function CommercialGroupsPage({ readProblem }: { readProblem: (response: Response) => Promise<string> }) {
+  const [items, setItems] = useState<CommercialGroup[]>([])
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const [query, setQuery] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [listError, setListError] = useState<string | null>(null)
+  const [formError, setFormError] = useState<string | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [formMode, setFormMode] = useState<'create' | 'edit' | null>(null)
+  const [editingGroup, setEditingGroup] = useState<CommercialGroup | null>(null)
+  const [editingEtag, setEditingEtag] = useState<string | null>(null)
+  const [formLoading, setFormLoading] = useState(false)
+  const [mutation, setMutation] = useState<'create' | 'edit' | 'delete' | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<CommercialGroup | null>(null)
+  const listRequestId = useRef(0)
+  const detailRequestId = useRef(0)
+  const createOperation = useRef<{ key: string; fingerprint: string } | null>(null)
+
+  const loadGroups = async (targetPage = page, targetQuery = query) => {
+    const requestId = ++listRequestId.current
+    setLoading(true)
+    setListError(null)
+    try {
+      const params = new URLSearchParams({ page: String(targetPage), pageSize: '25' })
+      if (targetQuery.trim()) params.set('query', targetQuery.trim())
+      const response = await fetch('/api/v1/commercial-groups?' + params.toString(), { credentials: 'include', cache: 'no-store' })
+      if (!response.ok) throw new Error(await readProblem(response))
+      const result = await response.json() as { items: CommercialGroup[]; page: number; pageSize: number; total: number }
+      if (requestId !== listRequestId.current) return
+      setItems(result.items)
+      setPage(result.page)
+      setTotal(result.total)
+    } catch (reason) {
+      if (requestId === listRequestId.current) setListError(reason instanceof Error ? reason.message : 'Commercial groups could not be loaded.')
+    } finally {
+      if (requestId === listRequestId.current) setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void loadGroups(1, query), 300)
+    return () => window.clearTimeout(timer)
+  }, [query])
+
+  const getCsrf = async () => {
+    const response = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
+    if (!response.ok) throw new Error('Unable to obtain a CSRF token.')
+    return (await response.json() as { token: string }).token
+  }
+
+  const openCreate = () => {
+    if (mutation) return
+    setFormError(null)
+    setEditingGroup(null)
+    setEditingEtag(null)
+    createOperation.current = null
+    setFormMode('create')
+  }
+
+  const openEdit = async (group: CommercialGroup) => {
+    if (mutation) return
+    const requestId = ++detailRequestId.current
+    setFormError(null)
+    setFormMode('edit')
+    setEditingGroup(null)
+    setEditingEtag(null)
+    setFormLoading(true)
+    try {
+      const response = await fetch('/api/v1/commercial-groups/' + group.id, { credentials: 'include', cache: 'no-store' })
+      if (!response.ok) throw new Error(await readProblem(response))
+      const result = await response.json() as CommercialGroup
+      if (requestId !== detailRequestId.current) return
+      setEditingGroup(result)
+      setEditingEtag(response.headers.get('ETag'))
+    } catch (reason) {
+      if (requestId === detailRequestId.current) {
+        setFormMode(null)
+        const message = reason instanceof Error ? reason.message : 'Commercial group could not be loaded.'
+        setFormError(message)
+        setListError(message)
+      }
+    } finally {
+      if (requestId === detailRequestId.current) setFormLoading(false)
+    }
+  }
+
+  const closeForm = () => {
+    if (mutation) return
+    setFormMode(null)
+    setEditingGroup(null)
+    setEditingEtag(null)
+    setFormError(null)
+    createOperation.current = null
+  }
+
+  const saveGroup = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (mutation || formLoading || (formMode === 'edit' && (!editingGroup || !editingEtag))) return
+    const formElement = event.currentTarget
+    const form = new FormData(formElement)
+    const name = formText(form, 'name')
+    const description = formText(form, 'description') || null
+    if (!name) { setFormError('A commercial group name is required.'); return }
+
+    const isCreate = formMode === 'create'
+    const fingerprint = JSON.stringify({ name, description })
+    if (isCreate && (!createOperation.current || createOperation.current.fingerprint !== fingerprint)) {
+      createOperation.current = { key: crypto.randomUUID(), fingerprint }
+    }
+
+    setMutation(isCreate ? 'create' : 'edit')
+    setFormError(null)
+    try {
+      const csrf = await getCsrf()
+      const response = isCreate
+        ? await fetch('/api/v1/commercial-groups', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf, 'Idempotency-Key': createOperation.current?.key ?? crypto.randomUUID() }, body: JSON.stringify({ name, description }) })
+        : await fetch('/api/v1/commercial-groups/' + editingGroup?.id, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': csrf, 'If-Match': editingEtag as string }, body: JSON.stringify({ name, description }) })
+      if (!response.ok) { setFormError(await readProblem(response)); return }
+      const nextPage = isCreate ? 1 : page
+      setFormMode(null)
+      setEditingGroup(null)
+      setEditingEtag(null)
+      createOperation.current = null
+      if (isCreate) setPage(1)
+      await loadGroups(nextPage, query)
+    } catch (reason) {
+      setFormError(reason instanceof Error ? reason.message : 'Commercial group could not be saved.')
+    } finally { setMutation(null) }
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || mutation) return
+    setMutation('delete')
+    setDeleteError(null)
+    try {
+      const detailResponse = await fetch('/api/v1/commercial-groups/' + deleteTarget.id, { credentials: 'include', cache: 'no-store' })
+      if (!detailResponse.ok) { setDeleteError(await readProblem(detailResponse)); return }
+      const etag = detailResponse.headers.get('ETag')
+      if (!etag) { setDeleteError('The group version could not be verified. Reload the list and try again.'); return }
+      const response = await fetch('/api/v1/commercial-groups/' + deleteTarget.id, { method: 'DELETE', credentials: 'include', headers: { 'X-CSRF-TOKEN': await getCsrf(), 'If-Match': etag } })
+      if (!response.ok) { setDeleteError(await readProblem(response)); return }
+      setDeleteTarget(null)
+      await loadGroups(page, query)
+    } catch (reason) {
+      setDeleteError(reason instanceof Error ? reason.message : 'Commercial group could not be deleted.')
+    } finally { setMutation(null) }
+  }
+
+  const pageCount = Math.max(1, Math.ceil(total / 25))
+  return <section className="page-section commercial-groups-page" aria-labelledby="commercial-groups-title">
+    <div className="page-header"><div><p className="eyebrow">Workspace</p><h2 id="commercial-groups-title">Commercial Groups</h2><p className="page-description">Shared customer classifications for this workspace.</p></div><button type="button" onClick={openCreate} disabled={Boolean(mutation) || formMode !== null}>New commercial group</button></div>
+    {listError && <p role="alert" className="feedback error-feedback">{listError}</p>}
+    <div className="group-toolbar"><label>Search commercial groups<input aria-label="Search commercial groups" value={query} maxLength={100} onChange={event => { setPage(1); setQuery(event.target.value) }} /></label></div>
+    {formMode && <form className="admin-form commercial-group-form" aria-busy={formLoading || mutation === 'create' || mutation === 'edit'} onSubmit={saveGroup}><div className="section-heading"><div><h3>{formMode === 'create' ? 'New commercial group' : 'Edit commercial group'}</h3><p className="page-description">Names are unique across the shared workspace.</p></div></div>{formLoading ? <p role="status">Loading commercial group…</p> : <><label>Name<input name="name" required minLength={1} maxLength={100} defaultValue={editingGroup?.name ?? ''} autoFocus /></label><label>Description<textarea name="description" maxLength={500} defaultValue={editingGroup?.description ?? ''} /></label>{formError && <p role="alert" className="feedback error-feedback">{formError}</p>}<div className="record-actions"><button type="submit" disabled={Boolean(mutation)}>{mutation === 'create' ? 'Creating…' : mutation === 'edit' ? 'Saving…' : 'Save group'}</button><button type="button" className="secondary-button" onClick={closeForm} disabled={Boolean(mutation)}>Cancel</button></div></>}</form>}
+    {loading && <p role="status">Loading commercial groups…</p>}
+    {!loading && items.length === 0 && <p role="status" className="empty-state">No commercial groups found.</p>}
+    {!loading && items.length > 0 && <ul className="admin-list commercial-group-list">{items.map(group => <li className="admin-list-item" key={group.id}><div className="admin-list-content"><strong>{group.name}</strong>{group.description && <p className="group-description">{group.description}</p>}</div><div className="group-actions"><button type="button" className="admin-list-action" onClick={() => void openEdit(group)} disabled={Boolean(mutation) || formMode !== null}>Edit</button><button type="button" className="admin-list-action danger-action" onClick={() => { setDeleteError(null); setDeleteTarget(group) }} disabled={Boolean(mutation) || formMode !== null}>Delete</button></div></li>)}</ul>}
+    {!loading && <div className="list-footer"><span>{total} group{total === 1 ? '' : 's'}</span><Pagination ariaLabel="Commercial groups pagination" page={page} pageCount={pageCount} onPageChange={nextPage => { setPage(nextPage); void loadGroups(nextPage, query) }} /></div>}
+    {deleteTarget && <ConfirmationDialog title="Delete commercial group?" description={'Delete “' + deleteTarget.name + '”? Groups with assigned customers cannot be deleted.'} confirmLabel="Delete group" busyLabel="Deleting…" confirmClassName="danger-action" error={deleteError} isSubmitting={mutation === 'delete'} onCancel={() => { if (!mutation) { setDeleteTarget(null); setDeleteError(null) } }} onConfirm={() => void confirmDelete()} />}
+  </section>
 }
 
 function EmailSendingOverlay({ message }: { message: string }) {
@@ -1309,8 +1619,8 @@ function LegacyAdminPanel({ invitations, users, integrations, integrationsLoaded
     <h3>Users</h3><ul className="admin-list">{users.map(member => <li className="admin-list-item" key={member.id}><span className="admin-list-content">{member.email} - {member.role}</span><button className="admin-list-action" type="button" onClick={() => onToggleUser(member)}>{member.isActive ? 'Deactivate' : 'Reactivate'}</button></li>)}</ul></div>
 }
 
-function Pagination({ page, pageCount, onPageChange }: { page: number; pageCount: number; onPageChange: (page: number) => void }) {
-  return <nav className="pagination" aria-label="Pagination"><button type="button" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" disabled={page >= pageCount} onClick={() => onPageChange(page + 1)}>Next</button></nav>
+function Pagination({ page, pageCount, onPageChange, ariaLabel = 'Pagination' }: { page: number; pageCount: number; onPageChange: (page: number) => void; ariaLabel?: string }) {
+  return <nav className="pagination" aria-label={ariaLabel}><button type="button" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" disabled={page >= pageCount} onClick={() => onPageChange(page + 1)}>Next</button></nav>
 }
 
 function IntegrationSecretModal({ result, onClose }: { result: IntegrationSecretResponse; onClose: () => void }) {
