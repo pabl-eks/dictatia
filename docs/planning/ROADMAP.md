@@ -1,7 +1,7 @@
 # Dictatia Roadmap
 
 **Status:** Approved plan, incremental execution
-**Updated:** 2026-10-14
+**Updated:** 2026-10-16
 
 Dictatia is delivered through small vertical slices, normally one focused Codex task and one pull request. Completion of an increment never authorizes the next increment automatically; a human review moves only the next selected item to `READY`.
 
@@ -60,10 +60,12 @@ PLAN-001
 
 Features may be split further when review risk warrants it, but may not be silently combined across phase boundaries.
 
-MVP-005.1 Customers and Addresses is complete. MVP-005.2 Commercial Groups
-follows it and is `READY` for implementation; its approved OpenAPI entries are
-staged ahead of runtime and are not release-available until the corresponding
-slices and runtime contract checks pass.
+MVP-005.1 Customers and Addresses and MVP-005.2 Commercial Groups are complete.
+MVP-005.2 was approved and squash-merged through PR #12; its runtime and
+contract paths are release-available in the current `main` history. MVP-006
+Shared Contacts is the next documented increment and is now `READY` after
+explicit human approval; implementation has not started and its staged
+contract is not runtime-available.
 
 ## Release gates
 

@@ -13,11 +13,11 @@ info:
     adds password recovery and authenticated password change through the same
     global API conventions. MVP-004 adds Admin-managed inbound integration
     identities and Bearer-authenticated technical-identity verification. CRM
-    resource permissions are added only by the increments that introduce those
-    resources. MVP-005.2 Slices 1-2 add the Commercial Groups lifecycle API,
-    nullable customer assignment and deterministic customer filters, including
-    runtime authorization, idempotency and concurrency guarantees. The PWA
-    group experience remains deferred to Slice 3.
+    resource permissions are added by the increments that own those resources.
+    MVP-005.2 adds the Commercial Groups lifecycle API, nullable customer
+    assignment, deterministic customer filters and the PWA group experience.
+    MVP-006 stages the approved nested Shared Contacts contract below; these
+    paths are not runtime-available until MVP-006 is implemented and reconciled.
 servers:
   - url: /
     description: Current deployment
@@ -36,6 +36,8 @@ tags:
     description: Shared customer records and initial addresses
   - name: CommercialGroups
     description: Shared commercial groups and customer classification
+  - name: Contacts
+    description: Shared contacts associated with customers
   - name: Reference
     description: Authenticated reference data used by the application
 paths:
@@ -1310,7 +1312,9 @@ paths:
         Permanently deletes a customer and its owned addresses. This operation
         is restricted to an active Admin cookie session; Bearer integrations,
         including credentials with customers.write, cannot delete customers.
-        The customer ETag is required to prevent deleting a stale version.
+        The customer ETag is required to prevent deleting a stale version. A
+        customer with contacts returns 409 with customer_has_contacts and no
+        contacts are cascaded or cleared.
       security:
         - cookieAuth: []
       parameters:
@@ -1327,7 +1331,235 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/CustomerConflict'
+          $ref: '#/components/responses/ContactReferenceConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/customers/{customerId}/contacts:
+    get:
+      operationId: listCustomerContacts
+      tags: [Contacts]
+      summary: Search and page a customer's shared contacts
+      description: >-
+        Returns contacts associated with the customer after active-membership
+        authorization for cookie callers or the explicit contacts.read
+        permission for Bearer callers. The q filter searches name and email;
+        ordering is normalized name followed by UUID, and page bounds are
+        deterministic. A contacts.write-only
+        credential does not gain read access.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/ContactQuery'
+      responses:
+        '200':
+          description: A deterministic page of contacts for the customer.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    post:
+      operationId: createCustomerContact
+      tags: [Contacts]
+      summary: Create a shared contact for a customer
+      description: >-
+        Creates a contact associated with the customer. Active Admins and
+        Members using cookies require CSRF; Bearer callers require
+        contacts.write. The customer association is mandatory and immutable.
+        Idempotency-Key is required and is scoped to actor, operation, target
+        customer and canonical payload for seven days.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/ContactIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateContactRequest'
+      responses:
+        '201':
+          description: The contact was created.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Contact'
+        '200':
+          description: The original response was replayed for an identical idempotent request.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Contact'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ContactConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/customers/{customerId}/contacts/{contactId}:
+    get:
+      operationId: getCustomerContact
+      tags: [Contacts]
+      summary: Get a shared customer contact
+      description: >-
+        Returns a contact only when it belongs to the requested customer and
+        the caller has active membership or contacts.read. A contacts.write-
+        only Bearer credential does not gain read access.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/ContactId'
+      responses:
+        '200':
+          description: The shared contact.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Contact'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    patch:
+      operationId: updateCustomerContact
+      tags: [Contacts]
+      summary: Partially update a shared customer contact
+      description: >-
+        Updates name, role, email or phone using RFC 7396 semantics. Omitted
+        fields are preserved; null clears optional fields and name cannot be
+        null. customerId is immutable and is not a patch member. Cookie
+        callers require CSRF and Bearer callers require contacts.write.
+        If-Match is mandatory.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/ContactId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/ContactMergePatch'
+      responses:
+        '200':
+          description: The updated contact.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Contact'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ContactConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      operationId: deleteCustomerContact
+      tags: [Contacts]
+      summary: Delete a shared customer contact
+      description: >-
+        Physically deletes the contact after verifying that it belongs to the
+        customer. Active Admins and Members using cookies require CSRF; Bearer
+        callers require contacts.write. If-Match is mandatory and stale
+        versions are rejected without a partial change.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/ContactId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: The contact was deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ContactConflict'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
         '428':
@@ -1644,6 +1876,15 @@ components:
         type: string
         minLength: 16
         maxLength: 128
+    ContactIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated key scoped to the authenticated actor, contact.create operation, target customer and canonical request payload. Retained for seven days; equivalent concurrent requests converge on one contact.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
     CommercialGroupIdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -1692,11 +1933,18 @@ components:
       schema:
         type: string
         format: uuid
+    ContactId:
+      name: contactId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
     IfMatch:
       name: If-Match
       in: header
       required: false
-      description: Strong ETag of the current resource representation. Required for all customer, address and commercial-group mutations.
+      description: Strong ETag of the current resource representation. Required where the mutation operation documents it, including customer/address/commercial-group edits and contact PATCH/DELETE.
       schema:
         type: string
         minLength: 1
@@ -1735,6 +1983,13 @@ components:
       schema:
         type: string
         maxLength: 20
+    ContactQuery:
+      name: q
+      in: query
+      description: Case-insensitive bounded search across contact name and email.
+      schema:
+        type: string
+        maxLength: 100
     CustomerSort:
       name: sort
       in: query
@@ -1806,7 +2061,19 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     CustomerConflict:
-      description: The customer conflicts with an existing fiscal identity or idempotency fingerprint.
+      description: The customer conflicts with an existing fiscal identity, idempotency fingerprint or protected contact reference.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ContactConflict:
+      description: The contact conflicts with an idempotency fingerprint or a concurrent/protected state transition.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ContactReferenceConflict:
+      description: The customer cannot be deleted while contacts remain associated; the Problem Details code is customer_has_contacts and no contacts are cascaded or cleared.
       content:
         application/problem+json:
           schema:
@@ -1992,6 +2259,121 @@ components:
         description:
           type: [string, 'null']
           maxLength: 500
+    ContactListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Contact'
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+    Contact:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - customerId
+        - name
+        - role
+        - email
+        - phone
+        - createdAtUtc
+        - updatedAtUtc
+        - createdByUserId
+        - createdByIntegrationId
+        - updatedByUserId
+        - updatedByIntegrationId
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+          description: The immutable customer association.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 150
+          description: Required display name after trimming outer whitespace and collapsing consecutive whitespace; Unicode and one-word names are allowed and names are not unique.
+        role:
+          type: [string, 'null']
+          maxLength: 100
+        email:
+          type: [string, 'null']
+          format: email
+          maxLength: 254
+        phone:
+          type: [string, 'null']
+          maxLength: 40
+        createdAtUtc:
+          type: string
+          format: date-time
+        updatedAtUtc:
+          type: string
+          format: date-time
+        createdByUserId:
+          type: [string, 'null']
+          format: uuid
+        createdByIntegrationId:
+          type: [string, 'null']
+          format: uuid
+        updatedByUserId:
+          type: [string, 'null']
+          format: uuid
+        updatedByIntegrationId:
+          type: [string, 'null']
+          format: uuid
+    CreateContactRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 150
+          description: Required display name; trim outer whitespace and collapse consecutive whitespace. No name uniqueness is enforced.
+        role:
+          type: [string, 'null']
+          maxLength: 100
+        email:
+          type: [string, 'null']
+          format: email
+          maxLength: 254
+        phone:
+          type: [string, 'null']
+          maxLength: 40
+    ContactMergePatch:
+      type: object
+      additionalProperties: false
+      description: RFC 7396 merge patch. Omitted fields are preserved; null clears role, email or phone; name cannot be null; customerId is immutable and is not a patch member.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 150
+        role:
+          type: [string, 'null']
+          maxLength: 100
+        email:
+          type: [string, 'null']
+          format: email
+          maxLength: 254
+        phone:
+          type: [string, 'null']
+          maxLength: 40
     CustomerListResponse:
       type: object
       additionalProperties: false
@@ -2438,8 +2820,8 @@ components:
           description: Credential lifetime from creation. The resulting expiration is immutable.
     IntegrationPermission:
       type: string
-      enum: [integration.self.read, customers.read, customers.write]
-      description: Permissions are independent; customers.write does not imply customers.read.
+      enum: [integration.self.read, customers.read, customers.write, contacts.read, contacts.write]
+      description: Permissions are independent; customers.write does not imply customers.read and contacts.write does not imply contacts.read.
     IntegrationSummary:
       type: object
       additionalProperties: false

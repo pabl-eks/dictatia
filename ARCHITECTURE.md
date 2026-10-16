@@ -44,7 +44,7 @@ flowchart LR
   API --> MAP[Map tiles/geocoding provider]
 ```
 
-The browser calls the API for all business operations. Each deployment contains one shared CRM workspace: active Members collaborate on business records, while Admin-only operations remain restricted server-side except for explicit resource-level decisions. MVP-005.1 defines a narrow exception for physical address deletion, and approved MVP-005.2 defines a shared commercial-group exception: active Members and `customers.write` integrations may perform those owning-module mutations when ETag, object-authorization, CSRF and protected-reference checks pass. Customer deletion and other protected business-entity deletion remain Admin-only. Mapping libraries may request public map tiles directly, subject to provider policies; customer data must not be disclosed to geocoding providers without an explicit privacy decision. Integrations never access the database directly.
+The browser calls the API for all business operations. Each deployment contains one shared CRM workspace: active Members collaborate on business records, while Admin-only operations remain restricted server-side except for explicit resource-level decisions. MVP-005.1 defines a narrow exception for physical address deletion, approved MVP-005.2 defines a shared commercial-group exception, and approved MVP-006 defines a shared-contact exception: active Members and the owning `customers.write`/`contacts.write` integrations may perform those mutations when ETag, object-authorization, CSRF and protected-reference checks pass. Customer deletion remains Admin-only and is additionally restricted while contacts exist; other protected business-entity deletion remains Admin-only unless its owning increment records an exception. Mapping libraries may request public map tiles directly, subject to provider policies; customer data must not be disclosed to geocoding providers without an explicit privacy decision. Integrations never access the database directly.
 
 ## 4. Technology decisions
 
@@ -154,8 +154,10 @@ only hides or reveals navigation based on the server-provided role; all
 authentication, membership, role, scope and object authorization remains
 server-side. MVP-005.2 Slices 1-4 add the Customers-owned
 `/api/v1/commercial-groups` lifecycle, Customer assignment/filter API and the
-`/commercial-groups` PWA view for active Admins and Members. No new UI
-framework or client-side business API was introduced.
+`/commercial-groups` PWA view for active Admins and Members. MVP-006 adds the
+Contacts-owned nested customer/contact contract and Contacts tab while
+reusing the existing PWA controls, navigation guards and API client patterns.
+No new UI framework or client-side business API is introduced.
 
 ## 7. API-first contract
 
@@ -178,7 +180,7 @@ framework or client-side business API was introduced.
 - Browser: secure server-managed session or equivalent proven authentication mechanism; prefer HttpOnly, Secure and SameSite cookies with CSRF protection for state-changing requests.
 - External integrations: Admin-managed `Integration` identities with one or more independent `IntegrationCredential` records, displayed once, stored as hashes, revocable and expiring; use `Authorization: Bearer` over HTTPS. Credentials expire after a required lifetime of 1 to 1,825 days, defaulting to 365 days, and the lifetime is immutable after creation.
 - Check active workspace membership, **role**, integration credential **permission** and resource access on every protected endpoint and ID-based lookup, including nested resources, downloads and AI jobs. Resource-specific permissions are introduced with the resource increment that owns the endpoint.
-- Members may create and update shared CRM data. Physical deletion of customers and other protected business entities, user administration and instance settings are Admin-only except for the explicit Customers-module address and approved commercial-group exceptions. Commercial-group reads require `customers.read`; group mutations and customer assignment require `customers.write`; these permissions remain independent and groups are not an authorization boundary. Cookie mutations require CSRF, and group/customer edits use strong ETags. MVP-005.2 Slices 1-4 backend and PWA paths are implemented, approved and merged through GitHub PR #12 at commit `a49d596`; MVP-005.2 is `DONE`.
+- Members may create and update shared CRM data. Physical deletion of customers and other protected business entities, user administration and instance settings are Admin-only except for the explicit Customers-module address, commercial-group and Contact exceptions. Commercial-group reads require `customers.read`; group mutations and customer assignment require `customers.write`; Contact reads require `contacts.read`, while Contact mutations require `contacts.write`; each read/write pair remains independent and groups/contacts are not authorization boundaries. Cookie mutations require CSRF, and customer/group/contact edits and deletes use strong ETags. MVP-005.2 Slices 1-4 backend and PWA paths are implemented, approved and merged through GitHub PR #12 at commit `a49d596`; MVP-005.2 is `DONE`. MVP-006 contract decisions are approved and staged in OpenAPI; the increment is `READY` after explicit human approval, but its runtime remains unimplemented until implementation begins.
 - Integration and credential management endpoints require an active Admin cookie session and CSRF protection. Bearer credentials cannot manage credentials, invoke interactive-only operations or confirm AI-proposed changes. Integration and credential creation are idempotent within the authenticated Admin/operation/integration scope and a replay never re-exposes a secret; operational replacement is create, configure and revoke, with no rotation endpoint. Repeated revocation or deactivation is successful without a further mutation; `409 Conflict` is reserved for real conflicts.
 - Authentication selection gives precedence to an `Authorization` header. An invalid or malformed Bearer credential fails rather than falling back to a valid browser cookie. Deactivating an integration invalidates all of its credentials immediately; the creating Admin is audit metadata and not an authentication dependency.
 - MVP-004 exposes only `integration.self.read` through `GET /api/v1/integrations/self`; CRM permissions are introduced by their resource-owning increments. Rate limit technical use at 60 requests per minute per credential and 120 per source IP, and management at five operations per Admin and twenty per source IP per fifteen-minute window, with malformed/unknown Bearer attempts charged only to the IP bucket. Cap request sizes and enforce per-user quotas for expensive AI operations.
@@ -264,6 +266,13 @@ sequenceDiagram
   index in a separate additive migration with restrict/no-action deletion.
   Assignment locks the target group before the customer mutation, while the
   PostgreSQL FK remains the final integrity authority for delete races.
+- MVP-006 Contacts are Contacts-module records with one required immutable
+  Customer association, a restrictive/no-action customer reference, UUID and
+  opaque concurrency token, existing actor attribution and a seven-day scoped
+  creation idempotency record reused through the existing cleanup mechanism.
+  Contact deletion is physical and permitted to Admins, Members and
+  `contacts.write` integrations; Customer deletion is rejected while Contacts
+  exist. No unique index is created for contact names, email or phone.
 - Store one singleton Instance record and user memberships; do not add a speculative WorkspaceId to every business table. Enforce active membership, role and integration permission in application authorization. Integration credentials belong to technical identities, not to ASP.NET Identity users; persist only hashes, immutable 1..1,825-day expiration metadata and scoped creation-idempotency data. Do not persist rotation lineage or LastUsedAtUtc for MVP-004.
 - Shared business records store creator/modifier attribution and, where applicable, responsible or confirming users. Use optimistic concurrency where collaborative edits could otherwise be lost.
 - Store files outside the web root with generated storage keys, strict access control and authenticated download endpoints. Keep audio metadata in PostgreSQL.

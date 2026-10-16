@@ -26,7 +26,7 @@ Build a small, self-hostable, mobile-first CRM that makes recording customer vis
 
 ## 2. Users and workflows
 - **Owner/Admin:** atomically bootstraps the instance, invites or deactivates users, manages instance settings and destructive operations, and may work with all shared CRM records.
-- **Member:** views, creates and updates shared customers, contacts, activities and commitments; hard deletion and administrative operations remain restricted to Owner/Admin except for explicit resource-level decisions. MVP-005.2 Commercial Groups is an approved shared-taxonomy exception: active Admins and Members may manage groups, and Bearer `customers.write` may mutate them while `customers.read` remains independently required for reads.
+- **Member:** views, creates and updates shared customers, contacts, activities and commitments; hard deletion and administrative operations remain restricted to Owner/Admin except for explicit resource-level decisions. MVP-005.2 Commercial Groups and the approved MVP-006 Contacts increment are explicit resource-level exceptions: active Admins and Members may delete those owning-module records, and Bearer `customers.write` or `contacts.write` may mutate them respectively while the corresponding read scopes remain independent.
 - **Collaboration:** creators, modifiers, responsible users and confirming users are attributed independently from visibility. Record creators do not exclusively own or hide shared CRM records.
 - **Post-visit flow:** select customer → dictate/upload audio → transcribe → extract structured draft → review/edit → confirm → persist visit and proposed commitments.
 - **Manual fallback:** every AI-generated field can be entered/edited manually; provider outage must not prevent manual recording.
@@ -47,7 +47,7 @@ Build a small, self-hostable, mobile-first CRM that makes recording customer vis
 - OTP delivery uses a minimal `IEmailSender` port with a MailKit SMTP adapter. SMTP configuration and credentials are supplied by deployment environment variables or secret mounts; SMTP provider failures produce generic public responses and are recoverable through a later OTP request without periodic retry infrastructure.
 - OTP verification, user creation, active `MEMBER` membership creation and invitation consumption are one transaction. Invitation and OTP lifecycle data remain auditable, while expiration is derived from stored UTC timestamps and does not require a periodic cleanup process.
 - Authenticated active Members collaborate on shared CRM records. Server-side membership, role and integration-permission checks apply to every protected endpoint and ID-based lookup. Integration credentials never imply a user identity or an administrative role.
-- Physical deletion of customers and other protected business entities, user administration and instance settings are Owner/Admin-only. MVP-005.1 explicitly permits active Admins and Members, plus Bearer integrations with `customers.write`, to delete customer addresses under the Customers contract; approved MVP-005.2 also permits those active actors to manage Commercial Groups through the Customers contract. Neither exception permits customer deletion, and `customers.write` does not imply `customers.read`. Deactivation and reactivation rotate the Identity security stamp to invalidate older tickets; protected requests also revalidate active membership and no advanced session-management UI is introduced. Session and credential handling follow platform security recommendations; HTTPS is required for non-local deployments.
+- Physical deletion of customers and other protected business entities, user administration and instance settings are Owner/Admin-only. MVP-005.1 explicitly permits active Admins and Members, plus Bearer integrations with `customers.write`, to delete customer addresses under the Customers contract; approved MVP-005.2 permits those active actors to manage Commercial Groups through the Customers contract; approved MVP-006 permits active Admins and Members, plus Bearer integrations with `contacts.write`, to delete Contacts through the nested Contacts contract. Customer deletion remains Admin-only and is additionally rejected while contacts exist. These exceptions require their own ETags, object authorization, CSRF for cookies and restrictive-reference checks; read and write scopes remain independent. Deactivation and reactivation rotate the Identity security stamp to invalidate older tickets; protected requests also revalidate active membership and no advanced session-management UI is introduced. Session and credential handling follow platform security recommendations; HTTPS is required for non-local deployments.
 
 Password lifecycle and account recovery are approved as extension `MVP-003.1`, without reopening the completed MVP-003 acceptance criteria. `POST /api/v1/auth/password-recovery/request` uses a six-digit SMTP OTP on the normal application URL; `POST /api/v1/auth/password-recovery/confirm` consumes it once; and `POST /api/v1/auth/password/change` requires the current password from an authenticated session. No secret is placed in a URL, referrer, log or response. For syntactically valid email requests, the service returns the exact generic `202 Accepted` response when within the interval and quotas, or the same `429`/`rate_limited`/bounded `Retry-After` semantics for every email state when limits are exhausted. Confirmation does not require `Idempotency-Key`; PostgreSQL locks, constraints and transactions guarantee single use. All authenticated cookie requests use centralized security-stamp and active-membership validation, and successful reset, change, deactivation or reactivation invalidates older tickets. No post-change notification, MFA, OAuth/OIDC, password history or new infrastructure is included.
 
@@ -148,12 +148,35 @@ and PWA entries are available at runtime.
   out of scope.
 
 ### M2.1. Contacts (subsequent increment)
-- Contact CRUD and customer association remain planned future functionality;
-  they are not part of MVP-005.1.
-- Contact fields remain ID, customer ID, name, role, email, phone,
-  creator/modifier IDs, timestamps and concurrency version when the contacts
-  increment is authorized.
-- Contacts stay shared workspace records with no private creator ownership.
+MVP-006 Shared Contacts is `READY` after explicit human approval; runtime
+implementation remains pending. Its approved contract and functional
+decisions are:
+- Contact CRUD is nested under `/api/v1/customers/{customerId}/contacts`;
+  each contact has one immutable customer association and no global or
+  many-to-many membership.
+- Contact fields are UUID `id`, required single-field `name` (maximum 150
+  characters), optional `role` (100), `email` (254) and `phone` (40), UTC
+  timestamps, creator/modifier attribution and an opaque concurrency token.
+  Trim outer whitespace and collapse consecutive whitespace in `name`; allow
+  Unicode, one-word names and repeated names. No name/email/phone uniqueness or
+  automatic deduplication is required.
+- Contacts are shared records with no private creator ownership. Active Admins
+  and Members may list, create, update and physically delete contacts with
+  cookie CSRF; Bearer `contacts.read` permits reads and `contacts.write`
+  permits create/update/delete, independently.
+- Contact creation requires actor-isolated seven-day `Idempotency-Key` data
+  using the existing canonicalization/cleanup mechanism. PATCH and DELETE
+  require strong `If-Match`; stale or missing tags have the standard
+  precondition responses.
+- A customer with contacts cannot be physically deleted. Customer DELETE
+  returns `409 customer_has_contacts` and never cascades to contacts. Contact
+  deletion is physical and uses a restrictive customer foreign key/reference
+  check; idempotency fingerprint conflicts use the existing
+  `idempotency_conflict` code.
+- The PWA adds a Contacts tab with bounded search/pagination, accessible CRUD,
+  confirmation and the existing draft, navigation, pending-request, late-
+  response and focus protections. Contact behavior remains separate from
+  activities, commitments, AI, import and synchronization.
 
 ### M3. Activities, visits and commitments
 - Activity types: VISIT, CALL; status: PLANNED, COMPLETED, CANCELLED; start/end UTC timestamps with timezone-aware UI.
@@ -246,6 +269,13 @@ A module may use folders rather than separate assemblies until an enforced bound
 
 ### Data and provenance
 Core tables: Instance, Users, Memberships, Invitations, OtpChallenges, PasswordRecoveryChallenges, Integrations, IntegrationCredentials, Customers, CommercialGroups, CommercialGroupCreationOperations, Contacts, Activities, ActivityContacts, Commitments, Recordings, AIJobs and AIAnalyses. Use one singleton Instance record; do not add a speculative WorkspaceId to every business table. Include UUID keys, creator/modifier/responsible-user attribution as applicable, timestamps, concurrency tokens and required FK/indexes. Integration creator references must be nullable and must not cascade authentication state from the creator user. Integration credentials require an immutable expiration selected at creation between 1 and 1,825 days, defaulting to 365 days. Store only credential hashes and bounded lifecycle metadata; never persist a recoverable API-key secret. Persist only the scoped idempotency data needed for integration, credential, customer and commercial-group creation; no rotation-specific state or `LastUsedAtUtc` is required. Invitations retain normalized email, expiration, closure, revocation and consumption timestamps plus creator attribution; public lifecycle state is derived rather than stored as a status enum. OtpChallenges and PasswordRecoveryChallenges retain only protected purpose-bound digests, bounded attempt/delivery metadata and lifecycle timestamps; challenge state is derived from those values. Enforce one open invitation per normalized email, one active OTP per invitation and one active recovery challenge per normalized email with partial unique indexes, normalized-email locking and transactional state changes; derive expiration from UTC timestamps rather than a periodic expiration worker. Commercial-group names use a unique normalized value; the customer group foreign key is nullable and restricts deletion. Keep AI drafts separate from confirmed activities and record the confirming user. AIAnalyses stores model, prompt version, schema version and source references. Use soft deletion only where retention/business requirements justify it; otherwise use explicit cascade/restrict rules.
+
+For MVP-006, the approved Contact creation flow is an additional scoped
+idempotency use-case and intentionally extends the idempotency inventory in the
+preceding data rule: retain only the seven-day actor/operation/customer/
+fingerprint data needed for safe retries, reusing the existing canonicalization
+and cleanup mechanism. Contact and customer foreign keys follow their approved
+restrictive deletion rules.
 
 ### API outline (indicative)
 `/api/v1/customers`, `/api/v1/customers/{id}/contacts`, `/api/v1/commercial-groups`, `/api/v1/activities`, `/api/v1/commitments`, `/api/v1/recordings`, `/api/v1/ai-jobs/{id}`, `/api/v1/ai-drafts/{id}/confirm`, `/api/v1/calendar`, `/api/v1/map`. Document request/response schemas, paging and problem details in OpenAPI before implementation.
