@@ -10,7 +10,12 @@ namespace Dictatia.Api.Customers.Application;
 public sealed record CustomerActor(string Kind, Guid Id, Guid? UserId, Guid? IntegrationId);
 public sealed record CustomerCreateResult(Customer Customer, bool Replayed);
 
-public sealed class CustomerService(DictatiaDbContext db)
+public interface ICustomerContactReferenceChecker
+{
+    Task<bool> HasContactsAsync(Guid customerId, CancellationToken cancellationToken);
+}
+
+public sealed class CustomerService(DictatiaDbContext db, ICustomerContactReferenceChecker contactReferences)
 {
     public async Task<(CustomerCreateResult? Result, Dictionary<string, string[]> Errors, string? ConflictCode)> CreateAsync(
         CreateCustomerCommand request,
@@ -93,6 +98,12 @@ public sealed class CustomerService(DictatiaDbContext db)
 
     public Task<Customer?> GetAsync(Guid id, CancellationToken cancellationToken) =>
         db.Customers.Include(customer => customer.Addresses).SingleOrDefaultAsync(customer => customer.Id == id, cancellationToken);
+
+    public Task<Customer?> LockCustomerForContactAsync(Guid customerId, CancellationToken cancellationToken) =>
+        LockCustomerAsync(customerId, cancellationToken);
+
+    public Task<bool> CustomerExistsAsync(Guid customerId, CancellationToken cancellationToken) =>
+        db.Customers.AsNoTracking().AnyAsync(customer => customer.Id == customerId, cancellationToken);
 
     public async Task<MutationResult> UpdateAsync(Guid id, JsonObject patch, CustomerActor actor, string? ifMatch, CancellationToken cancellationToken)
     {
@@ -277,6 +288,9 @@ public sealed class CustomerService(DictatiaDbContext db)
         var customer = await LockCustomerAsync(customerId, cancellationToken);
         if (customer is null) return CustomerDeletionResult.NotFound;
         if (!ETagMatches(customer.ConcurrencyToken, ifMatch)) return CustomerDeletionResult.PreconditionFailed;
+
+        if (await contactReferences.HasContactsAsync(customerId, cancellationToken))
+            return CustomerDeletionResult.ContactReferenceConflict;
 
         db.CustomerDeletionAudits.Add(new CustomerDeletionAudit(
             customer.Id,
@@ -549,4 +563,5 @@ public readonly record struct CustomerDeletionResult(string? ConflictCode)
     public static CustomerDeletionResult PreconditionRequired => new("precondition_required");
     public static CustomerDeletionResult PreconditionFailed => new("precondition_failed");
     public static CustomerDeletionResult ProtectedReferenceConflict => new("customer_protected_reference_conflict");
+    public static CustomerDeletionResult ContactReferenceConflict => new("customer_has_contacts");
 }

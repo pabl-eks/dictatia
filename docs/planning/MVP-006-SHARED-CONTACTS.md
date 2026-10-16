@@ -1,16 +1,16 @@
 # MVP-006 — Shared Contacts
 
-**Status:** `READY — approved for implementation; runtime not implemented`
+**Status:** `READY — implementation complete; release review pending`
 **Scope:** MVP-006 only
 **Depends on:** MVP-005, including the completed MVP-005.2 Commercial Groups increment
 **Owner module:** Contacts, with the existing Customers application boundary
 **Date:** 2026-10-16
 
-This document consolidates the nine approved MVP-006 decisions and the
-pre-implementation OpenAPI surface. The explicit human approval recorded for
-this increment moves it to `READY`; it does not implement runtime endpoints,
-create a migration, add a dependency or change the status to `DONE`. MVP-006
-is one functional increment; internal engineering steps do not create
+This document consolidates the nine approved MVP-006 decisions and records the
+implementation of the approved OpenAPI surface. The explicit human approval
+recorded for this increment moved it to `READY`; implementation is complete,
+but release review and human acceptance are still required before `DONE`.
+MVP-006 is one functional increment; internal engineering steps do not create
 separate increments or approval gates.
 
 ## 1. Planning evidence and governance
@@ -20,15 +20,15 @@ MVP-005.2 is complete in the current repository state:
 - the checked-out branch is `main`;
 - `HEAD` and `origin/main` are both `b3bd016`;
 - `a49d596` (MVP-005.2 Slice 4 and PR #12) is an ancestor of `HEAD`;
-- the working tree was clean before this documentation and contract update;
+- the working tree was clean before the MVP-006 implementation changes;
 - the MVP-005.2 plan records `DONE`, and the backlog, specification and
   architecture record the approved merge.
 
 The repository workflow requires explicit human authorization before a planned
 increment moves to `READY`; that approval has now been given. The reviewed
-contract below remains staged for the future implementation and is not
-runtime-available until implementation, contract/runtime comparison and
-release review are complete.
+contract below is implemented by the Contacts vertical slice. Runtime and
+authoritative-contract comparison, full PostgreSQL verification and release
+review remain required before the increment can move to `DONE`.
 
 ## 2. Approved functional decisions
 
@@ -161,13 +161,15 @@ These criteria are now the approved MVP-006 review target:
 10. The Contacts tab preserves draft/route identity, pending-request and focus
     protections and provides accessible lifecycle/error states.
 11. Existing Customers, Addresses and Commercial Groups behavior is unchanged.
-12. Authoritative OpenAPI and future runtime behavior match exactly before
-    release; the staged contract is not represented as runtime availability.
+12. The authoritative OpenAPI and runtime behavior match exactly before
+    release approval; runtime availability is limited to the implemented
+    contract and remains subject to the final release review.
 
 ## 4. Contract status and summary
 
-`contracts/openapi/dictatia-v1.yaml` now stages the five approved operations
-and the `contacts.read`/`contacts.write` permission values. It defines:
+`contracts/openapi/dictatia-v1.yaml` remains the authoritative definition of
+the five approved operations and the `contacts.read`/`contacts.write`
+permission values. It defines:
 
 - nested customer/contact path and UUID parameters;
 - `q`, `page` and `pageSize` query parameters;
@@ -181,9 +183,11 @@ and the `contacts.read`/`contacts.write` permission values. It defines:
 - the customer DELETE description and `customer_has_contacts` conflict
   response covering contacts.
 
-The new paths are deliberately not runtime-available yet. No endpoint,
-schema implementation or generated runtime comparison is claimed by this
-planning/contract task.
+The five paths are now runtime-available through the Contacts API and are
+backed by the additive Contacts migration. The generated runtime document was
+checked for the nested paths, operation IDs, security alternatives and
+conditional headers; the release review must still complete the full
+runtime-vs-authoritative comparison.
 
 ## 5. Architecture and persistence
 
@@ -194,12 +198,11 @@ existence and object authorization use the simplest existing Customers
 application boundary; no generic repository, mediator, event bus, new service,
 cross-module DbSet access or speculative interface is introduced.
 
-Persistence is a future additive EF Core/PostgreSQL migration with a Contact
-table, required customer foreign key using restrictive/no-action deletion,
-customer/query indexes, UUID key, attribution, UTC timestamps and opaque
-concurrency token. The migration is not created in this task. Existing
-idempotency canonicalization and cleanup are reused rather than adding a
-Contacts-specific operation subsystem.
+Persistence is implemented through an additive EF Core/PostgreSQL migration
+with a Contact table, required customer foreign key using restrictive/no-action
+deletion, customer/query indexes, UUID key, attribution, UTC timestamps and
+opaque concurrency token. Existing idempotency canonicalization and cleanup
+are reused rather than adding a Contacts-specific operation subsystem.
 
 ## 6. Implementation unit and delivery strategy
 
@@ -231,8 +234,8 @@ PII leakage and rapid mutation abuse.
 
 ## 8. Verification to perform during implementation
 
-The implementation task must add tests alongside the behavior; no tests are
-created in this documentation/contract task. Required coverage includes:
+The implementation adds tests alongside the behavior. Required coverage
+includes:
 
 - field normalization/bounds, nullable and omitted Merge Patch semantics;
 - shared Admin/Member access, inactive membership, Bearer scope separation,
@@ -244,9 +247,10 @@ created in this documentation/contract task. Required coverage includes:
   conflicts, errors and duplicate-submit protection;
 - generated runtime OpenAPI compared to this authoritative contract.
 
-This task's permitted checks are contract lint/reference validation and
-`git diff --check`; full build, runtime and integration suites wait for the
-implementation increment.
+The implementation adds the required unit, contract, PostgreSQL integration
+and frontend regression coverage. Full build, runtime and integration results
+are recorded during the release review; PostgreSQL/Testcontainers checks remain
+environment-dependent when Docker is unavailable.
 
 ## 9. Definition of Ready evaluation
 
@@ -254,10 +258,10 @@ The functional and contractual Definition of Ready is satisfied by the nine
 approved decisions, the consolidated plan, the updated specification and the
 staged OpenAPI surface. No functional blocker remains in this task.
 
-The explicit human approval moves MVP-006 to `READY`. Implementation has not
-started, and the single-increment scope remains unchanged; a future release
-review must still prove contract/runtime parity before the increment can move
-to `DONE`.
+The explicit human approval moved MVP-006 to `READY`. Implementation is now
+complete within the single-increment scope; a future release review must still
+prove contract/runtime parity and approve the increment before it can move to
+`DONE`.
 
 ## 10. Documentation impact
 
@@ -269,7 +273,22 @@ The following documents are synchronized with the approved decisions:
 - `ARCHITECTURE.md` — Contacts ownership, permissions and restrictive
   customer-reference boundary;
 - `docs/planning/DECISIONS.md` — contact decision and staged-contract note;
-- `contracts/openapi/dictatia-v1.yaml` — pre-implementation v1 contract.
+- `contracts/openapi/dictatia-v1.yaml` — authoritative v1 contract, unchanged
+  by the implementation.
 
-No production code, migration, generated runtime document, test or dependency
-is changed here.
+The implementation adds the Contacts domain/application/API, additive EF
+migration, authorization and idempotency integration, Contacts tab and
+regression tests. The approved OpenAPI contract remains unchanged.
+
+## 11. Implementation evidence
+
+- Backend: `Contacts/Domain`, `Contacts/Application` and `Contacts/Api`, with
+  nested CRUD/list operations, active-membership and independent Bearer
+  scopes, CSRF, ETags, RFC 7396 patching and idempotent creation.
+- Persistence: additive `SharedContactsFoundation` migration with restrictive
+  customer reference, attribution constraints and non-unique query indexes.
+- Frontend: customer-detail Contacts tab with search, pagination, lifecycle
+  forms, confirmation and route/draft identity protection.
+- Automated coverage: Contact domain tests, OpenAPI contract assertions,
+  integration tests for CRUD/idempotency/authorization/migration behavior and
+  Vitest coverage for lifecycle and dirty-draft navigation.

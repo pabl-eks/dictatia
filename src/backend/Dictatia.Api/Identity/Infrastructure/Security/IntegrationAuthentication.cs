@@ -28,6 +28,8 @@ public static class IntegrationPermissions
     public const string SelfRead = "integration.self.read";
     public const string CustomersRead = "customers.read";
     public const string CustomersWrite = "customers.write";
+    public const string ContactsRead = "contacts.read";
+    public const string ContactsWrite = "contacts.write";
 }
 
 public static class IntegrationAuthorizationPolicies

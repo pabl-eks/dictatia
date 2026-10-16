@@ -127,6 +127,8 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
                      "/api/v1/customers",
                      "/api/v1/customers/{customerId}",
                      "/api/v1/customers/{customerId}/addresses",
+                     "/api/v1/customers/{customerId}/contacts",
+                     "/api/v1/customers/{customerId}/contacts/{contactId}",
                      "/api/v1/commercial-groups",
                      "/api/v1/commercial-groups/{groupId}",
                      "/api/v1/admin/integrations",
@@ -195,6 +197,31 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         AssertParameter(groupDelete, "X-CSRF-TOKEN");
         AssertParameter(groupDelete, "If-Match");
         AssertCookieAndBearerSecurity(groupDelete);
+
+        var contactCollection = paths.GetProperty("/api/v1/customers/{customerId}/contacts");
+        Assert.Equal("listCustomerContacts", contactCollection.GetProperty("get").GetProperty("operationId").GetString());
+        Assert.Equal("createCustomerContact", contactCollection.GetProperty("post").GetProperty("operationId").GetString());
+        AssertParameter(contactCollection.GetProperty("get"), "q");
+        AssertParameter(contactCollection.GetProperty("get"), "page");
+        AssertParameter(contactCollection.GetProperty("get"), "pageSize");
+        AssertParameter(contactCollection.GetProperty("post"), "X-CSRF-TOKEN");
+        AssertParameter(contactCollection.GetProperty("post"), "Idempotency-Key");
+        AssertHeader(contactCollection.GetProperty("post"), "201", "Location");
+        AssertHeader(contactCollection.GetProperty("post"), "201", "ETag");
+        AssertCookieAndBearerSecurity(contactCollection.GetProperty("get"));
+        AssertCookieAndBearerSecurity(contactCollection.GetProperty("post"));
+
+        var contactDetail = paths.GetProperty("/api/v1/customers/{customerId}/contacts/{contactId}");
+        Assert.Equal("getCustomerContact", contactDetail.GetProperty("get").GetProperty("operationId").GetString());
+        Assert.Equal("updateCustomerContact", contactDetail.GetProperty("patch").GetProperty("operationId").GetString());
+        Assert.Equal("deleteCustomerContact", contactDetail.GetProperty("delete").GetProperty("operationId").GetString());
+        AssertHeader(contactDetail.GetProperty("get"), "200", "ETag");
+        AssertParameter(contactDetail.GetProperty("patch"), "X-CSRF-TOKEN");
+        AssertParameter(contactDetail.GetProperty("patch"), "If-Match");
+        AssertParameter(contactDetail.GetProperty("delete"), "X-CSRF-TOKEN");
+        AssertParameter(contactDetail.GetProperty("delete"), "If-Match");
+        AssertCookieAndBearerSecurity(contactDetail.GetProperty("patch"));
+        AssertCookieAndBearerSecurity(contactDetail.GetProperty("delete"));
 
         var customers = paths.GetProperty("/api/v1/customers");
         var customerList = customers.GetProperty("get");

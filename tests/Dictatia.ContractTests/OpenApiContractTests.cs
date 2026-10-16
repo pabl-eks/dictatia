@@ -338,6 +338,37 @@ public sealed class OpenApiContractTests
         Assert.Equal("#/components/responses/CommercialGroupConflict", Scalar(Assert.IsType<YamlMappingNode>(deleteResponses[new YamlScalarNode("409")]), "$ref"));
     }
 
+    [Fact]
+    public void Mvp006_contract_defines_nested_contacts_without_name_uniqueness()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var components = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]);
+        var schemas = Mapping(components, "schemas");
+        foreach (var path in new[] { "/api/v1/customers/{customerId}/contacts", "/api/v1/customers/{customerId}/contacts/{contactId}" })
+            Assert.Contains(paths.Children.Keys, candidate => candidate.ToString() == path);
+
+        var collection = Mapping(paths, "/api/v1/customers/{customerId}/contacts");
+        Assert.Equal("listCustomerContacts", Scalar(Mapping(collection, "get"), "operationId"));
+        Assert.Equal("createCustomerContact", Scalar(Mapping(collection, "post"), "operationId"));
+        var detail = Mapping(paths, "/api/v1/customers/{customerId}/contacts/{contactId}");
+        Assert.Equal("getCustomerContact", Scalar(Mapping(detail, "get"), "operationId"));
+        Assert.Equal("updateCustomerContact", Scalar(Mapping(detail, "patch"), "operationId"));
+        Assert.Equal("deleteCustomerContact", Scalar(Mapping(detail, "delete"), "operationId"));
+
+        var contactProperties = Mapping(Mapping(schemas, "Contact"), "properties");
+        Assert.Equal("150", Scalar(Mapping(contactProperties, "name"), "maxLength"));
+        Assert.Equal("100", Scalar(Mapping(contactProperties, "role"), "maxLength"));
+        Assert.Equal("254", Scalar(Mapping(contactProperties, "email"), "maxLength"));
+        Assert.Equal("40", Scalar(Mapping(contactProperties, "phone"), "maxLength"));
+        var required = Sequence(Mapping(schemas, "CreateContactRequest"), "required").Children.Select(node => node.ToString()).ToArray();
+        Assert.Contains("name", required);
+        Assert.DoesNotContain("unique", contactProperties.Children.Keys.Select(key => key.ToString()), StringComparer.OrdinalIgnoreCase);
+        var permissions = Sequence(Mapping(schemas, "IntegrationPermission"), "enum").Children.Select(node => node.ToString()).ToArray();
+        Assert.Contains("contacts.read", permissions);
+        Assert.Contains("contacts.write", permissions);
+    }
+
     private static YamlMappingNode LoadContract()
     {
         var root = FindRepositoryRoot();

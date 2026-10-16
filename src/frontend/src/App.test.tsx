@@ -2353,4 +2353,83 @@ describe('App', () => {
     expect.soft(document.activeElement).not.toBe(addressesTab)
     expect(patchRequests).toHaveLength(0)
   })
+
+  it('MVP-006 - loads, creates and edits shared contacts without leaving the customer route', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000201'
+    const contactId = '00000000-0000-0000-0000-000000000202'
+    const customer = navigationCustomer(customerId, 'Contact customer')
+    const contact = { id: contactId, customerId, name: 'Alex Garcia', role: 'Manager', email: 'alex@example.com', phone: null, createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: 'member', createdByIntegrationId: null, updatedByUserId: 'member', updatedByIntegrationId: null }
+    const contactRequests: Array<{ path: string; method?: string; body?: string }> = []
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"customer-contact-etag"' } })
+      if (path.startsWith(`/api/v1/customers/${customerId}/contacts`) && (!init || init.method === undefined)) {
+        if (path.includes(`/${contactId}`)) return new Response(JSON.stringify(contact), { status: 200, headers: { ETag: '"contact-etag"' } })
+        return new Response(JSON.stringify({ items: [contact], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      }
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-contact' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/contacts` && init?.method === 'POST') {
+        contactRequests.push({ path, method: init.method, body: String(init.body) })
+        return new Response(JSON.stringify({ ...contact, name: 'Created Contact' }), { status: 201, headers: { ETag: '"new-contact-etag"' } })
+      }
+      if (path === `/api/v1/customers/${customerId}/contacts/${contactId}` && init?.method === 'PATCH') {
+        contactRequests.push({ path, method: init.method, body: String(init.body) })
+        return new Response(JSON.stringify({ ...contact, role: 'Director' }), { status: 200, headers: { ETag: '"updated-contact-etag"' } })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=contacts`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Contacts' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Alex Garcia')).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'New contact' }).click()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Created Contact' } })
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'created@example.com' } })
+    await screen.getByRole('button', { name: 'Save contact' }).click()
+    await waitFor(() => expect(contactRequests.some(request => request.method === 'POST')).toBe(true))
+    expect(window.location.pathname).toBe(`/customers/${customerId}`)
+    expect(JSON.parse(contactRequests.find(request => request.method === 'POST')!.body!)).toEqual({ name: 'Created Contact', role: null, email: 'created@example.com', phone: null })
+
+    await screen.getByRole('button', { name: 'Edit contact' }).click()
+    fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'Director' } })
+    await screen.getByRole('button', { name: 'Save contact' }).click()
+    await waitFor(() => expect(contactRequests.some(request => request.method === 'PATCH')).toBe(true))
+    expect(JSON.parse(contactRequests.find(request => request.method === 'PATCH')!.body!)).toEqual({ name: 'Alex Garcia', role: 'Director', email: 'alex@example.com', phone: null })
+    expect(fetchMock.mock.calls.some(([input, request]) => String(input).includes('/contacts/') && request?.method === 'PATCH')).toBe(true)
+  })
+
+  it('MVP-006 - protects a dirty contact draft when navigation is requested', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000211'
+    const customer = navigationCustomer(customerId, 'Draft contact customer')
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"draft-contact-etag"' } })
+      if (path.startsWith(`/api/v1/customers/${customerId}/contacts`)) return new Response(JSON.stringify({ items: [], page: 1, pageSize: 25, total: 0 }), { status: 200 })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-contact-draft' }), { status: 200 })
+      throw new Error(`Unexpected request: ${path} ${init?.method ?? ''}`)
+    })
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=contacts`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Contacts' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'New contact' }).click()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Unsaved person' } })
+    await screen.getByRole('button', { name: 'Back to customers' }).click()
+    const dialog = await screen.findByRole('dialog', { name: 'Discard unsaved customer changes?' })
+    expect(window.location.pathname).toBe(`/customers/${customerId}`)
+    expect(screen.getByLabelText('Name')).toHaveValue('Unsaved person')
+    await within(dialog).getByRole('button', { name: 'Cancel' }).click()
+    expect(screen.getByLabelText('Name')).toHaveValue('Unsaved person')
+    expect(window.location.pathname).toBe(`/customers/${customerId}`)
+  })
 })

@@ -2,6 +2,7 @@ using Dictatia.Api.Infrastructure;
 using Dictatia.Api.Identity.Api;
 using Dictatia.Api.Identity.Infrastructure;
 using Dictatia.Api.Customers.Api;
+using Dictatia.Api.Contacts.Api;
 using Microsoft.OpenApi;
 using Microsoft.AspNetCore.HttpOverrides;
 using System.Net;
@@ -120,7 +121,7 @@ builder.Services.AddOpenApi("v1", options =>
             }
         }
 
-        foreach (var operationId in new[] { "createCommercialGroup" })
+        foreach (var operationId in new[] { "createCommercialGroup", "createCustomerContact" })
         {
             if (FindOperation(document, operationId) is not { } operation) continue;
             AddParameter(operation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String);
@@ -130,14 +131,14 @@ builder.Services.AddOpenApi("v1", options =>
             AddEtag(operation, "200", "201");
         }
 
-        foreach (var operationId in new[] { "updateCommercialGroup", "deleteCommercialGroup", "updateCustomer" })
+        foreach (var operationId in new[] { "updateCommercialGroup", "deleteCommercialGroup", "updateCustomer", "updateCustomerContact", "deleteCustomerContact" })
         {
             if (FindOperation(document, operationId) is not { } operation) continue;
             AddParameter(operation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String);
             AddParameter(operation, "If-Match", ParameterLocation.Header, true, JsonSchemaType.String);
         }
 
-        foreach (var operationId in new[] { "getCommercialGroup", "updateCommercialGroup", "getCustomer", "updateCustomer" })
+        foreach (var operationId in new[] { "getCommercialGroup", "updateCommercialGroup", "getCustomer", "updateCustomer", "getCustomerContact", "updateCustomerContact" })
         {
             if (FindOperation(document, operationId) is { } operation) AddEtag(operation, "200");
         }
@@ -147,6 +148,13 @@ builder.Services.AddOpenApi("v1", options =>
             AddParameter(commercialGroupList, "page", ParameterLocation.Query, false, JsonSchemaType.Integer);
             AddParameter(commercialGroupList, "pageSize", ParameterLocation.Query, false, JsonSchemaType.Integer);
             AddParameter(commercialGroupList, "query", ParameterLocation.Query, false, JsonSchemaType.String);
+        }
+
+        if (FindOperation(document, "listCustomerContacts") is { } contactList)
+        {
+            AddParameter(contactList, "page", ParameterLocation.Query, false, JsonSchemaType.Integer);
+            AddParameter(contactList, "pageSize", ParameterLocation.Query, false, JsonSchemaType.Integer);
+            AddParameter(contactList, "q", ParameterLocation.Query, false, JsonSchemaType.String);
         }
 
         if (FindOperation(document, "listCustomers") is { } customerList)
@@ -269,6 +277,7 @@ app.MapInvitationEndpoints();
 app.MapIntegrationEndpoints();
 app.MapCustomerEndpoints();
 app.MapCommercialGroupEndpoints();
+app.MapContactEndpoints();
 
 if (app.Environment.IsEnvironment("Testing"))
 {
