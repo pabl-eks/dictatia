@@ -159,6 +159,29 @@ Contacts-owned nested customer/contact contract and Contacts tab while
 reusing the existing PWA controls, navigation guards and API client patterns.
 No new UI framework or client-side business API is introduced.
 
+MVP-007 adds an Activities module for shared manual `VISIT` and `CALL`
+records. Activities own their table and the `ActivityContact` join table;
+Customer and Contact existence and object authorization are accessed through
+narrow application contracts rather than another module's `DbSet`. Each
+Activity has one immutable Customer, optional Contacts from that Customer,
+attribution, an optional active responsible member and an opaque concurrency
+token. Commercial Group scope is resolved through the current Customer
+membership; no Activity-to-Group foreign key is introduced.
+
+The staged API has a read-only global activity query plus nested Customer CRUD
+routes. `activities.read` and `activities.write` are independent integration
+permissions; `activities.write` covers create, update and delete, while cookie
+mutations retain CSRF and Activity PATCH/DELETE retain strong ETags. The PWA
+reuses one timeline component for global, Group and Customer scopes, with
+independent Upcoming/History opaque keyset-cursor loading. `customerId` and
+`commercialGroupId` are mutually exclusive scope selectors, and a server-fixed
+`asOfUtc` is bound into each cursor with limited (not snapshot) consistency.
+Customer/Contact deletion protections use stable 409 reference-conflict codes.
+No Activity-to-Group foreign key, generic pagination framework or background
+worker is added. MVP-007 is `READY` for implementation, but its staged paths
+are not runtime-available until implementation and contract/runtime
+reconciliation.
+
 ## 7. API-first contract
 
 **Source of truth:** `contracts/openapi/dictatia-v1.yaml`. Keep generated runtime OpenAPI aligned with it through automated checks.
@@ -180,7 +203,7 @@ No new UI framework or client-side business API is introduced.
 - Browser: secure server-managed session or equivalent proven authentication mechanism; prefer HttpOnly, Secure and SameSite cookies with CSRF protection for state-changing requests.
 - External integrations: Admin-managed `Integration` identities with one or more independent `IntegrationCredential` records, displayed once, stored as hashes, revocable and expiring; use `Authorization: Bearer` over HTTPS. Credentials expire after a required lifetime of 1 to 1,825 days, defaulting to 365 days, and the lifetime is immutable after creation.
 - Check active workspace membership, **role**, integration credential **permission** and resource access on every protected endpoint and ID-based lookup, including nested resources, downloads and AI jobs. Resource-specific permissions are introduced with the resource increment that owns the endpoint.
-- Members may create and update shared CRM data. Physical deletion of customers and other protected business entities, user administration and instance settings are Admin-only except for the explicit Customers-module address, commercial-group and Contact exceptions. Commercial-group reads require `customers.read`; group mutations and customer assignment require `customers.write`; Contact reads require `contacts.read`, while Contact mutations require `contacts.write`; each read/write pair remains independent and groups/contacts are not authorization boundaries. Cookie mutations require CSRF, and customer/group/contact edits and deletes use strong ETags. MVP-005.2 Slices 1-4 backend and PWA paths are implemented, approved and merged through GitHub PR #12 at commit `a49d596`; MVP-005.2 is `DONE`. MVP-006 contract decisions, implementation, runtime reconciliation, release validation and human approval are complete; the increment is `DONE` at merged commit `99216f9`.
+- Members may create and update shared CRM data. Physical deletion of customers and other protected business entities, user administration and instance settings are Admin-only except for the explicit Customers-module address, commercial-group and Contact exceptions. Commercial-group reads require `customers.read`; group mutations and customer assignment require `customers.write`; Contact reads require `contacts.read`, while Contact mutations require `contacts.write`; the staged Activities contract introduces independent `activities.read` and `activities.write`, with `activities.write` covering create/update/delete. Each read/write pair remains independent and groups/contacts/activities are not authorization boundaries. Cookie mutations require CSRF, and customer/group/contact/activity edits and deletes use strong ETags. MVP-005.2 Slices 1-4 backend and PWA paths are implemented, approved and merged through GitHub PR #12 at commit `a49d596`; MVP-005.2 is `DONE`. MVP-006 contract decisions, implementation, runtime reconciliation, release validation and human approval are complete; the increment is `DONE` at merged commit `99216f9`.
 - Integration and credential management endpoints require an active Admin cookie session and CSRF protection. Bearer credentials cannot manage credentials, invoke interactive-only operations or confirm AI-proposed changes. Integration and credential creation are idempotent within the authenticated Admin/operation/integration scope and a replay never re-exposes a secret; operational replacement is create, configure and revoke, with no rotation endpoint. Repeated revocation or deactivation is successful without a further mutation; `409 Conflict` is reserved for real conflicts.
 - Authentication selection gives precedence to an `Authorization` header. An invalid or malformed Bearer credential fails rather than falling back to a valid browser cookie. Deactivating an integration invalidates all of its credentials immediately; the creating Admin is audit metadata and not an authentication dependency.
 - MVP-004 exposes only `integration.self.read` through `GET /api/v1/integrations/self`; CRM permissions are introduced by their resource-owning increments. Rate limit technical use at 60 requests per minute per credential and 120 per source IP, and management at five operations per Admin and twenty per source IP per fifteen-minute window, with malformed/unknown Bearer attempts charged only to the IP bucket. Cap request sizes and enforce per-user quotas for expensive AI operations.

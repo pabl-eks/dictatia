@@ -179,11 +179,32 @@ decisions are:
   activities, commitments, AI, import and synchronization.
 
 ### M3. Activities, visits and commitments
-- Activity types: VISIT, CALL; status: PLANNED, COMPLETED, CANCELLED; start/end UTC timestamps with timezone-aware UI.
-- Link activity to customer and zero/more contacts. Store summary, freeform notes and optional location.
-- Record creator, modifier and optional responsible user independently; an assigned user does not gain exclusive visibility.
-- Commitments: description, responsible party (USER/CUSTOMER/OTHER), optional due date, status (OPEN/DONE/CANCELLED), originating activity ID.
-- Show customer timeline; allow manually editing AI-derived fields after save with audit metadata.
+MVP-007 Manual Activities and Timeline is `READY`; its consolidated
+functional and contract decisions are approved, but runtime implementation is
+not available. It defines one
+shared `Activity` entity for `VISIT` and `CALL`, with reversible
+`PLANNED`/`COMPLETED`/`CANCELLED` states, one immutable Customer association,
+optional same-customer Contacts, UTC instants, attribution, an optional active
+responsible user and optimistic concurrency.
+
+- `startsAtUtc` is required; `endsAtUtc` is optional and cannot precede the start.
+- Activities may be past or future and may use any approved state; time never changes state automatically.
+- `notes` and `summary` are the only textual content fields. Both are optional, and an Activity may contain neither. No `description` or `result` field exists. The approved maxima are 20,000 and 2,000 characters; empty strings remain valid empty strings, omitted fields preserve existing values in Merge Patch and `null` clears optional values.
+- `location` is optional free text with a 500-character maximum; maps, geocoding and address selection are out of scope.
+- The responsible user remains nullable. The UI may suggest the current user, but new assignments must target an active member; historical inactive references remain valid until cleared or replaced. Omitted/null means unassigned on create, omission preserves on Merge Patch, null clears, and an empty string is invalid.
+- Activities are shared records; creator, modifier and responsible-user attribution never grants ownership or visibility.
+- `activities.write` authorizes create, update and delete; cookie mutations require CSRF and Activity PATCH/DELETE require a current ETag. The read-only `GET /api/v1/activities` serves global, current Commercial Group and Customer scopes with Upcoming and History sections, overdue planned indicators and independent opaque keyset cursors.
+- `customerId` and `commercialGroupId` are mutually exclusive timeline filters; neither is global, exactly one selects its scope, and both produce a `400` RFC 9457 validation problem. Cursors bind scope, filters, section, a fixed server `asOfUtc` and the last ordering key; this is limited consistency rather than a database snapshot.
+- Customer or Contact deletion blocked by Activity references returns `409` with `customer_has_activities` or `contact_has_activities`; these are resource-state conflicts, not validation errors.
+- The PWA edits timestamps in the browser's local zone while the API persists UTC; navigation and pending-mutation protections reuse the existing central mechanisms.
+- MVP-007 excludes AI, commitments, reminders, notifications, calendar read models and dashboard aggregation.
+
+MVP-007.1 is a separate future increment: an explicit user action may propose
+`summary` from saved `notes`, but the user must review and accept any value
+through the normal Activity update. AI never writes an Activity automatically.
+
+- Commitments remain a later increment with description, responsibility category/user, due date, status and originating Activity.
+- A future Dashboard/Home Overview may summarize activities and commitments; it is not part of MVP-007 or MVP-007.1.
 
 ### M4. Dictation, audio upload and AI processing
 - Record a **short note** via supported browser media capture while app remains foregrounded; support manual transcript text input if capture is unsupported.

@@ -16,8 +16,10 @@ info:
     resource permissions are added by the increments that own those resources.
     MVP-005.2 adds the Commercial Groups lifecycle API, nullable customer
     assignment, deterministic customer filters and the PWA group experience.
-    MVP-006 stages the approved nested Shared Contacts contract below; these
-    paths are not runtime-available until MVP-006 is implemented and reconciled.
+    MVP-006 adds the implemented and runtime-reconciled nested Shared Contacts
+    contract. MVP-007 stages the approved Manual Activities and Timeline
+    contract below; these paths are not runtime-available until MVP-007 is
+    implemented and reconciled.
 servers:
   - url: /
     description: Current deployment
@@ -38,6 +40,8 @@ tags:
     description: Shared commercial groups and customer classification
   - name: Contacts
     description: Shared contacts associated with customers
+  - name: Activities
+    description: Shared manual visits, calls and timelines
   - name: Reference
     description: Authenticated reference data used by the application
 paths:
@@ -1313,8 +1317,9 @@ paths:
         is restricted to an active Admin cookie session; Bearer integrations,
         including credentials with customers.write, cannot delete customers.
         The customer ETag is required to prevent deleting a stale version. A
-        customer with contacts returns 409 with customer_has_contacts and no
-        contacts are cascaded or cleared.
+        customer with contacts or activities returns 409 with
+        customer_has_contacts or customer_has_activities; no contacts or
+        Activity links are cascaded or cleared.
       security:
         - cookieAuth: []
       parameters:
@@ -1560,6 +1565,282 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/ContactConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/activities:
+    get:
+      operationId: listActivities
+      tags: [Activities]
+      summary: List shared activities across the selected scope
+      description: >-
+        Lists shared activities for the global timeline, the current
+        Commercial Group or the selected Customer. Neither customerId nor
+        commercialGroupId selects the global scope; exactly one selects its
+        scope and supplying both returns 400. Upcoming and History use the
+        server's fixed asOfUtc reference for the cursor sequence. Cursors are
+        opaque keyset cursors bound to the scope, filters, section, reference
+        and last ordering key. Upcoming orders startsAtUtc ascending then UUID;
+        History orders startsAtUtc descending then UUID. This is limited
+        consistency rather than a strict database snapshot. Group membership
+        is resolved through the current Customer relationship. Cookie callers
+        need active membership; Bearer callers need activities.read. An
+        invalid or query-incompatible cursor returns the standard 422
+        validation Problem Details response.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ActivityCustomerIdFilter'
+        - $ref: '#/components/parameters/ActivityCommercialGroupIdFilter'
+        - $ref: '#/components/parameters/ActivityTypeFilter'
+        - $ref: '#/components/parameters/ActivityStatusFilter'
+        - $ref: '#/components/parameters/ActivityFromUtc'
+        - $ref: '#/components/parameters/ActivityToUtc'
+        - $ref: '#/components/parameters/ActivitySection'
+        - $ref: '#/components/parameters/ActivityCursor'
+        - $ref: '#/components/parameters/ActivityLimit'
+      responses:
+        '200':
+          description: A bounded timeline slice and its opaque continuation cursor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivityTimelineResponse'
+        '400':
+          $ref: '#/components/responses/ActivityFilterConflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/customers/{customerId}/activities:
+    get:
+      operationId: listCustomerActivities
+      tags: [Activities]
+      summary: List a customer's shared activities
+      description: >-
+        Lists the selected Customer scope using the same timeline ordering,
+        section classification, fixed asOfUtc reference and opaque keyset
+        cursor rules as the global endpoint. Cookie callers need active
+        membership; Bearer callers need activities.read. An invalid or
+        query-incompatible cursor returns 422 validation Problem Details.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/ActivityTypeFilter'
+        - $ref: '#/components/parameters/ActivityStatusFilter'
+        - $ref: '#/components/parameters/ActivityFromUtc'
+        - $ref: '#/components/parameters/ActivityToUtc'
+        - $ref: '#/components/parameters/ActivitySection'
+        - $ref: '#/components/parameters/ActivityCursor'
+        - $ref: '#/components/parameters/ActivityLimit'
+      responses:
+        '200':
+          description: A bounded Customer timeline slice.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivityTimelineResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    post:
+      operationId: createCustomerActivity
+      tags: [Activities]
+      summary: Create a shared activity for a customer
+      description: >-
+        Creates a shared VISIT or CALL for the customer. Cookie callers
+        require CSRF and Bearer callers require activities.write. The
+        Idempotency-Key is scoped to actor, operation, target customer and
+        canonical payload for seven days; equivalent concurrent requests
+        converge on one Activity.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/ActivityIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateActivityRequest'
+      responses:
+        '201':
+          description: The Activity was created.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Activity'
+        '200':
+          description: The original response was replayed for an identical idempotent request.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Activity'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ActivityConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/customers/{customerId}/activities/{activityId}:
+    get:
+      operationId: getCustomerActivity
+      tags: [Activities]
+      summary: Get a shared customer activity
+      description: Cookie callers need active membership; Bearer callers need activities.read. A contacts.write-only or activities.write-only credential does not gain read access.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/ActivityId'
+      responses:
+        '200':
+          description: The shared Activity.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Activity'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    patch:
+      operationId: updateCustomerActivity
+      tags: [Activities]
+      summary: Partially update a shared customer activity
+      description: >-
+        Uses RFC 7396 semantics. Omitted members are preserved and null clears
+        optional members. customerId is immutable. Cookie callers require CSRF
+        and Bearer callers require activities.write. If-Match is mandatory.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/ActivityId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/ActivityIfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/ActivityMergePatch'
+      responses:
+        '200':
+          description: The updated Activity.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Activity'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ActivityConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      operationId: deleteCustomerActivity
+      tags: [Activities]
+      summary: Delete a shared customer activity
+      description: >-
+        Physically deletes the Activity after verifying customer membership.
+        Active Admins and Members using cookies require CSRF; Bearer callers
+        require activities.write. If-Match is mandatory and the UI must obtain
+        an accessible confirmation before issuing the request.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/ActivityId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/ActivityIfMatch'
+      responses:
+        '204':
+          description: The Activity was deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ActivityConflict'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
         '428':
@@ -1998,6 +2279,86 @@ components:
       schema:
         type: string
         maxLength: 100
+    ActivityIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated key scoped to the authenticated actor, activity.create operation, target customer and canonical payload. Retained for seven days; equivalent concurrent requests converge on one Activity.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+    ActivityId:
+      name: activityId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ActivityIfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: Strong ETag of the current Activity representation.
+      schema:
+        type: string
+        minLength: 1
+    ActivityCustomerIdFilter:
+      name: customerId
+      in: query
+      description: Selects the Customer timeline. Mutually exclusive with commercialGroupId.
+      schema:
+        type: string
+        format: uuid
+    ActivityCommercialGroupIdFilter:
+      name: commercialGroupId
+      in: query
+      description: Selects the current Commercial Group timeline. Mutually exclusive with customerId.
+      schema:
+        type: string
+        format: uuid
+    ActivityTypeFilter:
+      name: type
+      in: query
+      schema:
+        $ref: '#/components/schemas/ActivityType'
+    ActivityStatusFilter:
+      name: status
+      in: query
+      schema:
+        $ref: '#/components/schemas/ActivityStatus'
+    ActivityFromUtc:
+      name: fromUtc
+      in: query
+      schema:
+        type: string
+        format: date-time
+    ActivityToUtc:
+      name: toUtc
+      in: query
+      schema:
+        type: string
+        format: date-time
+    ActivitySection:
+      name: section
+      in: query
+      schema:
+        $ref: '#/components/schemas/ActivitySection'
+    ActivityCursor:
+      name: cursor
+      in: query
+      description: Opaque query-bound keyset cursor. Its internal encoding is not part of the contract.
+      schema:
+        type: string
+        maxLength: 2048
+    ActivityLimit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
     CustomerSort:
       name: sort
       in: query
@@ -2075,13 +2436,25 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     ContactConflict:
-      description: The contact conflicts with an idempotency fingerprint or a concurrent/protected state transition.
+      description: The contact conflicts with an idempotency fingerprint, a concurrent state transition or a protected Activity reference. A contact deletion blocked by Activities uses the stable code contact_has_activities.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     ContactReferenceConflict:
-      description: The customer cannot be deleted while contacts remain associated; the Problem Details code is customer_has_contacts and no contacts are cascaded or cleared.
+      description: The customer cannot be deleted while contacts or Activities remain associated. Stable Problem Details codes are customer_has_contacts and customer_has_activities; no contacts or Activity links are cascaded or cleared.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ActivityFilterConflict:
+      description: The global activity query received both customerId and commercialGroupId. The scope selectors are mutually exclusive.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ActivityConflict:
+      description: The Activity conflicts with an idempotency fingerprint, an invalid referenced Contact or a concurrent/protected state transition. Reference deletion conflicts use customer_has_activities or contact_has_activities on the affected Customer or Contact operation.
       content:
         application/problem+json:
           schema:
@@ -2385,6 +2758,189 @@ components:
         phone:
           type: [string, 'null']
           maxLength: 40
+    ActivityType:
+      type: string
+      enum: [VISIT, CALL]
+    ActivityStatus:
+      type: string
+      enum: [PLANNED, COMPLETED, CANCELLED]
+    ActivitySection:
+      type: string
+      enum: [upcoming, history]
+    Activity:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - customerId
+        - type
+        - status
+        - startsAtUtc
+        - endsAtUtc
+        - notes
+        - summary
+        - location
+        - responsibleUserId
+        - contactIds
+        - createdAtUtc
+        - updatedAtUtc
+        - createdByUserId
+        - createdByIntegrationId
+        - updatedByUserId
+        - updatedByIntegrationId
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+          description: The immutable Customer association.
+        type:
+          $ref: '#/components/schemas/ActivityType'
+        status:
+          $ref: '#/components/schemas/ActivityStatus'
+        startsAtUtc:
+          type: string
+          format: date-time
+        endsAtUtc:
+          type: [string, 'null']
+          format: date-time
+        notes:
+          type: [string, 'null']
+          maxLength: 20000
+        summary:
+          type: [string, 'null']
+          maxLength: 2000
+        location:
+          type: [string, 'null']
+          maxLength: 500
+        responsibleUserId:
+          type: [string, 'null']
+          format: uuid
+          description: A current active member at assignment time; an inactive historical reference may remain.
+        contactIds:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+        createdAtUtc:
+          type: string
+          format: date-time
+        updatedAtUtc:
+          type: string
+          format: date-time
+        createdByUserId:
+          type: [string, 'null']
+          format: uuid
+        createdByIntegrationId:
+          type: [string, 'null']
+          format: uuid
+        updatedByUserId:
+          type: [string, 'null']
+          format: uuid
+        updatedByIntegrationId:
+          type: [string, 'null']
+          format: uuid
+    CreateActivityRequest:
+      type: object
+      additionalProperties: false
+      required: [type, startsAtUtc]
+      description: >-
+        Creates an Activity. Optional text and relationship fields may be
+        omitted or sent as null; empty strings are valid for the optional text
+        fields and remain empty strings. The UI may suggest the current user,
+        but omission and null responsibleUserId persist no assignment. An
+        empty responsibleUserId is an invalid UUID, not an explicit clear.
+        New responsible-user and Contact references are validated server-side.
+      properties:
+        type:
+          $ref: '#/components/schemas/ActivityType'
+        status:
+          allOf:
+            - $ref: '#/components/schemas/ActivityStatus'
+          default: PLANNED
+        startsAtUtc:
+          type: string
+          format: date-time
+        endsAtUtc:
+          type: [string, 'null']
+          format: date-time
+        notes:
+          type: [string, 'null']
+          maxLength: 20000
+        summary:
+          type: [string, 'null']
+          maxLength: 2000
+        location:
+          type: [string, 'null']
+          maxLength: 500
+        responsibleUserId:
+          type: [string, 'null']
+          format: uuid
+        contactIds:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+    ActivityMergePatch:
+      type: object
+      additionalProperties: false
+      description: RFC 7396 merge patch. Omitted members are preserved; null clears optional members. customerId and identity fields are immutable, and type/status cannot be null.
+      properties:
+        type:
+          $ref: '#/components/schemas/ActivityType'
+        status:
+          $ref: '#/components/schemas/ActivityStatus'
+        startsAtUtc:
+          type: string
+          format: date-time
+        endsAtUtc:
+          type: [string, 'null']
+          format: date-time
+        notes:
+          type: [string, 'null']
+          maxLength: 20000
+        summary:
+          type: [string, 'null']
+          maxLength: 2000
+        location:
+          type: [string, 'null']
+          maxLength: 500
+        responsibleUserId:
+          type: [string, 'null']
+          format: uuid
+        contactIds:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+    ActivityTimelineResponse:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor, hasMore, asOfUtc, section]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Activity'
+        nextCursor:
+          type: [string, 'null']
+          maxLength: 2048
+        hasMore:
+          type: boolean
+        asOfUtc:
+          type: string
+          format: date-time
+          description: Fixed server reference for this cursor sequence.
+        section:
+          $ref: '#/components/schemas/ActivitySection'
     CustomerListResponse:
       type: object
       additionalProperties: false
@@ -2831,8 +3387,8 @@ components:
           description: Credential lifetime from creation. The resulting expiration is immutable.
     IntegrationPermission:
       type: string
-      enum: [integration.self.read, customers.read, customers.write, contacts.read, contacts.write]
-      description: Permissions are independent; customers.write does not imply customers.read and contacts.write does not imply contacts.read.
+      enum: [integration.self.read, customers.read, customers.write, contacts.read, contacts.write, activities.read, activities.write]
+      description: Permissions are independent; customers.write does not imply customers.read, contacts.write does not imply contacts.read and activities.write does not imply activities.read.
     IntegrationSummary:
       type: object
       additionalProperties: false

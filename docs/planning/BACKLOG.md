@@ -15,7 +15,13 @@ Only one next increment should normally be `READY`. Completing one increment doe
 
 ## Planned public interfaces and model
 
-The authoritative OpenAPI contract is expanded incrementally. **Approved decision:** add only operations implemented by the current approved increment while preserving the global API conventions, versioning, security, error, pagination, idempotency and concurrency rules.
+The authoritative OpenAPI contract is expanded incrementally. **Approved
+decision:** implementation increments add their runtime operations, while a
+separately approved planning/contract-preparation increment may stage its
+reviewed paths before runtime; staged paths are explicitly unavailable until
+implementation and contract/runtime reconciliation. All entries preserve the
+global API conventions, versioning, security, error, pagination, idempotency
+and concurrency rules.
 
 - Identity targets: `/api/v1/auth/bootstrap/status`, `/api/v1/auth/csrf`, `/api/v1/auth/bootstrap`, `/api/v1/auth/login`, `/api/v1/auth/logout`, `/api/v1/auth/me`, `/api/v1/admin/invitations`, `/api/v1/admin/invitations/{invitationId}/revoke`, `/api/v1/auth/invitations/otp/request`, `/api/v1/auth/invitations/accept`, `/api/v1/admin/users` and `/api/v1/admin/users/{userId}`. MVP-004 integration-management and minimal technical-identity verification operations are implemented and documented by the integrated increment; resource-specific permissions remain owned by their later increments.
 - `MVP-003.1` adds the approved password lifecycle operations `/api/v1/auth/password-recovery/request`, `/api/v1/auth/password-recovery/confirm` and `/api/v1/auth/password/change`. They follow the same global API conventions and are implemented through the authoritative contract.
@@ -212,14 +218,25 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 
 ### MVP-007 — Manual activities and timeline
 
-- **Status:** PLANNED
+- **Status:** READY
 - **Value:** Dictatia remains useful without AI.
-- **Scope:** Visit/call activities, planned/completed/cancelled status, customer/contact links, UTC times, notes, creator/modifier/responsible user, concurrency and customer timeline API/UI.
-- **Excludes:** Commitments, AI and calendar read model.
-- **Security/tests:** Assignee must be active; validate dates/references and add the `activities.read`/`activities.write` integration permissions for supported operations. Test manual fallback, shared timeline, invalid assignee, stale edits and role/auth failures.
-- **Acceptance/demo:** One Member records a visit and another sees it on the timeline with AI disabled.
+- **Detailed plan:** [MVP-007 - Manual Activities and Timeline](MVP-007-MANUAL-ACTIVITIES-TIMELINE.md). Functional and contract decisions D25-D31 are consolidated, the reviewed Activity paths/schemas are staged in the authoritative OpenAPI and the implementation plan defines four vertical slices; MVP-007 is `READY` and runtime is not implemented.
+- **Scope:** A shared `Activity` entity for `VISIT` and `CALL`, reversible `PLANNED`/`COMPLETED`/`CANCELLED` states, required immutable customer association, optional same-customer Contacts, UTC instants, Notes/Summary/Location maxima of 20,000/2,000/500, nullable responsible assignment with active-member validation, attribution, ETags, idempotent creation and reusable global, Commercial Group and customer timelines. `customerId` and `commercialGroupId` are mutually exclusive; global reads use `GET /api/v1/activities` and opaque keyset cursors bound to a fixed server `asOfUtc`.
+- **Excludes:** Commitments, AI generation, the MVP-007.1 summary proposal, dashboard/home overview, reminders, notifications, calendar read model, maps/geocoding, external synchronization, private ownership and new background infrastructure.
+- **Security/tests:** Active membership and object authorization are mandatory. Add independent `activities.read`/`activities.write` integration permissions, CSRF for cookie mutations, strong ETags, retry-safe creation, restrictive Customer/Contact references and no cross-customer associations. `activities.write` covers create/update/delete; protected-reference deletion returns `409 customer_has_activities` or `contact_has_activities`. Test shared access, invalid references, stale edits, cursor isolation, deletion conflicts and role/auth failures.
+- **Acceptance/demo:** One Member records a visit or call from the shared timeline and another Member sees and updates it with AI disabled; the global, Group and customer scopes use the same timeline behavior.
 - **Dependencies:** MVP-006.
 - **Commit:** `feat(activities): add manual visits and timeline`
+
+### MVP-007.1 - AI-generated Activity Summaries
+
+- **Status:** PLANNED
+- **Value:** Reduce manual summarization while keeping the user in control of persisted CRM content.
+- **Scope:** An explicit user action proposes `Summary` from saved `Notes`; the user reviews, edits, accepts or discards the proposal and the normal Activity update persists any accepted value.
+- **Excludes:** Automatic writes, mandatory AI, provider-specific infrastructure, background generation, generation from unsaved drafts and autonomous workflow changes.
+- **Security/tests:** Provider, model, privacy, credentials, retention, cost, prompt, observability and concurrency decisions require separate approval. Test prompt/data boundaries, no-auto-write behavior and stale Activity edits.
+- **Dependencies:** MVP-007 DONE and a separate approved AI/provider decision.
+- **Commit:** `feat(activities): add reviewed activity summary proposals`
 
 ### MVP-008 — Commitments
 
@@ -365,3 +382,5 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 | 2026-10-16 | Consolidated the approved MVP-006 Shared Contacts decisions, staged the five-operation OpenAPI contract, reconciled permissions and restrictive customer deletion, and kept MVP-006 `PLANNED` pending explicit implementation authorization. |
 | 2026-10-16 | Explicit human approval moved MVP-006 Shared Contacts from `PLANNED` to `READY`; implementation is complete within the approved scope and release review remains pending. |
 | 2026-10-17 | MVP-006 Shared Contacts implementation, runtime/contract comparison, PostgreSQL and frontend validation were completed; human release approval moved the increment to `DONE` (merged as `99216f9`). |
+| 2026-10-17 | Consolidated MVP-007 Manual Activities and Timeline, registered future MVP-007.1 AI-generated Activity Summaries and recorded Dashboard/Home Overview as future functionality. The approved Activity contract is staged in OpenAPI and MVP-007 remains `PLANNED` pending the explicit transition approval. |
+| 2026-10-17 | Human approval verified CI/OpenAPI compatibility and moved MVP-007 Manual Activities and Timeline from `PLANNED` to `READY`. The four-slice implementation plan is documented; runtime implementation, migrations and MVP-007.1 remain unauthorized. |
