@@ -1,6 +1,6 @@
 # MVP-007 - Manual Activities and Timeline
 
-**Status:** `READY - approved for implementation; runtime not implemented`
+**Status:** `READY - Slice 1 domain/persistence implemented; HTTP runtime not implemented`
 **Scope:** MVP-007 only
 **Depends on:** MVP-006 Shared Contacts (`DONE`)
 **Owner module:** Activities, with narrow Customers and Contacts application contracts
@@ -8,8 +8,9 @@
 
 This document consolidates the approved functional and contract decisions for
 manual commercial activities and the cross-customer timeline. The explicit
-human approval of the transition moves MVP-007 to `READY`; it does not
-implement endpoints, create a migration or make runtime paths available. The
+human approval of the transition moves MVP-007 to `READY`. The explicit Slice
+1 implementation task has now added the domain and persistence foundation;
+HTTP endpoints and the remaining slices are still unavailable. The
 authoritative OpenAPI document stages the reviewed contract; those paths remain
 unavailable until runtime implementation and contract/runtime reconciliation.
 
@@ -268,8 +269,11 @@ The domain model contains only fields required by the approved behavior:
 | `concurrencyToken` | Opaque strong-concurrency token |
 
 `ActivityContact(ActivityId, ContactId)` is the only additional relationship
-required for the approved multiple-contact behavior. It has a duplicate-
-preventing composite key and references Contacts restrictively.
+required for the approved multiple-contact behavior. The join row also stores
+the non-public `CustomerId` integrity discriminator. Its duplicate-preventing
+primary key remains `(ActivityId, ContactId)`, while composite foreign keys
+`(ActivityId, CustomerId)` and `(ContactId, CustomerId)` bind both references
+to the same Customer.
 
 ## 4. Reviewed contract staged for implementation
 
@@ -396,13 +400,18 @@ The additive migration should create, in dependency order:
 1. `Activities` with bounded fields, UUID key, timestamps, attribution and
    concurrency token;
 2. restrictive Customer foreign key and indexes for timeline ordering;
-3. `ActivityContacts` with a composite key and restrictive Contact foreign
-   key;
+3. `ActivityContacts` with its duplicate-preventing composite key, technical
+   CustomerId discriminator and restrictive composite foreign keys to both
+   Activity and Contact ownership keys;
 4. indexes for Customer, Contact, type, status and start time.
 
-No direct Activity-to-CommercialGroup foreign key, denormalized group ID or
-automatic data backfill is introduced. A reverse migration removes only the
-new tables and indexes in dependency order.
+No direct Activity-to-CommercialGroup foreign key or automatic data backfill is
+introduced. CustomerId on `ActivityContacts` is an integrity discriminator,
+not a public relationship or a second Activity ownership model. The composite
+foreign keys use restrictive/no-action deletion and update behavior: a direct
+CustomerId change on an Activity or Contact referenced by a link is rejected.
+A reverse migration removes only the new tables, constraints and indexes in
+dependency order.
 
 ## 8. Implementation plan by vertical slice
 
@@ -450,6 +459,25 @@ format and contract tests.
 Customers or Contacts `DbSet` from Activities. The slice finishes only when
 module boundaries, migration `Up`/`Down`, indexes and rollback behavior are
 verified against PostgreSQL and no runtime endpoint is exposed prematurely.
+
+**Implementation record (2026-10-17):** Slice 1 is implemented in the
+Activities domain and Identity persistence boundary. `Activity` and
+`ActivityContact` enforce the approved value bounds, UTC instants, immutable
+Customer identity, reversible type/status values, actor-XOR attribution and
+duplicate-safe association identity. `ActivityContact.CustomerId` is a
+technical discriminator. `DictatiaDbContext` maps composite alternate keys
+and restrictive composite foreign keys so PostgreSQL, rather than
+caller-supplied IDs alone, is the final cross-customer integrity authority.
+Direct updates to the CustomerId of a referenced Activity or Contact are
+rejected by the restrictive composite keys. Migration
+`20261017085941_ManualActivitiesFoundation` is additive and reversible.
+Activities does not query Customers or Contacts `DbSet`s. Unit and PostgreSQL
+integration tests cover the domain limits, migration upgrade, persistence,
+duplicate and missing references, direct SQL and EF cross-customer rejection,
+restrictive deletion and update behavior, optimistic concurrency and
+concurrent association/reference changes. No HTTP endpoint, authorization
+handler, idempotency operation or frontend path is runtime available in this
+slice.
 
 ### Slice 2 - CRUD, references and security
 
@@ -708,14 +736,15 @@ themselves.
 
 MVP-007 is now `READY` for implementation because the functional and contract
 decisions are approved and the staged contract passed the available CI
-validation. This document does not authorize implementation by itself; a
-subsequent implementation task must be explicitly started.
+validation. Slice 1 has been explicitly authorized and implemented; later
+slices still require their own authorization.
 
-Until implementation begins:
+While the remaining slices have not started:
 
-- this document is planning only;
+- this document remains the scope and acceptance baseline;
 - the authoritative OpenAPI document stages the reviewed contract but is not
   runtime-available;
-- no migration or runtime endpoint exists;
+- the Slice 1 migration exists, while no Activity runtime endpoint exists;
+- Slice 2, Slice 3 and Slice 4 have not started;
 - MVP-007.1 and the Dashboard remain future planning items;
 - MVP-007 remains `READY`.

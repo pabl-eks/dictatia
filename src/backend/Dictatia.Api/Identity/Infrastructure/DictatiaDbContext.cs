@@ -1,6 +1,7 @@
 using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Customers.Domain;
 using Dictatia.Api.Contacts.Domain;
+using Dictatia.Api.Activities.Domain;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
@@ -23,6 +24,8 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
     public DbSet<CommercialGroupCreationOperation> CommercialGroupCreationOperations => Set<CommercialGroupCreationOperation>();
     public DbSet<CustomerDeletionAudit> CustomerDeletionAudits => Set<CustomerDeletionAudit>();
     public DbSet<Contact> Contacts => Set<Contact>();
+    public DbSet<Activity> Activities => Set<Activity>();
+    public DbSet<ActivityContact> ActivityContacts => Set<ActivityContact>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -358,6 +361,8 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.Property(contact => contact.CreatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(contact => contact.UpdatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(contact => contact.ConcurrencyToken).IsConcurrencyToken();
+            entity.HasAlternateKey(contact => new { contact.Id, contact.CustomerId })
+                .HasName("AK_Contacts_Id_CustomerId");
             entity.HasIndex(contact => new { contact.CustomerId, contact.Name, contact.Id })
                 .HasDatabaseName("IX_Contacts_CustomerNameId");
             entity.HasIndex(contact => contact.CustomerId).HasDatabaseName("IX_Contacts_CustomerId");
@@ -366,6 +371,57 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(contact => contact.UpdatedByUserId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<Integration>().WithMany().HasForeignKey(contact => contact.CreatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<Integration>().WithMany().HasForeignKey(contact => contact.UpdatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        builder.Entity<Activity>(entity =>
+        {
+            entity.ToTable("Activities", table =>
+            {
+                table.HasCheckConstraint("CK_Activities_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
+                table.HasCheckConstraint("CK_Activities_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
+                table.HasCheckConstraint("CK_Activities_Type", "\"Type\" IN ('VISIT', 'CALL')");
+                table.HasCheckConstraint("CK_Activities_Status", "\"Status\" IN ('PLANNED', 'COMPLETED', 'CANCELLED')");
+                table.HasCheckConstraint("CK_Activities_EndsAtAfterStart", "\"EndsAtUtc\" IS NULL OR \"EndsAtUtc\" >= \"StartsAtUtc\"");
+            });
+            entity.HasKey(activity => activity.Id);
+            entity.Property(activity => activity.Type).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(activity => activity.Status).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(activity => activity.StartsAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(activity => activity.EndsAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(activity => activity.Notes).HasMaxLength(20_000);
+            entity.Property(activity => activity.Summary).HasMaxLength(2_000);
+            entity.Property(activity => activity.Location).HasMaxLength(500);
+            entity.Property(activity => activity.CreatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(activity => activity.UpdatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(activity => activity.ConcurrencyToken).IsConcurrencyToken();
+            entity.HasAlternateKey(activity => new { activity.Id, activity.CustomerId })
+                .HasName("AK_Activities_Id_CustomerId");
+            entity.HasIndex(activity => activity.Status).HasDatabaseName("IX_Activities_Status");
+            entity.HasIndex(activity => activity.StartsAtUtc).HasDatabaseName("IX_Activities_StartsAtUtc");
+            entity.HasIndex(activity => new { activity.CustomerId, activity.StartsAtUtc, activity.Id })
+                .HasDatabaseName("IX_Activities_CustomerTimeline");
+            entity.HasOne<Customer>().WithMany().HasForeignKey(activity => activity.CustomerId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(activity => activity.ResponsibleUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(activity => activity.CreatedByUserId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(activity => activity.UpdatedByUserId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<Integration>().WithMany().HasForeignKey(activity => activity.CreatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<Integration>().WithMany().HasForeignKey(activity => activity.UpdatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        builder.Entity<ActivityContact>(entity =>
+        {
+            entity.ToTable("ActivityContacts");
+            entity.HasKey(link => new { link.ActivityId, link.ContactId });
+            entity.Property(link => link.CustomerId).IsRequired();
+            entity.HasIndex(link => link.ContactId).HasDatabaseName("IX_ActivityContacts_ContactId");
+            entity.HasOne<Activity>().WithMany(activity => activity.Contacts)
+                .HasForeignKey(link => new { link.ActivityId, link.CustomerId })
+                .HasPrincipalKey(activity => new { activity.Id, activity.CustomerId })
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Contact>().WithMany()
+                .HasForeignKey(link => new { link.ContactId, link.CustomerId })
+                .HasPrincipalKey(contact => new { contact.Id, contact.CustomerId })
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         builder.Entity<CustomerDeletionAudit>(entity =>
