@@ -132,6 +132,10 @@ public static class IdentityModule
         services.AddScoped<Dictatia.Api.Customers.Application.CommercialGroupService>();
         services.AddScoped<Dictatia.Api.Customers.Application.ICustomerContactReferenceChecker, Dictatia.Api.Contacts.Application.ContactReferenceChecker>();
         services.AddScoped<Dictatia.Api.Contacts.Application.ContactService>();
+        services.AddScoped<Dictatia.Api.Activities.Application.ActivityService>();
+        services.AddScoped<Dictatia.Api.Activities.Application.ICustomerActivityReferenceChecker, Dictatia.Api.Activities.Application.ActivityReferenceChecker>();
+        services.AddScoped<Dictatia.Api.Activities.Application.IContactActivityReferenceChecker, Dictatia.Api.Activities.Application.ActivityReferenceChecker>();
+        services.AddScoped<Dictatia.Api.Activities.Application.IActivityContactReferenceChecker, Dictatia.Api.Contacts.Application.ActivityContactReferenceChecker>();
         services.AddScoped<Dictatia.Api.Customers.Application.ICustomerActorDisplayResolver, CustomerActorDisplayResolver>();
         services.AddSingleton<Dictatia.Api.Customers.Application.CustomerIdempotencyCleanupService>();
         services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<Dictatia.Api.Customers.Application.CustomerIdempotencyCleanupService>());

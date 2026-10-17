@@ -1,0 +1,316 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Dictatia.Api.Activities.Domain;
+using Dictatia.Api.Customers.Application;
+using Dictatia.Api.Customers.Domain;
+using Dictatia.Api.Identity.Domain;
+using Dictatia.Api.Identity.Infrastructure;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+
+namespace Dictatia.Api.Activities.Application;
+
+public interface IActivityContactReferenceChecker
+{
+    Task<IReadOnlySet<Guid>> GetOwnedContactIdsAsync(Guid customerId, IReadOnlyCollection<Guid> contactIds, CancellationToken cancellationToken);
+}
+
+public interface ICustomerActivityReferenceChecker
+{
+    Task<bool> HasActivitiesAsync(Guid customerId, CancellationToken cancellationToken);
+}
+
+public interface IContactActivityReferenceChecker
+{
+    Task<bool> HasActivitiesAsync(Guid contactId, CancellationToken cancellationToken);
+}
+
+public sealed record ActivityCreateResult(Activity? Activity, bool Replayed, Dictionary<string, string[]> Errors, string? ConflictCode)
+{
+    public static ActivityCreateResult Validation(Dictionary<string, string[]> errors) => new(null, false, errors, null);
+    public static ActivityCreateResult Conflict(string code) => new(null, false, [], code);
+    public static ActivityCreateResult Success(Activity activity, bool replayed) => new(activity, replayed, [], null);
+}
+
+public sealed record ActivityMutationResult(Activity? Activity, Dictionary<string, string[]> Errors, string? ConflictCode)
+{
+    public static ActivityMutationResult NotFound => new(null, [], "not_found");
+    public static ActivityMutationResult PreconditionRequired => new(null, [], "precondition_required");
+    public static ActivityMutationResult PreconditionFailed => new(null, [], "precondition_failed");
+    public static ActivityMutationResult Validation(Dictionary<string, string[]> errors) => new(null, errors, null);
+    public static ActivityMutationResult Conflict(string code) => new(null, [], code);
+    public static ActivityMutationResult Success(Activity activity) => new(activity, [], null);
+}
+
+public sealed class ActivityService(
+    DictatiaDbContext db,
+    CustomerService customers,
+    IActivityContactReferenceChecker contactReferences)
+{
+    private const string CreateOperation = "activity.create";
+
+    public async Task<ActivityCreateResult> CreateAsync(
+        Guid customerId,
+        CreateActivityCommand request,
+        CustomerActor actor,
+        string idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        var errors = ValidateValues(request.Type, request.Status, request.StartsAtUtc, request.EndsAtUtc,
+            request.Notes, request.Summary, request.Location, request.ResponsibleUserId, request.ContactIds, out var contacts);
+        if (errors.Count > 0) return ActivityCreateResult.Validation(errors);
+
+        var fingerprint = CanonicalJson.Fingerprint(JsonSerializer.SerializeToDocument(new
+        {
+            type = request.Type.ToString(),
+            status = request.Status.ToString(),
+            startsAtUtc = request.StartsAtUtc,
+            endsAtUtc = request.EndsAtUtc,
+            notes = request.Notes,
+            summary = request.Summary,
+            location = request.Location,
+            responsibleUserId = request.ResponsibleUserId,
+            contactIds = contacts
+        }));
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (await customers.LockCustomerForContactAsync(customerId, cancellationToken) is null)
+            return ActivityCreateResult.Conflict("not_found");
+
+        var now = DateTime.UtcNow;
+        var existing = await db.CustomerCreationOperations.SingleOrDefaultAsync(operation =>
+            operation.ActorKind == actor.Kind && operation.ActorId == actor.Id &&
+            operation.Operation == CreateOperation && operation.TargetCustomerId == customerId &&
+            operation.IdempotencyKey == idempotencyKey, cancellationToken);
+        if (existing is not null && existing.ExpiresAtUtc > now)
+        {
+            if (!string.Equals(existing.RequestFingerprint, fingerprint, StringComparison.Ordinal))
+                return ActivityCreateResult.Conflict("idempotency_conflict");
+            var replay = existing.CustomerId is { } activityId
+                ? await LoadAsync(activityId, customerId, cancellationToken)
+                : null;
+            if (replay is null) return ActivityCreateResult.Conflict("idempotency_conflict");
+            await transaction.CommitAsync(cancellationToken);
+            return ActivityCreateResult.Success(replay, true);
+        }
+
+        if (existing is not null) db.CustomerCreationOperations.Remove(existing);
+        var referenceErrors = await ValidateReferencesAsync(customerId, contacts, request.ResponsibleUserId, null, cancellationToken);
+        if (referenceErrors.Count > 0) return ActivityCreateResult.Validation(referenceErrors);
+
+        var activity = new Activity(customerId, request.Type, request.Status, request.StartsAtUtc,
+            request.EndsAtUtc, request.Notes, request.Summary, request.Location, request.ResponsibleUserId,
+            now, actor.UserId, actor.IntegrationId);
+        db.Activities.Add(activity);
+        foreach (var contactId in contacts)
+            db.ActivityContacts.Add(ActivityContact.ForCustomer(activity.Id, contactId, customerId, customerId));
+        db.CustomerCreationOperations.Add(new CustomerCreationOperation(actor.Kind, actor.Id, CreateOperation,
+            idempotencyKey, fingerprint, activity.Id, customerId, null, now));
+
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return ActivityCreateResult.Success(activity, false);
+        }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return ActivityCreateResult.Conflict("activity_reference_conflict");
+        }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            var replayOperation = await db.CustomerCreationOperations.SingleOrDefaultAsync(operation =>
+                operation.ActorKind == actor.Kind && operation.ActorId == actor.Id && operation.Operation == CreateOperation &&
+                operation.TargetCustomerId == customerId && operation.IdempotencyKey == idempotencyKey, cancellationToken);
+            if (replayOperation is not null && string.Equals(replayOperation.RequestFingerprint, fingerprint, StringComparison.Ordinal) && replayOperation.CustomerId is { } replayId)
+            {
+                var replay = await LoadAsync(replayId, customerId, cancellationToken);
+                if (replay is not null) return ActivityCreateResult.Success(replay, true);
+            }
+            return ActivityCreateResult.Conflict("idempotency_conflict");
+        }
+    }
+
+    public Task<Activity?> GetAsync(Guid customerId, Guid activityId, CancellationToken cancellationToken) =>
+        LoadAsync(activityId, customerId, cancellationToken);
+
+    public async Task<ActivityMutationResult> UpdateAsync(Guid customerId, Guid activityId, JsonObject patch,
+        CustomerActor actor, string? ifMatch, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(ifMatch)) return ActivityMutationResult.PreconditionRequired;
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (await customers.LockCustomerForContactAsync(customerId, cancellationToken) is null)
+            return ActivityMutationResult.NotFound;
+
+        var activity = await db.Activities.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"Activities\" WHERE \"Id\" = {activityId} AND \"CustomerId\" = {customerId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
+        if (activity is null) return ActivityMutationResult.NotFound;
+        await db.Entry(activity).Collection(item => item.Contacts).LoadAsync(cancellationToken);
+        if (!CustomerService.ETagMatches(activity.ConcurrencyToken, ifMatch)) return ActivityMutationResult.PreconditionFailed;
+
+        var values = new ActivityPatchValues(activity);
+        var errors = ApplyPatch(values, patch);
+        if (errors.Count > 0) return ActivityMutationResult.Validation(errors);
+        errors = ValidateValues(values.Type, values.Status, values.StartsAtUtc, values.EndsAtUtc,
+            values.Notes, values.Summary, values.Location, values.ResponsibleUserId, values.ContactIds, out var contacts);
+        if (errors.Count > 0) return ActivityMutationResult.Validation(errors);
+        errors = await ValidateReferencesAsync(customerId, contacts, values.ResponsibleUserId, activity.ResponsibleUserId, cancellationToken);
+        if (errors.Count > 0) return ActivityMutationResult.Validation(errors);
+
+        var changed = !values.EqualsCurrent(activity) || !activity.Contacts.Select(link => link.ContactId).OrderBy(id => id).SequenceEqual(contacts.OrderBy(id => id));
+        if (!changed)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return ActivityMutationResult.Success(activity);
+        }
+
+        activity.ApplyUpdate(values.Type, values.Status, values.StartsAtUtc, values.EndsAtUtc, values.Notes,
+            values.Summary, values.Location, values.ResponsibleUserId, DateTime.UtcNow, actor.UserId, actor.IntegrationId);
+        if (!activity.Contacts.Select(link => link.ContactId).OrderBy(id => id).SequenceEqual(contacts.OrderBy(id => id)))
+        {
+            db.ActivityContacts.RemoveRange(activity.Contacts);
+            foreach (var contactId in contacts)
+                db.ActivityContacts.Add(ActivityContact.ForCustomer(activity.Id, contactId, customerId, customerId));
+        }
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return ActivityMutationResult.Success(activity);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return ActivityMutationResult.PreconditionFailed;
+        }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return ActivityMutationResult.Conflict("activity_reference_conflict");
+        }
+    }
+
+    public async Task<ActivityMutationResult> DeleteAsync(Guid customerId, Guid activityId, string? ifMatch, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(ifMatch)) return ActivityMutationResult.PreconditionRequired;
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (await customers.LockCustomerForContactAsync(customerId, cancellationToken) is null)
+            return ActivityMutationResult.NotFound;
+        var activity = await db.Activities.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"Activities\" WHERE \"Id\" = {activityId} AND \"CustomerId\" = {customerId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
+        if (activity is null) return ActivityMutationResult.NotFound;
+        await db.Entry(activity).Collection(item => item.Contacts).LoadAsync(cancellationToken);
+        if (!CustomerService.ETagMatches(activity.ConcurrencyToken, ifMatch)) return ActivityMutationResult.PreconditionFailed;
+        db.ActivityContacts.RemoveRange(activity.Contacts);
+        db.Activities.Remove(activity);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return ActivityMutationResult.Success(activity);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return ActivityMutationResult.PreconditionFailed;
+        }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return ActivityMutationResult.Conflict("activity_reference_conflict");
+        }
+    }
+
+    private async Task<Activity?> LoadAsync(Guid activityId, Guid customerId, CancellationToken cancellationToken) =>
+        await db.Activities.AsNoTracking().Include(activity => activity.Contacts)
+            .SingleOrDefaultAsync(activity => activity.Id == activityId && activity.CustomerId == customerId, cancellationToken);
+
+    private async Task<Dictionary<string, string[]>> ValidateReferencesAsync(Guid customerId, IReadOnlyList<Guid> contactIds,
+        Guid? responsibleUserId, Guid? currentResponsibleUserId, CancellationToken cancellationToken)
+    {
+        var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        var owned = await contactReferences.GetOwnedContactIdsAsync(customerId, contactIds, cancellationToken);
+        if (owned.Count != contactIds.Count)
+            errors["contactIds"] = ["Every contact must belong to the activity customer."];
+        if (responsibleUserId is { } requested && requested != currentResponsibleUserId &&
+            !await db.Memberships.AsNoTracking().AnyAsync(item => item.UserId == requested && item.IsActive, cancellationToken))
+            errors["responsibleUserId"] = ["The responsible user must be an active member."];
+        return errors;
+    }
+
+    private static Dictionary<string, string[]> ValidateValues(ActivityType type, ActivityStatus status, DateTime startsAtUtc,
+        DateTime? endsAtUtc, string? notes, string? summary, string? location, Guid? responsibleUserId,
+        IReadOnlyList<Guid>? requestedContacts, out IReadOnlyList<Guid> contacts)
+    {
+        var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        contacts = requestedContacts?.ToArray() ?? [];
+        if (!Enum.IsDefined(type)) errors["type"] = ["Type must be VISIT or CALL."];
+        if (!Enum.IsDefined(status)) errors["status"] = ["Status must be PLANNED, COMPLETED or CANCELLED."];
+        if (startsAtUtc == default) errors["startsAtUtc"] = ["StartsAtUtc is required."];
+        if (endsAtUtc is not null && ToUtc(endsAtUtc.Value) < ToUtc(startsAtUtc)) errors["endsAtUtc"] = ["EndsAtUtc cannot precede StartsAtUtc."];
+        if (notes is not null && notes.Length > 20_000) errors["notes"] = ["Notes must not exceed 20000 characters."];
+        if (summary is not null && summary.Length > 2_000) errors["summary"] = ["Summary must not exceed 2000 characters."];
+        if (location is not null && location.Length > 500) errors["location"] = ["Location must not exceed 500 characters."];
+        if (responsibleUserId == Guid.Empty) errors["responsibleUserId"] = ["ResponsibleUserId must be a valid UUID or null."];
+        if (contacts.Count > 100) errors["contactIds"] = ["No more than 100 contacts may be associated."];
+        if (contacts.Any(id => id == Guid.Empty)) errors["contactIds"] = ["Contact IDs must be valid UUIDs."];
+        if (contacts.Count != contacts.Distinct().Count()) errors["contactIds"] = ["Contact IDs must be unique."];
+        return errors;
+    }
+
+    private static Dictionary<string, string[]> ApplyPatch(ActivityPatchValues values, JsonObject patch)
+    {
+        var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        foreach (var item in patch)
+        {
+            try
+            {
+                switch (item.Key)
+                {
+                    case "type": values.Type = ReadEnum<ActivityType>(item.Value, item.Key); break;
+                    case "status": values.Status = ReadEnum<ActivityStatus>(item.Value, item.Key); break;
+                    case "startsAtUtc": values.StartsAtUtc = ReadRequired<DateTime>(item.Value, item.Key); break;
+                    case "endsAtUtc": values.EndsAtUtc = ReadNullable<DateTime>(item.Value, item.Key); break;
+                    case "notes": values.Notes = ReadNullable<string>(item.Value, item.Key); break;
+                    case "summary": values.Summary = ReadNullable<string>(item.Value, item.Key); break;
+                    case "location": values.Location = ReadNullable<string>(item.Value, item.Key); break;
+                    case "responsibleUserId": values.ResponsibleUserId = ReadNullable<Guid>(item.Value, item.Key); break;
+                    case "contactIds": values.ContactIds = ReadRequired<List<Guid>>(item.Value, item.Key); break;
+                    case "customerId": errors[item.Key] = ["CustomerId is immutable."]; break;
+                    default: errors[item.Key] = ["The field is not writable."]; break;
+                }
+            }
+            catch (JsonException) { errors[item.Key] = ["The field has an invalid value."]; }
+        }
+        return errors;
+    }
+
+    private static T ReadRequired<T>(JsonNode? node, string name) => node is null || node.GetValueKind() == System.Text.Json.JsonValueKind.Null
+        ? throw new JsonException(name) : JsonSerializer.Deserialize<T>(node.ToJsonString()) ?? throw new JsonException(name);
+    private static T? ReadNullable<T>(JsonNode? node, string name) => node is null || node.GetValueKind() == System.Text.Json.JsonValueKind.Null ? default : JsonSerializer.Deserialize<T>(node.ToJsonString());
+    private static T ReadEnum<T>(JsonNode? node, string name) where T : struct, Enum
+    {
+        var value = ReadRequired<string>(node, name);
+        return Enum.TryParse<T>(value, false, out var parsed) ? parsed : throw new JsonException(name);
+    }
+    private static DateTime ToUtc(DateTime value) => value.Kind == DateTimeKind.Utc ? value : value.ToUniversalTime();
+
+    public sealed record CreateActivityCommand(ActivityType Type, ActivityStatus Status, DateTime StartsAtUtc, DateTime? EndsAtUtc,
+        string? Notes, string? Summary, string? Location, Guid? ResponsibleUserId, IReadOnlyList<Guid>? ContactIds);
+
+    private sealed class ActivityPatchValues(Activity activity)
+    {
+        public ActivityType Type { get; set; } = activity.Type;
+        public ActivityStatus Status { get; set; } = activity.Status;
+        public DateTime StartsAtUtc { get; set; } = activity.StartsAtUtc;
+        public DateTime? EndsAtUtc { get; set; } = activity.EndsAtUtc;
+        public string? Notes { get; set; } = activity.Notes;
+        public string? Summary { get; set; } = activity.Summary;
+        public string? Location { get; set; } = activity.Location;
+        public Guid? ResponsibleUserId { get; set; } = activity.ResponsibleUserId;
+        public IReadOnlyList<Guid> ContactIds { get; set; } = activity.Contacts.Select(link => link.ContactId).ToArray();
+
+        public bool EqualsCurrent(Activity value) => Type == value.Type && Status == value.Status && StartsAtUtc == value.StartsAtUtc && EndsAtUtc == value.EndsAtUtc &&
+            Notes == value.Notes && Summary == value.Summary && Location == value.Location && ResponsibleUserId == value.ResponsibleUserId;
+    }
+}

@@ -3,6 +3,7 @@ using Dictatia.Api.Identity.Api;
 using Dictatia.Api.Identity.Infrastructure;
 using Dictatia.Api.Customers.Api;
 using Dictatia.Api.Contacts.Api;
+using Dictatia.Api.Activities.Api;
 using Microsoft.OpenApi;
 using Microsoft.AspNetCore.HttpOverrides;
 using System.Globalization;
@@ -147,7 +148,7 @@ builder.Services.AddOpenApi("v1", options =>
             }
         }
 
-        foreach (var operationId in new[] { "createCommercialGroup", "createCustomerContact" })
+        foreach (var operationId in new[] { "createCommercialGroup", "createCustomerContact", "createCustomerActivity" })
         {
             if (FindOperation(document, operationId) is not { } operation) continue;
             AddParameter(operation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String);
@@ -157,14 +158,14 @@ builder.Services.AddOpenApi("v1", options =>
             AddEtag(operation, "200", "201");
         }
 
-        foreach (var operationId in new[] { "updateCommercialGroup", "deleteCommercialGroup", "updateCustomer", "updateCustomerContact", "deleteCustomerContact" })
+        foreach (var operationId in new[] { "updateCommercialGroup", "deleteCommercialGroup", "updateCustomer", "updateCustomerContact", "deleteCustomerContact", "updateCustomerActivity", "deleteCustomerActivity" })
         {
             if (FindOperation(document, operationId) is not { } operation) continue;
             AddParameter(operation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String);
             AddParameter(operation, "If-Match", ParameterLocation.Header, true, JsonSchemaType.String);
         }
 
-        foreach (var operationId in new[] { "getCommercialGroup", "updateCommercialGroup", "getCustomer", "updateCustomer", "getCustomerContact", "updateCustomerContact" })
+        foreach (var operationId in new[] { "getCommercialGroup", "updateCommercialGroup", "getCustomer", "updateCustomer", "getCustomerContact", "updateCustomerContact", "getCustomerActivity", "updateCustomerActivity" })
         {
             if (FindOperation(document, operationId) is { } operation) AddEtag(operation, "200");
         }
@@ -186,15 +187,16 @@ builder.Services.AddOpenApi("v1", options =>
                 maxLength: 100);
         }
 
-        if (FindOperation(document, "createCustomerContact") is { } contactCreate)
+        foreach (var operationId in new[] { "createCustomerContact", "createCustomerActivity" })
         {
-            AddParameter(contactCreate, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String,
+            if (FindOperation(document, operationId) is not { } createOperation) continue;
+            AddParameter(createOperation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String,
                 minLength: 1);
-            AddParameter(contactCreate, "Idempotency-Key", ParameterLocation.Header, true, JsonSchemaType.String,
+            AddParameter(createOperation, "Idempotency-Key", ParameterLocation.Header, true, JsonSchemaType.String,
                 minLength: 16, maxLength: 128);
         }
 
-        foreach (var operationId in new[] { "updateCustomerContact", "deleteCustomerContact" })
+        foreach (var operationId in new[] { "updateCustomerContact", "deleteCustomerContact", "updateCustomerActivity", "deleteCustomerActivity" })
         {
             if (FindOperation(document, operationId) is not { } operation) continue;
             AddParameter(operation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String,
@@ -203,7 +205,7 @@ builder.Services.AddOpenApi("v1", options =>
                 minLength: 1);
         }
 
-        foreach (var operationId in new[] { "listCustomerContacts", "createCustomerContact", "getCustomerContact", "updateCustomerContact", "deleteCustomerContact" })
+        foreach (var operationId in new[] { "listCustomerContacts", "createCustomerContact", "getCustomerContact", "updateCustomerContact", "deleteCustomerContact", "createCustomerActivity", "getCustomerActivity", "updateCustomerActivity", "deleteCustomerActivity" })
         {
             if (FindOperation(document, operationId) is { } operation)
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
@@ -218,6 +220,66 @@ builder.Services.AddOpenApi("v1", options =>
             schema.AdditionalPropertiesAllowed = false;
             if (schema.Properties is { } properties && properties.TryGetValue("email", out var email) && email is OpenApiSchema emailSchema)
                 emailSchema.Format = "email";
+        }
+
+        if (document.Components is { Schemas: { } activitySchemas })
+        {
+            foreach (var schemaName in new[] { "Activity", "CreateActivityRequest", "ActivityMergePatch" })
+            {
+                if (!activitySchemas.TryGetValue(schemaName, out var component) || component is not OpenApiSchema schema || schema.Properties is null)
+                    continue;
+                schema.AdditionalPropertiesAllowed = false;
+                if (schema.Properties.TryGetValue("notes", out var notes) && notes is OpenApiSchema notesSchema) notesSchema.MaxLength = 20_000;
+                if (schema.Properties.TryGetValue("summary", out var summary) && summary is OpenApiSchema summarySchema) summarySchema.MaxLength = 2_000;
+                if (schema.Properties.TryGetValue("location", out var location) && location is OpenApiSchema locationSchema) locationSchema.MaxLength = 500;
+                if (schema.Properties.TryGetValue("contactIds", out var contactIds) && contactIds is OpenApiSchema contactsSchema)
+                {
+                    contactsSchema.MaxItems = 100;
+                    contactsSchema.UniqueItems = true;
+                }
+            }
+
+            if (activitySchemas.TryGetValue("CreateActivityRequest", out var createComponent) && createComponent is OpenApiSchema createSchema)
+            {
+                createSchema.Required = new HashSet<string>(["type", "startsAtUtc"], StringComparer.Ordinal);
+                if (createSchema.Properties is { } properties && properties.TryGetValue("status", out var status) && status is OpenApiSchema statusSchema && statusSchema.OneOf is { } alternatives)
+                {
+                    var reference = alternatives.FirstOrDefault(alternative => alternative is OpenApiSchemaReference);
+                    if (reference is not null)
+                    {
+                        properties["status"] = new OpenApiSchema
+                        {
+                            AllOf = [reference],
+                            Default = JsonValue.Create("PLANNED")
+                        };
+                    }
+                }
+                if (createSchema.Properties is { } createProperties && createProperties.TryGetValue("contactIds", out var createContacts) && createContacts is OpenApiSchema createContactsSchema)
+                    createContactsSchema.Type = JsonSchemaType.Array;
+            }
+
+            if (activitySchemas.TryGetValue("ActivityMergePatch", out var patchComponent) && patchComponent is OpenApiSchema patchSchema)
+            {
+                patchSchema.Required = new HashSet<string>(StringComparer.Ordinal);
+                if (patchSchema.Properties is { } properties)
+                {
+                    foreach (var name in new[] { "type", "status" })
+                    {
+                        if (properties.TryGetValue(name, out var property) && property is OpenApiSchema propertySchema && propertySchema.OneOf is { } alternatives)
+                        {
+                            var reference = alternatives.FirstOrDefault(alternative => alternative is OpenApiSchemaReference);
+                            if (reference is not null) properties[name] = reference;
+                        }
+                    }
+                    properties["startsAtUtc"] = new OpenApiSchema { Type = JsonSchemaType.String, Format = "date-time" };
+                    if (properties.TryGetValue("contactIds", out var contacts) && contacts is OpenApiSchema contactsSchema)
+                    {
+                        contactsSchema.Type = JsonSchemaType.Array;
+                        contactsSchema.MaxItems = 100;
+                        contactsSchema.UniqueItems = true;
+                    }
+                }
+            }
         }
 
         if (document.Components is { Schemas: { } problemSchemas } &&
@@ -361,6 +423,7 @@ app.MapIntegrationEndpoints();
 app.MapCustomerEndpoints();
 app.MapCommercialGroupEndpoints();
 app.MapContactEndpoints();
+app.MapActivityEndpoints();
 
 if (app.Environment.IsEnvironment("Testing"))
 {

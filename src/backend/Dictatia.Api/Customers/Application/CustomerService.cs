@@ -1,4 +1,5 @@
 using System.Net.Mail;
+using Dictatia.Api.Activities.Application;
 using Dictatia.Api.Customers.Domain;
 using Dictatia.Api.Identity.Infrastructure;
 using Microsoft.EntityFrameworkCore;
@@ -15,7 +16,7 @@ public interface ICustomerContactReferenceChecker
     Task<bool> HasContactsAsync(Guid customerId, CancellationToken cancellationToken);
 }
 
-public sealed class CustomerService(DictatiaDbContext db, ICustomerContactReferenceChecker contactReferences)
+public sealed class CustomerService(DictatiaDbContext db, ICustomerContactReferenceChecker contactReferences, ICustomerActivityReferenceChecker activityReferences)
 {
     public async Task<(CustomerCreateResult? Result, Dictionary<string, string[]> Errors, string? ConflictCode)> CreateAsync(
         CreateCustomerCommand request,
@@ -291,6 +292,8 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
 
         if (await contactReferences.HasContactsAsync(customerId, cancellationToken))
             return CustomerDeletionResult.ContactReferenceConflict;
+        if (await activityReferences.HasActivitiesAsync(customerId, cancellationToken))
+            return CustomerDeletionResult.ActivityReferenceConflict;
 
         db.CustomerDeletionAudits.Add(new CustomerDeletionAudit(
             customer.Id,
@@ -564,4 +567,5 @@ public readonly record struct CustomerDeletionResult(string? ConflictCode)
     public static CustomerDeletionResult PreconditionFailed => new("precondition_failed");
     public static CustomerDeletionResult ProtectedReferenceConflict => new("customer_protected_reference_conflict");
     public static CustomerDeletionResult ContactReferenceConflict => new("customer_has_contacts");
+    public static CustomerDeletionResult ActivityReferenceConflict => new("customer_has_activities");
 }

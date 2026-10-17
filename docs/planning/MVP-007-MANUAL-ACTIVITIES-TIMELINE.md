@@ -1,6 +1,6 @@
 # MVP-007 - Manual Activities and Timeline
 
-**Status:** `READY - Slice 1 domain/persistence implemented; HTTP runtime not implemented`
+**Status:** `READY - Slice 2 CRUD/security implemented; Slice 3 timeline and Slice 4 release review pending`
 **Scope:** MVP-007 only
 **Depends on:** MVP-006 Shared Contacts (`DONE`)
 **Owner module:** Activities, with narrow Customers and Contacts application contracts
@@ -9,10 +9,11 @@
 This document consolidates the approved functional and contract decisions for
 manual commercial activities and the cross-customer timeline. The explicit
 human approval of the transition moves MVP-007 to `READY`. The explicit Slice
-1 implementation task has now added the domain and persistence foundation;
-HTTP endpoints and the remaining slices are still unavailable. The
-authoritative OpenAPI document stages the reviewed contract; those paths remain
-unavailable until runtime implementation and contract/runtime reconciliation.
+1 and Slice 2 implementation tasks have now added the domain, persistence and
+nested CRUD/security foundation. Timeline collection reads and the remaining
+release work are still unavailable. The authoritative OpenAPI document stages
+the full reviewed contract; only the Slice 2 detail/mutation subset is runtime
+available until Slice 3 and contract/runtime reconciliation are complete.
 
 ## 1. Planning evidence and governance
 
@@ -481,6 +482,11 @@ slice.
 
 ### Slice 2 - CRUD, references and security
 
+**Status:** Implemented; pending human review. The nested create, detail,
+update and delete operations are runtime-available. The two collection GET
+operations and all timeline query capabilities remain intentionally deferred
+to Slice 3.
+
 **Objective:** deliver the complete nested Activity lifecycle with shared
 authorization, idempotent creation and optimistic concurrency.
 
@@ -493,7 +499,7 @@ Bearer-vs-cookie precedence.
 
 **Endpoints and schemas:**
 
-- `GET|POST /api/v1/customers/{customerId}/activities`;
+- `POST /api/v1/customers/{customerId}/activities`;
 - `GET|PATCH|DELETE /api/v1/customers/{customerId}/activities/{activityId}`;
 - `CreateActivityRequest`, `ActivityMergePatch` and `Activity`;
 - `Idempotency-Key` for POST, `ETag` on reads/mutations and required
@@ -522,6 +528,23 @@ the route Customer, Activity and every Contact, not inferred from labels or
 creator attribution. The slice finishes when all nested lifecycle paths pass
 the contract and PostgreSQL integration matrix without exposing PII or SQL
 constraint text.
+
+**Implementation record:** `Activities/Application/ActivityService.cs` owns
+the transaction boundary, contact-reference validation and idempotent create;
+`Activities/Api/ActivityEndpoints.cs` maps cookie and Bearer authorization,
+CSRF, Problem Details and strong ETags. Activity references reuse the existing
+Customers idempotency operation store with the `activity.create` operation
+scope. Composite `ActivityContact` foreign keys remain the final
+cross-customer integrity guarantee. Customer and Contact deletion checks now
+return `customer_has_activities` and `contact_has_activities` without
+cascading links. Runtime OpenAPI metadata is reconciled for the implemented
+mutation/detail operations; collection GET operations are deliberately not
+mapped until Slice 3. Activity scalar and Contact-association changes share
+the same persisted `ConcurrencyToken`: contact-only replacements rotate the
+strong ETag in the Activity transaction, and stale updates or deletes are
+rejected without partial changes. PostgreSQL integration coverage exercises
+exclusive replacement, concurrent Member updates, scalar/contact ordering and
+stale mixed-patch atomicity.
 
 ### Slice 3 - Timeline queries and cursor consistency
 
@@ -744,7 +767,7 @@ While the remaining slices have not started:
 - this document remains the scope and acceptance baseline;
 - the authoritative OpenAPI document stages the reviewed contract but is not
   runtime-available;
-- the Slice 1 migration exists, while no Activity runtime endpoint exists;
-- Slice 2, Slice 3 and Slice 4 have not started;
+- the Slice 1 migration and Slice 2 runtime mutation/detail endpoints exist;
+- Slice 3 and Slice 4 have not started;
 - MVP-007.1 and the Dashboard remain future planning items;
 - MVP-007 remains `READY`.

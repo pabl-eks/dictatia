@@ -391,7 +391,7 @@ public static class IntegrationEndpoints
         var values = permissions.Where(permission => !string.IsNullOrWhiteSpace(permission)).ToArray();
         return values.Length is >= 1 and <= 8 &&
                values.Distinct(StringComparer.Ordinal).Count() == values.Length &&
-               values.All(permission => permission is IntegrationPermissions.SelfRead or IntegrationPermissions.CustomersRead or IntegrationPermissions.CustomersWrite or IntegrationPermissions.ContactsRead or IntegrationPermissions.ContactsWrite);
+            values.All(permission => permission is IntegrationPermissions.SelfRead or IntegrationPermissions.CustomersRead or IntegrationPermissions.CustomersWrite or IntegrationPermissions.ContactsRead or IntegrationPermissions.ContactsWrite or IntegrationPermissions.ActivitiesRead or IntegrationPermissions.ActivitiesWrite);
     }
 
     private static bool TryGetIdempotencyKey(HttpContext context, out string key)

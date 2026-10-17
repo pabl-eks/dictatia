@@ -1,6 +1,7 @@
 using System.Net.Mail;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Dictatia.Api.Activities.Application;
 using Dictatia.Api.Contacts.Domain;
 using Dictatia.Api.Customers.Application;
 using Dictatia.Api.Customers.Domain;
@@ -38,7 +39,7 @@ public sealed record ContactMutationResult(
     public static ContactMutationResult Success(Contact contact) => new(contact, [], null);
 }
 
-public sealed class ContactService(DictatiaDbContext db, CustomerService customers)
+public sealed class ContactService(DictatiaDbContext db, CustomerService customers, IContactActivityReferenceChecker activityReferences)
 {
     private const string CreateOperation = "contact.create";
 
@@ -183,6 +184,7 @@ public sealed class ContactService(DictatiaDbContext db, CustomerService custome
         var contact = await db.Contacts.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"Contacts\" WHERE \"Id\" = {contactId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
         if (contact is null || contact.CustomerId != customerId) return ContactMutationResult.NotFound;
         if (!CustomerService.ETagMatches(contact.ConcurrencyToken, ifMatch)) return ContactMutationResult.PreconditionFailed;
+        if (await activityReferences.HasActivitiesAsync(contactId, cancellationToken)) return ContactMutationResult.Conflict("contact_has_activities");
         db.Contacts.Remove(contact);
         try
         {
@@ -198,7 +200,7 @@ public sealed class ContactService(DictatiaDbContext db, CustomerService custome
         catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
         {
             await transaction.RollbackAsync(cancellationToken);
-            return ContactMutationResult.Conflict("contact_reference_conflict");
+            return ContactMutationResult.Conflict("contact_has_activities");
         }
     }
 
