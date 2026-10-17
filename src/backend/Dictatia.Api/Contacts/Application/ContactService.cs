@@ -1,4 +1,5 @@
 using System.Net.Mail;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dictatia.Api.Contacts.Domain;
 using Dictatia.Api.Customers.Application;
@@ -49,11 +50,17 @@ public sealed class ContactService(DictatiaDbContext db, CustomerService custome
         string? phone,
         CustomerActor actor,
         string idempotencyKey,
-        string fingerprint,
         CancellationToken cancellationToken)
     {
         var errors = Validate(name, role, email, phone, out var normalized);
         if (errors.Count > 0) return ContactCreateResult.Validation(errors);
+        var normalizedFingerprint = CanonicalJson.Fingerprint(JsonSerializer.SerializeToDocument(new
+        {
+            name = normalized.Name,
+            role = normalized.Role,
+            email = normalized.Email,
+            phone = normalized.Phone
+        }));
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var customer = await customers.LockCustomerForContactAsync(customerId, cancellationToken);
@@ -66,7 +73,7 @@ public sealed class ContactService(DictatiaDbContext db, CustomerService custome
             operation.IdempotencyKey == idempotencyKey, cancellationToken);
         if (existing is not null && existing.ExpiresAtUtc > now)
         {
-            if (!string.Equals(existing.RequestFingerprint, fingerprint, StringComparison.Ordinal))
+            if (!string.Equals(existing.RequestFingerprint, normalizedFingerprint, StringComparison.Ordinal))
                 return ContactCreateResult.Conflict("idempotency_conflict");
 
             var replay = existing.CustomerId is { } contactId
@@ -82,7 +89,7 @@ public sealed class ContactService(DictatiaDbContext db, CustomerService custome
             now, actor.UserId, actor.IntegrationId);
         db.Contacts.Add(contact);
         db.CustomerCreationOperations.Add(new CustomerCreationOperation(
-            actor.Kind, actor.Id, CreateOperation, idempotencyKey, fingerprint, contact.Id, customerId, null, now));
+            actor.Kind, actor.Id, CreateOperation, idempotencyKey, normalizedFingerprint, contact.Id, customerId, null, now));
         try
         {
             await db.SaveChangesAsync(cancellationToken);
@@ -96,7 +103,7 @@ public sealed class ContactService(DictatiaDbContext db, CustomerService custome
                 operation.ActorKind == actor.Kind && operation.ActorId == actor.Id &&
                 operation.Operation == CreateOperation && operation.TargetCustomerId == customerId &&
                 operation.IdempotencyKey == idempotencyKey, cancellationToken);
-            if (replayOperation is not null && string.Equals(replayOperation.RequestFingerprint, fingerprint, StringComparison.Ordinal) && replayOperation.CustomerId is { } replayId)
+            if (replayOperation is not null && string.Equals(replayOperation.RequestFingerprint, normalizedFingerprint, StringComparison.Ordinal) && replayOperation.CustomerId is { } replayId)
             {
                 var replay = await db.Contacts.SingleOrDefaultAsync(item => item.Id == replayId && item.CustomerId == customerId, cancellationToken);
                 if (replay is not null) return ContactCreateResult.Created(replay, true);

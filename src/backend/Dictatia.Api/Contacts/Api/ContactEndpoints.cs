@@ -32,17 +32,18 @@ public static class ContactEndpoints
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
         contacts.MapPost("", Create).WithName("createCustomerContact")
             .Accepts<CreateContactRequest>("application/json")
-            .Produces<ContactResponse>(StatusCodes.Status201Created).Produces<ContactResponse>(StatusCodes.Status200OK)
+            .Produces<Contact>(StatusCodes.Status201Created).Produces<Contact>(StatusCodes.Status200OK)
             .ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status413PayloadTooLarge).ProducesProblem(StatusCodes.Status422UnprocessableEntity)
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
         contacts.MapGet("/{contactId:guid}", Get).WithName("getCustomerContact")
-            .Produces<ContactResponse>()
+            .Produces<Contact>()
             .ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden)
             .ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status429TooManyRequests);
         contacts.MapPatch("/{contactId:guid}", Patch).WithName("updateCustomerContact")
-            .Accepts<JsonObject>("application/merge-patch+json").Produces<ContactResponse>()
+            .Accepts<ContactMergePatch>("application/merge-patch+json").Produces<Contact>()
             .ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict).ProducesProblem(StatusCodes.Status412PreconditionFailed)
@@ -86,7 +87,7 @@ public static class ContactEndpoints
         catch (JsonException) { return await Problem(context, StatusCodes.Status400BadRequest, "Bad Request", "invalid_json"); }
         if (request is null) return await Problem(context, StatusCodes.Status400BadRequest, "Bad Request", "invalid_json");
         var result = await service.CreateAsync(customerId, request.Name, request.Role, request.Email, request.Phone,
-            actor, key, CanonicalJson.Fingerprint(document), cancellationToken);
+            actor, key, cancellationToken);
         if (result.Errors.Count > 0) return await Validation(context, result.Errors);
         if (result.ConflictCode is not null) return await HandleConflict(context, result.ConflictCode);
         var contact = result.Contact!;
@@ -247,7 +248,7 @@ public static class ContactEndpoints
         _ => Problem(context, StatusCodes.Status409Conflict, "Contact Conflict", code)
     };
 
-    private static ContactResponse ToResponse(Contact contact) => new(contact.Id, contact.CustomerId, contact.Name,
+    private static Contact ToResponse(Dictatia.Api.Contacts.Domain.Contact contact) => new(contact.Id, contact.CustomerId, contact.Name,
         contact.Role, contact.Email, contact.Phone, contact.CreatedAtUtc, contact.UpdatedAtUtc,
         contact.CreatedByUserId, contact.CreatedByIntegrationId, contact.UpdatedByUserId, contact.UpdatedByIntegrationId);
 }

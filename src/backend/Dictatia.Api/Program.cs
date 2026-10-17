@@ -5,6 +5,8 @@ using Dictatia.Api.Customers.Api;
 using Dictatia.Api.Contacts.Api;
 using Microsoft.OpenApi;
 using Microsoft.AspNetCore.HttpOverrides;
+using System.Globalization;
+using System.Text.Json.Nodes;
 using System.Net;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -36,26 +38,50 @@ builder.Services.AddOpenApi("v1", options =>
                 .SelectMany(pathItem => pathItem.Operations is null ? Enumerable.Empty<OpenApiOperation>() : pathItem.Operations.Values)
                 .FirstOrDefault(operation => operation.OperationId == operationId);
 
-        static void AddParameter(OpenApiOperation operation, string name, ParameterLocation location, bool required, JsonSchemaType type, string? format = null)
+        static void AddParameter(OpenApiOperation operation, string name, ParameterLocation location, bool required,
+            JsonSchemaType type, string? format = null, decimal? minimum = null, decimal? maximum = null,
+            int? minLength = null, int? maxLength = null, object? defaultValue = null)
         {
             operation.Parameters ??= [];
-            if (operation.Parameters.Any(parameter => parameter.Name == name && parameter.In == location)) return;
-            operation.Parameters.Add(new OpenApiParameter
+            var existing = operation.Parameters.FirstOrDefault(item => item.Name == name && item.In == location);
+            if (existing is not null && existing is not OpenApiParameter)
+                return;
+
+            var parameter = existing as OpenApiParameter;
+            if (parameter is null)
             {
-                Name = name,
-                In = location,
-                Required = required,
-                Schema = new OpenApiSchema { Type = type, Format = format }
-            });
+                parameter = new OpenApiParameter { Name = name, In = location, Required = required };
+                operation.Parameters.Add(parameter);
+            }
+
+            parameter.Required = required;
+            var schema = parameter.Schema as OpenApiSchema ?? new OpenApiSchema();
+            schema.Type = type;
+            schema.Format = format;
+            schema.Minimum = minimum?.ToString(CultureInfo.InvariantCulture);
+            schema.Maximum = maximum?.ToString(CultureInfo.InvariantCulture);
+            schema.MinLength = minLength;
+            schema.MaxLength = maxLength;
+            schema.Default = defaultValue is null ? null : JsonValue.Create(defaultValue);
+            parameter.Schema = schema;
         }
 
-        static void AddResponseHeader(OpenApiOperation operation, string status, string name, string? format = null)
+        static void AddResponseHeader(OpenApiOperation operation, string status, string name, string? format = null,
+            JsonSchemaType type = JsonSchemaType.String, decimal? minimum = null)
         {
             if (operation.Responses is null || !operation.Responses.TryGetValue(status, out var response)) return;
             if (response.Headers is null && response is OpenApiResponse concreteResponse)
                 concreteResponse.Headers = new Dictionary<string, IOpenApiHeader>();
             if (response.Headers is null) return;
-            response.Headers[name] = new OpenApiHeader { Schema = new OpenApiSchema { Type = JsonSchemaType.String, Format = format } };
+            response.Headers[name] = new OpenApiHeader
+            {
+                Schema = new OpenApiSchema
+                {
+                    Type = type,
+                    Format = format,
+                    Minimum = minimum?.ToString(CultureInfo.InvariantCulture)
+                }
+            };
         }
 
         static void AddEtag(OpenApiOperation operation, params string[] statuses)
@@ -152,9 +178,66 @@ builder.Services.AddOpenApi("v1", options =>
 
         if (FindOperation(document, "listCustomerContacts") is { } contactList)
         {
-            AddParameter(contactList, "page", ParameterLocation.Query, false, JsonSchemaType.Integer);
-            AddParameter(contactList, "pageSize", ParameterLocation.Query, false, JsonSchemaType.Integer);
-            AddParameter(contactList, "q", ParameterLocation.Query, false, JsonSchemaType.String);
+            AddParameter(contactList, "page", ParameterLocation.Query, false, JsonSchemaType.Integer,
+                minimum: 1, defaultValue: 1);
+            AddParameter(contactList, "pageSize", ParameterLocation.Query, false, JsonSchemaType.Integer,
+                minimum: 1, maximum: 100, defaultValue: 25);
+            AddParameter(contactList, "q", ParameterLocation.Query, false, JsonSchemaType.String,
+                maxLength: 100);
+        }
+
+        if (FindOperation(document, "createCustomerContact") is { } contactCreate)
+        {
+            AddParameter(contactCreate, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String,
+                minLength: 1);
+            AddParameter(contactCreate, "Idempotency-Key", ParameterLocation.Header, true, JsonSchemaType.String,
+                minLength: 16, maxLength: 128);
+        }
+
+        foreach (var operationId in new[] { "updateCustomerContact", "deleteCustomerContact" })
+        {
+            if (FindOperation(document, operationId) is not { } operation) continue;
+            AddParameter(operation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String,
+                minLength: 1);
+            AddParameter(operation, "If-Match", ParameterLocation.Header, true, JsonSchemaType.String,
+                minLength: 1);
+        }
+
+        foreach (var operationId in new[] { "listCustomerContacts", "createCustomerContact", "getCustomerContact", "updateCustomerContact", "deleteCustomerContact" })
+        {
+            if (FindOperation(document, operationId) is { } operation)
+                AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
+        }
+
+        foreach (var schemaName in new[] { "CreateContactRequest", "Contact", "ContactMergePatch" })
+        {
+            if (document.Components is not { Schemas: { } schemas } ||
+                !schemas.TryGetValue(schemaName, out var component) || component is not OpenApiSchema schema)
+                continue;
+
+            schema.AdditionalPropertiesAllowed = false;
+            if (schema.Properties is { } properties && properties.TryGetValue("email", out var email) && email is OpenApiSchema emailSchema)
+                emailSchema.Format = "email";
+        }
+
+        if (document.Components is { Schemas: { } problemSchemas } &&
+            problemSchemas.TryGetValue("ProblemDetails", out var problemComponent) && problemComponent is OpenApiSchema problemDetails)
+        {
+            if (problemDetails.Properties is { } properties)
+            {
+                properties["type"] = new OpenApiSchema { Type = JsonSchemaType.String, Format = "uri-reference" };
+                properties["title"] = new OpenApiSchema { Type = JsonSchemaType.String };
+                properties["status"] = new OpenApiSchema { Type = JsonSchemaType.Integer, Format = "int32" };
+                properties["detail"] = new OpenApiSchema { Type = JsonSchemaType.String };
+                properties["instance"] = new OpenApiSchema { Type = JsonSchemaType.String, Format = "uri-reference" };
+                properties["code"] = new OpenApiSchema { Type = JsonSchemaType.String };
+                properties["correlationId"] = new OpenApiSchema { Type = JsonSchemaType.String };
+            }
+
+            problemDetails.Required = new HashSet<string>(StringComparer.Ordinal)
+            {
+                "type", "title", "status", "correlationId"
+            };
         }
 
         if (FindOperation(document, "listCustomers") is { } customerList)

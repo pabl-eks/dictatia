@@ -186,8 +186,8 @@ permission values. It defines:
 The five paths are now runtime-available through the Contacts API and are
 backed by the additive Contacts migration. The generated runtime document was
 checked for the nested paths, operation IDs, security alternatives and
-conditional headers; the release review must still complete the full
-runtime-vs-authoritative comparison.
+conditional headers, and the complete runtime-vs-authoritative comparison is
+recorded in the release-review evidence below.
 
 ## 5. Architecture and persistence
 
@@ -249,8 +249,8 @@ includes:
 
 The implementation adds the required unit, contract, PostgreSQL integration
 and frontend regression coverage. Full build, runtime and integration results
-are recorded during the release review; PostgreSQL/Testcontainers checks remain
-environment-dependent when Docker is unavailable.
+are recorded in the release-review evidence below; PostgreSQL/Testcontainers
+checks remain environment-dependent when Docker is unavailable.
 
 ## 9. Definition of Ready evaluation
 
@@ -259,9 +259,9 @@ approved decisions, the consolidated plan, the updated specification and the
 staged OpenAPI surface. No functional blocker remains in this task.
 
 The explicit human approval moved MVP-006 to `READY`. Implementation is now
-complete within the single-increment scope; a future release review must still
-prove contract/runtime parity and approve the increment before it can move to
-`DONE`.
+complete within the single-increment scope, and contract/runtime parity has
+been verified; human release review and approval are still required before it
+can move to `DONE`.
 
 ## 10. Documentation impact
 
@@ -273,12 +273,13 @@ The following documents are synchronized with the approved decisions:
 - `ARCHITECTURE.md` — Contacts ownership, permissions and restrictive
   customer-reference boundary;
 - `docs/planning/DECISIONS.md` — contact decision and staged-contract note;
-- `contracts/openapi/dictatia-v1.yaml` — authoritative v1 contract, unchanged
-  by the implementation.
+- `contracts/openapi/dictatia-v1.yaml` — authoritative v1 contract, with only
+  the Contacts metadata corrections recorded in the release evidence below.
 
 The implementation adds the Contacts domain/application/API, additive EF
 migration, authorization and idempotency integration, Contacts tab and
-regression tests. The approved OpenAPI contract remains unchanged.
+regression tests. The approved OpenAPI behavior remains unchanged; only the
+Contacts metadata needed for runtime parity was corrected.
 
 ## 11. Implementation evidence
 
@@ -292,3 +293,23 @@ regression tests. The approved OpenAPI contract remains unchanged.
 - Automated coverage: Contact domain tests, OpenAPI contract assertions,
   integration tests for CRUD/idempotency/authorization/migration behavior and
   Vitest coverage for lifecycle and dirty-draft navigation.
+
+## 12. Release review evidence (2026-10-17)
+
+The implementation was revalidated from source without changing the approved
+behavior or migration. `dotnet restore` and Release build completed with zero
+warnings or errors; `dotnet format --verify-no-changes` passed; 52 unit tests,
+10 contract tests and 103 PostgreSQL/Testcontainers integration tests passed.
+Redocly validated the authoritative OpenAPI document. The generated runtime
+OpenAPI was compared for the Contacts paths, operation IDs, parameters,
+headers, security alternatives, response codes and schemas. That comparison
+found and corrected the Contacts contract/runtime metadata mismatches: response
+DTOs now generate the approved `Contact` schema (and no `ContactResponse`
+component), the contact `If-Match` header is required, rate-limit responses
+declare `Retry-After`, and list integer formats match the generated runtime.
+These corrections preserve the approved behavior and do not add operations.
+
+The frontend checks also passed from source: 81 Vitest tests, TypeScript lint
+and the production Vite build. `git diff --check` is clean apart from the
+repository's existing LF-to-CRLF advisory messages. MVP-006 remains `READY`;
+human review and PR approval are still required before `DONE`.

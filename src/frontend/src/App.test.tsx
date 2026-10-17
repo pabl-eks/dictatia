@@ -649,6 +649,7 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
     await screen.getByRole('tab', { name: /Addresses 0/ }).click()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Addresses' })).toBeInTheDocument())
+    expect(screen.queryByRole('navigation', { name: 'Address pagination' })).not.toBeInTheDocument()
 
     expect(screen.queryByLabelText('Label *')).not.toBeInTheDocument()
     const addAddressButton = screen.getByRole('button', { name: 'Add address' })
@@ -1287,11 +1288,76 @@ describe('App', () => {
     await screen.getByRole('button', { name: 'Integrations' }).click()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Integrations' })).toBeInTheDocument())
     expect(screen.queryByRole('heading', { name: 'Users' })).not.toBeInTheDocument()
+    const navigationIcons = [['Customers', 'users'], ['Commercial Groups', 'network'], ['Users', 'user-cog'], ['Invitations', 'mail'], ['Integrations', 'plug']] as const
+    for (const [label, icon] of navigationIcons) {
+      const button = screen.getByRole('button', { name: label })
+      expect(button).toHaveAttribute('title', label)
+      const svg = button.querySelector(`[data-nav-icon="${icon}"]`)
+      expect(svg).not.toBeNull()
+      expect(svg).toHaveAttribute('width', '20')
+      expect(svg).toHaveAttribute('height', '20')
+      expect(svg).toHaveAttribute('stroke-width', '1.75')
+    }
+    expect(screen.getByRole('button', { name: 'Integrations' })).toHaveClass('active')
     await screen.getByRole('button', { name: 'Collapse navigation' }).click()
     expect(document.querySelector('.app-shell')).toHaveClass('sidebar-collapsed')
+    expect(screen.getByRole('button', { name: 'Integrations' })).toHaveClass('active')
+    for (const [label, icon] of navigationIcons) {
+      const button = screen.getByRole('button', { name: label })
+      expect(button).toHaveAttribute('title', label)
+      const svg = button.querySelector(`[data-nav-icon="${icon}"]`)
+      expect(svg).not.toBeNull()
+      expect(svg).toHaveAttribute('width', '20')
+      expect(svg).toHaveAttribute('height', '20')
+      expect(svg).toHaveAttribute('stroke-width', '1.75')
+    }
     window.history.back()
     window.dispatchEvent(new PopStateEvent('popstate'))
     await waitFor(() => expect(window.location.pathname).toBe('/admin/users'))
+    expect(screen.getByRole('button', { name: 'Users' })).toHaveClass('active')
+  })
+
+  it('keeps password and sign-out actions accessible when the sidebar is collapsed', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-session-action' }), { status: 200 })
+      if (path === '/api/v1/auth/logout' && init?.method === 'POST') return new Response(null, { status: 204 })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Member' })).toBeInTheDocument())
+    const sessionIcons = [['Change password', 'key-round'], ['Sign out', 'log-out']] as const
+    for (const [label, icon] of sessionIcons) {
+      const button = screen.getByRole('button', { name: label })
+      expect(button).toHaveAttribute('aria-label', label)
+      expect(button).toHaveAttribute('title', label)
+      expect(button.querySelector(`[data-nav-icon="${icon}"]`)).not.toBeNull()
+      expect(button.querySelector('.nav-item-label')).toHaveTextContent(label)
+    }
+
+    await screen.getByRole('button', { name: 'Collapse navigation' }).click()
+    expect(document.querySelector('.app-shell')).toHaveClass('sidebar-collapsed')
+    for (const [label, icon] of sessionIcons) {
+      const button = screen.getByRole('button', { name: label })
+      expect(button).toHaveAttribute('title', label)
+      const svg = button.querySelector(`[data-nav-icon="${icon}"]`)
+      expect(svg).not.toBeNull()
+      expect(svg).toHaveAttribute('width', '20')
+      expect(svg).toHaveAttribute('height', '20')
+      expect(svg).toHaveAttribute('stroke-width', '1.75')
+    }
+
+    await screen.getByRole('button', { name: 'Change password' }).click()
+    expect(screen.getByRole('heading', { name: 'Change your password' })).toBeInTheDocument()
+    await screen.getByRole('button', { name: 'Back' }).click()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Member' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Sign out' }).click()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in to Dictatia' })).toBeInTheDocument())
+    expect(fetchMock.mock.calls.some(([input, init]) => String(input) === '/api/v1/auth/logout' && init?.method === 'POST')).toBe(true)
   })
 
   it.each(['MEMBER', 'ADMIN'] as const)('opens Commercial Groups for %s users', async role => {
@@ -1310,6 +1376,7 @@ describe('App', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Commercial Groups' })).toBeInTheDocument())
     await waitFor(() => expect(screen.getByText('Retail')).toBeInTheDocument())
+    expect(screen.getByLabelText('Search commercial groups').parentElement?.parentElement).toHaveClass('customer-filters', 'commercial-group-search')
     expect(screen.getByRole('button', { name: 'Commercial Groups' })).toHaveAttribute('aria-current', 'page')
   })
 
@@ -1340,6 +1407,7 @@ describe('App', () => {
     window.history.replaceState({}, '', '/commercial-groups')
     render(<App />)
     await waitFor(() => expect(screen.getByText('Retail')).toBeInTheDocument())
+    expect(screen.queryByRole('navigation', { name: 'Commercial groups pagination' })).not.toBeInTheDocument()
 
     await screen.getByRole('button', { name: 'New commercial group' }).click()
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Wholesale' } })
@@ -1360,6 +1428,106 @@ describe('App', () => {
 
     const patchCall = fetchMock.mock.calls.find(([input, request]) => String(input) === '/api/v1/commercial-groups/' + groupId && request?.method === 'PATCH')
     expect((patchCall?.[1] as RequestInit).headers).toEqual({ 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': 'csrf-group', 'If-Match': '"group-etag-1"' })
+  })
+
+  it('blocks all Commercial Groups navigation immediately and protects dirty cancellation', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([group, secondGroup], 26)
+      throw new Error('Unexpected request: ' + path)
+    })
+
+    window.history.replaceState({}, '', '/commercial-groups')
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Retail')).toBeInTheDocument())
+
+    await screen.getByRole('button', { name: 'New commercial group' }).click()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'New commercial group' })).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Commercial Groups' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Customers' })).toHaveAttribute('title', 'Finish editing the commercial group to continue.')
+    expect(screen.getByRole('textbox', { name: 'Search commercial groups' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+    expect(screen.getAllByRole('button', { name: 'Edit' })[0]).toBeDisabled()
+    expect(screen.getAllByRole('button', { name: 'Delete' })[0]).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save group' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).not.toBeDisabled()
+
+    window.history.pushState({}, '', '/customers')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect(window.location.pathname).toBe('/commercial-groups')
+    await waitFor(() => expect(screen.getByText('Finish editing the commercial group to continue.')).toBeInTheDocument())
+
+    await screen.getByRole('button', { name: 'Cancel' }).click()
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'New commercial group' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled())
+
+    await screen.getByRole('button', { name: 'New commercial group' }).click()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Draft group' } })
+    await screen.getByRole('button', { name: 'Cancel' }).click()
+    const discardDialog = screen.getByRole('dialog', { name: 'Discard unsaved commercial group changes?' })
+    expect(screen.getByLabelText('Name')).toHaveValue('Draft group')
+    await within(discardDialog).getByRole('button', { name: 'Cancel' }).click()
+    expect(screen.getByLabelText('Name')).toHaveValue('Draft group')
+    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
+    await screen.getByRole('button', { name: 'Cancel' }).click()
+    await screen.getByRole('button', { name: 'Discard changes' }).click()
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'New commercial group' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled())
+  })
+
+  it('keeps Commercial Groups blocked during edit and pending or failed saves', async () => {
+    let resolveDetail: (response: Response) => void = (_response: Response) => { throw new Error('The group detail request was not captured.') }
+    let resolvePatch: (response: Response) => void = (_response: Response) => { throw new Error('The pending PATCH was not captured.') }
+    let patchAttempts = 0
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse()
+      if (path === '/api/v1/commercial-groups/' + groupId && (!init || init.method === undefined)) return new Promise<Response>(resolve => { resolveDetail = resolve })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-group-edit' }), { status: 200 })
+      if (path === '/api/v1/commercial-groups/' + groupId && init?.method === 'PATCH') {
+        patchAttempts += 1
+        if (patchAttempts === 1) return new Promise<Response>(resolve => { resolvePatch = resolve })
+        return new Response(JSON.stringify({ ...group, name: 'Retail updated' }), { status: 200, headers: { ETag: '"group-edit-etag-2"' } })
+      }
+      throw new Error('Unexpected request: ' + path)
+    })
+
+    window.history.replaceState({}, '', '/commercial-groups')
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Retail')).toBeInTheDocument())
+    await within(screen.getByText('Retail').closest('li')!).getByRole('button', { name: 'Edit' }).click()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Edit commercial group' })).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
+    expect(screen.getByRole('textbox', { name: 'Search commercial groups' })).toBeDisabled()
+    resolveDetail(new Response(JSON.stringify(group), { status: 200, headers: { ETag: '"group-edit-etag"' } }))
+    await waitFor(() => expect(screen.getByDisplayValue('Retail')).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
+    expect(screen.getByRole('textbox', { name: 'Search commercial groups' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).not.toBeDisabled()
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Retail pending' } })
+    await screen.getByRole('button', { name: 'Save group' }).click()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled())
+    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    resolvePatch(new Response(JSON.stringify({ code: 'commercial_group_name_conflict', title: 'Conflict' }), { status: 409, headers: { 'Content-Type': 'application/problem+json' } }))
+    await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument())
+    expect(screen.getByDisplayValue('Retail pending')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
+
+    await screen.getByRole('button', { name: 'Save group' }).click()
+    await waitFor(() => expect(patchAttempts).toBe(2))
+    await waitFor(() => expect(screen.queryByDisplayValue('Retail pending')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled())
+    expect(fetchMock.mock.calls.some(([input, request]) => String(input) === '/api/v1/commercial-groups/' + groupId && request?.method === 'PATCH')).toBe(true)
   })
 
   it('uses the custom delete dialog and preserves the list when deletion is blocked by assigned customers', async () => {
@@ -1427,7 +1595,50 @@ describe('App', () => {
     await screen.getByRole('button', { name: 'Delete group' }).click()
 
     await waitFor(() => expect(screen.queryByText('Retail')).not.toBeInTheDocument())
+    expect(screen.queryByRole('navigation', { name: 'Commercial groups pagination' })).not.toBeInTheDocument()
     await waitFor(() => expect(document.querySelector('main.app-content')).toHaveFocus())
+  })
+
+  it('shows Commercial Group pagination only for multiple pages and clamps after deletion', async () => {
+    let groups = Array.from({ length: 26 }, (_, index) => ({ id: `commercial-group-page-${index + 1}`, name: `Group ${index + 1}`, description: null }))
+    const deletedGroup = groups[25]
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) {
+        const url = new URL(path, 'http://localhost')
+        const requestedPage = Number(url.searchParams.get('page') ?? '1')
+        const items = requestedPage === 1 ? groups.slice(0, 25) : groups.slice(25)
+        return new Response(JSON.stringify({ items, page: requestedPage, pageSize: 25, total: groups.length }), { status: 200 })
+      }
+      if (path === '/api/v1/commercial-groups/' + deletedGroup.id && (!init || init.method === undefined)) return new Response(JSON.stringify(deletedGroup), { status: 200, headers: { ETag: '"commercial-group-page-etag"' } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-commercial-group-page' }), { status: 200 })
+      if (path === '/api/v1/commercial-groups/' + deletedGroup.id && init?.method === 'DELETE') { groups = groups.slice(0, 25); return new Response(null, { status: 204 }) }
+      throw new Error('Unexpected request: ' + path)
+    })
+
+    window.history.replaceState({}, '', '/commercial-groups')
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Group 1')).toBeInTheDocument())
+    const pagination = () => screen.queryByRole('navigation', { name: 'Commercial groups pagination' })
+    expect(pagination()).toBeInTheDocument()
+    expect(within(pagination()!).getByRole('button', { name: 'Previous' })).toBeDisabled()
+    expect(within(pagination()!).getByRole('button', { name: 'Next' })).not.toBeDisabled()
+
+    await within(pagination()!).getByRole('button', { name: 'Next' }).click()
+    await waitFor(() => expect(screen.getByText('Group 26')).toBeInTheDocument())
+    expect(within(pagination()!).getByRole('button', { name: 'Previous' })).not.toBeDisabled()
+    expect(within(pagination()!).getByRole('button', { name: 'Next' })).toBeDisabled()
+    expect(fetchMock.mock.calls.some(([input]) => String(input) === '/api/v1/commercial-groups?page=2&pageSize=25')).toBe(true)
+
+    await within(screen.getByText('Group 26').closest('li')!).getByRole('button', { name: 'Delete' }).click()
+    await screen.getByRole('button', { name: 'Delete group' }).click()
+    await waitFor(() => expect(screen.queryByText('Group 26')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Group 25')).toBeInTheDocument())
+    expect(pagination()).not.toBeInTheDocument()
+    expect(screen.getByText('25 groups')).toBeInTheDocument()
   })
 
   it('preserves the group draft and idempotency key after a duplicate-name conflict', async () => {
@@ -1562,6 +1773,62 @@ describe('App', () => {
     fireEvent.change(screen.getByLabelText('Filter by commercial group'), { target: { value: '__without_group__' } })
     await waitFor(() => expect(customerUrls.some(url => url.includes('q=Acme') && url.includes('withoutGroup=true') && !url.includes('page=2'))).toBe(true))
     expect(window.location.search).toContain('withoutGroup=true')
+  })
+
+  it('shows Customer pagination only for multiple pages and hides it after a narrowing search', async () => {
+    const customers = Array.from({ length: 26 }, (_, index) => ({
+      id: `customer-page-${index + 1}`,
+      legalName: `Customer ${index + 1}`,
+      tradeName: null,
+      taxIdentifier: null,
+      taxCountryCode: 'ES',
+      commercialGroupId: null,
+      email: null,
+      phone: null,
+      website: null,
+      notes: null,
+      isActive: true,
+      updatedAtUtc: '2026-01-01T00:00:00Z'
+    }))
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path === '/api/v1/commercial-groups?page=1&pageSize=100') return commercialGroupListResponse([], 0)
+      if (path.startsWith('/api/v1/customers?')) {
+        const url = new URL(path, 'http://localhost')
+        const requestedPage = Number(url.searchParams.get('page') ?? '1')
+        if (url.searchParams.get('q') === 'Narrow') return new Response(JSON.stringify({ items: [customers[0]], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+        if (url.searchParams.get('q') === 'Empty') return new Response(JSON.stringify({ items: [], page: 1, pageSize: 25, total: 0 }), { status: 200 })
+        const items = requestedPage === 1 ? customers.slice(0, 25) : customers.slice(25)
+        return new Response(JSON.stringify({ items, page: requestedPage, pageSize: 25, total: customers.length }), { status: 200 })
+      }
+      throw new Error('Unexpected request: ' + path)
+    })
+
+    window.history.replaceState({}, '', '/customers')
+    render(<App />)
+    await waitFor(() => expect(screen.getAllByText('Customer 1').length).toBeGreaterThan(0))
+    const pagination = () => screen.queryByRole('navigation', { name: 'Customer pagination' })
+    expect(pagination()).toBeInTheDocument()
+    expect(within(pagination()!).getByRole('button', { name: 'Previous' })).toBeDisabled()
+    expect(within(pagination()!).getByRole('button', { name: 'Next' })).not.toBeDisabled()
+
+    await within(pagination()!).getByRole('button', { name: 'Next' }).click()
+    await waitFor(() => expect(screen.getAllByText('Customer 26').length).toBeGreaterThan(0))
+    expect(within(pagination()!).getByRole('button', { name: 'Previous' })).not.toBeDisabled()
+    expect(within(pagination()!).getByRole('button', { name: 'Next' })).toBeDisabled()
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/api/v1/customers?page=2'))).toBe(true)
+
+    fireEvent.change(screen.getByLabelText('Search customers'), { target: { value: 'Narrow' } })
+    await waitFor(() => expect(screen.getByText('1 customer')).toBeInTheDocument())
+    expect(pagination()).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Search customers'), { target: { value: 'Empty' } })
+    await waitFor(() => expect(screen.getByText('No customers found.')).toBeInTheDocument())
+    expect(pagination()).not.toBeInTheDocument()
   })
 
   it('changes and clears a customer assignment in General while preserving ETag headers', async () => {
@@ -2358,7 +2625,7 @@ describe('App', () => {
     const customerId = '00000000-0000-0000-0000-000000000201'
     const contactId = '00000000-0000-0000-0000-000000000202'
     const customer = navigationCustomer(customerId, 'Contact customer')
-    const contact = { id: contactId, customerId, name: 'Alex Garcia', role: 'Manager', email: 'alex@example.com', phone: null, createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: 'member', createdByIntegrationId: null, updatedByUserId: 'member', updatedByIntegrationId: null }
+    const contact = { id: contactId, customerId, name: 'Alex Garcia', role: 'Manager', email: 'alex@example.com', phone: '+34 600 111 222', createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: 'member', createdByIntegrationId: null, updatedByUserId: 'member', updatedByIntegrationId: null }
     const contactRequests: Array<{ path: string; method?: string; body?: string }> = []
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
@@ -2388,7 +2655,39 @@ describe('App', () => {
     render(<App />)
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Contacts' })).toBeInTheDocument())
     await waitFor(() => expect(screen.getByText('Alex Garcia')).toBeInTheDocument())
-    await screen.getByRole('button', { name: 'New contact' }).click()
+    expect(screen.getByRole('link', { name: 'alex@example.com' })).toHaveAttribute('href', 'mailto:alex@example.com')
+    const readonlyGrid = screen.getByText('Alex Garcia').closest('li')?.querySelector('.form-grid')
+    expect(readonlyGrid).toHaveClass('form-grid')
+    expect(readonlyGrid?.children).toHaveLength(4)
+    expect(readonlyGrid?.children[0]).toHaveTextContent('Alex Garcia')
+    expect(readonlyGrid?.children[1]).toHaveTextContent('Manager')
+    expect(readonlyGrid?.children[2]).toHaveTextContent('alex@example.com')
+    expect(readonlyGrid?.children[3]).toHaveTextContent('+34 600 111 222')
+    expect(screen.queryByText('Name:')).not.toBeInTheDocument()
+    expect(screen.queryByText('Role / Job title:')).not.toBeInTheDocument()
+    expect(screen.queryByText('Email:')).not.toBeInTheDocument()
+    expect(screen.queryByText('Phone:')).not.toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Contact pagination' })).not.toBeInTheDocument()
+    await screen.getByRole('tab', { name: 'General' }).click()
+    await waitFor(() => expect(window.location.search).toBe('?tab=general'))
+    await screen.getByRole('tab', { name: /Contacts/ }).click()
+    await waitFor(() => expect(window.location.search).toBe('?tab=contacts'))
+    await screen.getByRole('button', { name: 'Add contact' }).click()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled())
+    await screen.getByRole('button', { name: 'Collapse navigation' }).click()
+    expect(document.querySelector('.app-shell')).toHaveClass('sidebar-collapsed')
+    expect(screen.getByRole('button', { name: 'Commercial Groups' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Change password' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Customers' })).toHaveAttribute('title', 'Finish editing the address to continue.')
+    expect(screen.getByRole('tab', { name: 'General' })).toBeDisabled()
+    expect(screen.getByRole('tab', { name: /Addresses/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Back to customers' })).toBeDisabled()
+    expect(screen.getByLabelText('Role / Job title')).toBeInTheDocument()
+    expect(screen.getByLabelText('Role / Job title').closest('.form-grid')).toHaveClass('contact-form-grid')
+    await screen.getByRole('button', { name: 'Cancel' }).click()
+    expect(screen.getByRole('button', { name: 'Add contact' })).toHaveFocus()
+    await screen.getByRole('button', { name: 'Add contact' }).click()
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Created Contact' } })
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'created@example.com' } })
     await screen.getByRole('button', { name: 'Save contact' }).click()
@@ -2397,10 +2696,14 @@ describe('App', () => {
     expect(JSON.parse(contactRequests.find(request => request.method === 'POST')!.body!)).toEqual({ name: 'Created Contact', role: null, email: 'created@example.com', phone: null })
 
     await screen.getByRole('button', { name: 'Edit contact' }).click()
-    fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'Director' } })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled())
+    expect(screen.getByRole('tab', { name: 'General' })).toBeDisabled()
+    expect(screen.getByRole('tab', { name: /Addresses/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Back to customers' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Role / Job title'), { target: { value: 'Director' } })
     await screen.getByRole('button', { name: 'Save contact' }).click()
     await waitFor(() => expect(contactRequests.some(request => request.method === 'PATCH')).toBe(true))
-    expect(JSON.parse(contactRequests.find(request => request.method === 'PATCH')!.body!)).toEqual({ name: 'Alex Garcia', role: 'Director', email: 'alex@example.com', phone: null })
+    expect(JSON.parse(contactRequests.find(request => request.method === 'PATCH')!.body!)).toEqual({ name: 'Alex Garcia', role: 'Director', email: 'alex@example.com', phone: '+34 600 111 222' })
     expect(fetchMock.mock.calls.some(([input, request]) => String(input).includes('/contacts/') && request?.method === 'PATCH')).toBe(true)
   })
 
@@ -2422,14 +2725,358 @@ describe('App', () => {
     window.history.replaceState({}, '', `/customers/${customerId}?tab=contacts`)
     render(<App />)
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Contacts' })).toBeInTheDocument())
-    await screen.getByRole('button', { name: 'New contact' }).click()
+    await screen.getByRole('button', { name: 'Add contact' }).click()
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Unsaved person' } })
-    await screen.getByRole('button', { name: 'Back to customers' }).click()
-    const dialog = await screen.findByRole('dialog', { name: 'Discard unsaved customer changes?' })
+    const backButton = screen.getByRole('button', { name: 'Back to customers' })
+    expect(backButton).toBeDisabled()
+    await backButton.click()
+    expect(screen.queryByRole('dialog', { name: 'Discard unsaved customer changes?' })).not.toBeInTheDocument()
     expect(window.location.pathname).toBe(`/customers/${customerId}`)
     expect(screen.getByLabelText('Name')).toHaveValue('Unsaved person')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled())
+    await screen.getByRole('button', { name: 'Cancel' }).click()
+    const dialog = await screen.findByRole('dialog', { name: 'Discard unsaved customer changes?' })
     await within(dialog).getByRole('button', { name: 'Cancel' }).click()
     expect(screen.getByLabelText('Name')).toHaveValue('Unsaved person')
+    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
+    await screen.getByRole('button', { name: 'Cancel' }).click()
+    await within(await screen.findByRole('dialog', { name: 'Discard unsaved customer changes?' })).getByRole('button', { name: 'Discard changes' }).click()
+    await waitFor(() => expect(screen.queryByLabelText('Name')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled())
+  })
+
+  it('MVP-006 - confirms before cancelling a dirty contact edit', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000212'
+    const contactId = 'contact-cancel-draft'
+    const customer = navigationCustomer(customerId, 'Cancel contact customer')
+    const contact = { id: contactId, customerId, name: 'Persisted person', role: 'Manager', email: null, phone: null, createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: 'member', createdByIntegrationId: null, updatedByUserId: 'member', updatedByIntegrationId: null }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"cancel-contact-etag"' } })
+      if (path.startsWith(`/api/v1/customers/${customerId}/contacts`) && (!init || init.method === undefined)) return new Response(JSON.stringify({ items: [contact], page: 1, pageSize: 10, total: 1 }), { status: 200 })
+      throw new Error(`Unexpected request: ${path} ${init?.method ?? ''}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=contacts`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Persisted person')).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Edit contact' }).click()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Unsaved person' } })
+
+    await screen.getByRole('button', { name: 'Cancel' }).click()
+    const firstDialog = await screen.findByRole('dialog', { name: 'Discard unsaved customer changes?' })
+    expect(screen.getByLabelText('Name')).toHaveValue('Unsaved person')
+    await within(firstDialog).getByRole('button', { name: 'Cancel' }).click()
+    expect(screen.getByLabelText('Name')).toHaveValue('Unsaved person')
+
+    await screen.getByRole('button', { name: 'Cancel' }).click()
+    await within(await screen.findByRole('dialog', { name: 'Discard unsaved customer changes?' })).getByRole('button', { name: 'Discard changes' }).click()
+    expect(screen.getByRole('button', { name: 'Edit contact' })).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByLabelText('Name')).not.toBeInTheDocument())
+
+    await screen.getByRole('button', { name: 'Edit contact' }).click()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Temporarily changed' } })
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Persisted person' } })
+    await screen.getByRole('button', { name: 'Cancel' }).click()
+    expect(screen.queryByRole('dialog', { name: 'Discard unsaved customer changes?' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Edit contact' })).toBeInTheDocument()
+  })
+
+  it('MVP-006 - protects dirty contact drafts during browser/customer navigation', async () => {
+    const firstCustomerId = '00000000-0000-0000-0000-000000000213'
+    const secondCustomerId = '00000000-0000-0000-0000-000000000214'
+    const firstCustomer = navigationCustomer(firstCustomerId, 'Contact customer A')
+    const secondCustomer = navigationCustomer(secondCustomerId, 'Contact customer B')
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [firstCustomer, secondCustomer], page: 1, pageSize: 25, total: 2 }), { status: 200 })
+      if (path === `/api/v1/customers/${firstCustomerId}`) return new Response(JSON.stringify(firstCustomer), { status: 200, headers: { ETag: '"contact-nav-a-etag"' } })
+      if (path === `/api/v1/customers/${secondCustomerId}`) return new Response(JSON.stringify(secondCustomer), { status: 200, headers: { ETag: '"contact-nav-b-etag"' } })
+      if (path.startsWith(`/api/v1/customers/${firstCustomerId}/contacts`) || path.startsWith(`/api/v1/customers/${secondCustomerId}/contacts`)) return new Response(JSON.stringify({ items: [], page: 1, pageSize: 10, total: 0 }), { status: 200 })
+      throw new Error(`Unexpected request: ${path} ${init?.method ?? ''}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${firstCustomerId}?tab=contacts`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Contacts' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Add contact' }).click()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Draft before customer navigation' } })
+
+    window.history.pushState({}, '', `/customers/${secondCustomerId}?tab=contacts`)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect(window.location.pathname).toBe(`/customers/${firstCustomerId}`)
+    expect(screen.getByLabelText('Name')).toHaveValue('Draft before customer navigation')
+    expect(screen.queryByRole('dialog', { name: 'Discard unsaved customer changes?' })).not.toBeInTheDocument()
+    expect(window.location.pathname).toBe(`/customers/${firstCustomerId}`)
+    expect(screen.getByLabelText('Name')).toHaveValue('Draft before customer navigation')
+    await screen.getByRole('button', { name: 'Cancel' }).click()
+    await within(await screen.findByRole('dialog', { name: 'Discard unsaved customer changes?' })).getByRole('button', { name: 'Discard changes' }).click()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled())
+    window.history.pushState({}, '', `/customers/${secondCustomerId}?tab=contacts`)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    await waitFor(() => expect(screen.getByText('Contact customer B')).toBeInTheDocument())
+    expect(window.location.pathname).toBe(`/customers/${secondCustomerId}`)
+    await waitFor(() => expect(screen.queryByLabelText('Name')).not.toBeInTheDocument())
+  })
+
+  it('MVP-006 - paginates Contacts at ten records and uses the shared control', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000221'
+    const customer = navigationCustomer(customerId, 'Paged contacts customer')
+    let contacts = Array.from({ length: 11 }, (_, index) => ({
+      id: `contact-${index + 1}`, customerId, name: `Contact ${index + 1}`, role: null, email: index === 0 ? 'first@example.com' : null, phone: null,
+      createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: 'member', createdByIntegrationId: null, updatedByUserId: 'member', updatedByIntegrationId: null
+    }))
+    const contactUrls: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"paged-customer-etag"' } })
+      if (path === `/api/v1/customers/${customerId}/contacts/contact-11` && (!init || init.method === undefined)) return new Response(JSON.stringify(contacts[10]), { status: 200, headers: { ETag: '"contact-11-etag"' } })
+      if (path.startsWith(`/api/v1/customers/${customerId}/contacts`) && (!init || init.method === undefined)) {
+        contactUrls.push(path)
+        const page = Number(new URL(path, 'http://localhost').searchParams.get('page') ?? '1')
+        const items = page === 1 ? contacts.slice(0, 10) : contacts.slice(10)
+        return new Response(JSON.stringify({ items, page, pageSize: 10, total: contacts.length }), { status: 200 })
+      }
+      if (path === `/api/v1/auth/csrf`) return new Response(JSON.stringify({ token: 'csrf-contact-delete' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/contacts/contact-11` && init?.method === 'DELETE') {
+        contacts = contacts.filter(contact => contact.id !== 'contact-11')
+        return new Response(null, { status: 204 })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=contacts`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Contact 1')).toBeInTheDocument())
+    expect(contactUrls[0]).toContain('pageSize=10')
+    expect(screen.queryByText('Contact 11')).not.toBeInTheDocument()
+    expect(screen.getByText('Contact 1').closest('li')?.querySelector('.form-grid')?.children).toHaveLength(2)
+    expect(screen.getByRole('navigation', { name: 'Contact pagination' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Next' })).not.toBeDisabled()
+
+    await screen.getByRole('button', { name: 'Next' }).click()
+    await waitFor(() => expect(screen.getByText('Contact 11')).toBeInTheDocument())
+    expect(contactUrls.at(-1)).toContain('page=2')
+    expect(screen.queryByText('Contact 1')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Previous' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+
+    await screen.getByRole('button', { name: 'Delete contact' }).click()
+    await within(screen.getByRole('dialog', { name: 'Delete this contact?' })).getByRole('button', { name: 'Delete' }).click()
+    await waitFor(() => expect(screen.getByText('Contact 1')).toBeInTheDocument())
+    expect(screen.queryByText('Contact 11')).not.toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Contact pagination' })).not.toBeInTheDocument()
+  })
+
+  it('MVP-006 - protects a contact save in flight before allowing navigation', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000224'
+    const contactId = 'contact-pending-save'
+    const customer = navigationCustomer(customerId, 'Pending save customer')
+    const contact = { id: contactId, customerId, name: 'Original contact', role: null, email: null, phone: null, createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: 'member', createdByIntegrationId: null, updatedByUserId: 'member', updatedByIntegrationId: null }
+    let resolvePatch!: (response: Response) => void
+    const patchResponse = new Promise<Response>(resolve => { resolvePatch = resolve })
+    const patchPaths: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"pending-customer-etag"' } })
+      if (path.startsWith(`/api/v1/customers/${customerId}/contacts?`) && (!init || init.method === undefined)) return new Response(JSON.stringify({ items: [contact], page: 1, pageSize: 10, total: 1 }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/contacts/${contactId}` && (!init || init.method === undefined)) return new Response(JSON.stringify(contact), { status: 200, headers: { ETag: '"pending-contact-etag"' } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-pending-contact' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/contacts/${contactId}` && init?.method === 'PATCH') {
+        patchPaths.push(path)
+        return patchResponse
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=contacts`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Original contact')).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Edit contact' }).click()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Pending draft' } })
+    await screen.getByRole('button', { name: 'Save contact' }).click()
+    await waitFor(() => expect(patchPaths).toHaveLength(1))
+
+    const backButton = screen.getByRole('button', { name: 'Back to customers' })
+    expect(backButton).toBeDisabled()
+    await backButton.click()
+    expect(screen.queryByRole('dialog', { name: 'Discard unsaved customer changes?' })).not.toBeInTheDocument()
     expect(window.location.pathname).toBe(`/customers/${customerId}`)
+    expect(screen.getByLabelText('Name')).toHaveValue('Pending draft')
+
+    resolvePatch(new Response(JSON.stringify({ ...contact, name: 'Pending draft' }), { status: 200, headers: { ETag: '"updated-pending-contact-etag"' } }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save contact' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Back to customers' })).not.toBeDisabled())
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Discard unsaved customer changes?' })).not.toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Back to customers' }).click()
+    await waitFor(() => expect(window.location.pathname).toBe('/customers'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText('Pending draft')).not.toBeInTheDocument()
+  })
+
+  it('MVP-006 - keeps navigation blocked during a pending contact create and releases it after success', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000225'
+    const customer = navigationCustomer(customerId, 'Pending create customer')
+    const created = { id: 'contact-created-pending', customerId, name: 'Created pending', role: null, email: null, phone: null, createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: 'member', createdByIntegrationId: null, updatedByUserId: 'member', updatedByIntegrationId: null }
+    let resolvePost!: (response: Response) => void
+    const postResponse = new Promise<Response>(resolve => { resolvePost = resolve })
+    let postCount = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"pending-create-customer-etag"' } })
+      if (path.startsWith(`/api/v1/customers/${customerId}/contacts?`) && (!init || init.method === undefined)) return new Response(JSON.stringify({ items: postCount ? [created] : [], page: 1, pageSize: 10, total: postCount ? 1 : 0 }), { status: 200 })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-pending-create' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/contacts` && init?.method === 'POST') { postCount += 1; return postResponse }
+      throw new Error(`Unexpected request: ${path} ${init?.method ?? ''}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=contacts`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Contacts' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Add contact' }).click()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Created pending' } })
+    await screen.getByRole('button', { name: 'Save contact' }).click()
+    await waitFor(() => expect(postCount).toBe(1))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled())
+    expect(screen.getByRole('button', { name: 'Back to customers' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Customers' })).toHaveAttribute('title', 'Finish editing the address to continue.')
+
+    resolvePost(new Response(JSON.stringify(created), { status: 201, headers: { ETag: '"created-pending-etag"' } }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save contact' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled())
+  })
+
+  it('MVP-006 - retains the contact form and hard navigation lock after a save error', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000226'
+    const contactId = 'contact-error-lock'
+    const customer = navigationCustomer(customerId, 'Contact error customer')
+    const contact = { id: contactId, customerId, name: 'Original contact', role: null, email: null, phone: null, createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: 'member', createdByIntegrationId: null, updatedByUserId: 'member', updatedByIntegrationId: null }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"error-lock-customer-etag"' } })
+      if (path.startsWith(`/api/v1/customers/${customerId}/contacts?`) && (!init || init.method === undefined)) return new Response(JSON.stringify({ items: [contact], page: 1, pageSize: 10, total: 1 }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/contacts/${contactId}` && (!init || init.method === undefined)) return new Response(JSON.stringify(contact), { status: 200, headers: { ETag: '"error-lock-contact-etag"' } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-error-lock' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/contacts/${contactId}` && init?.method === 'PATCH') return new Response(JSON.stringify({ title: 'Validation failed', detail: 'The contact could not be saved.' }), { status: 422, headers: { 'Content-Type': 'application/problem+json' } })
+      throw new Error(`Unexpected request: ${path} ${init?.method ?? ''}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=contacts`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Original contact')).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Edit contact' }).click()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Failed draft' } })
+    await screen.getByRole('button', { name: 'Save contact' }).click()
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The contact could not be saved.'))
+    expect(screen.getByLabelText('Name')).toHaveValue('Failed draft')
+    expect(screen.getByRole('button', { name: 'Save contact' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Back to customers' })).toBeDisabled()
+  })
+
+  it('MVP-006 - debounces contact search and ignores a stale page response', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000222'
+    const customer = navigationCustomer(customerId, 'Search contacts customer')
+    const contactUrls: string[] = []
+    let resolveInitial!: (response: Response) => void
+    const initialResponse = new Promise<Response>(resolve => { resolveInitial = resolve })
+    const staleContact = { id: 'stale-contact', customerId, name: 'Stale result', role: null, email: null, phone: null, createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: null, createdByIntegrationId: null, updatedByUserId: null, updatedByIntegrationId: null }
+    const matchingContact = { ...staleContact, id: 'matching-contact', name: 'Alex Search' }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"search-customer-etag"' } })
+      if (path.startsWith(`/api/v1/customers/${customerId}/contacts`) && (!init || init.method === undefined)) {
+        contactUrls.push(path)
+        if (contactUrls.length === 1) return initialResponse
+        return new Response(JSON.stringify({ items: [matchingContact], page: 1, pageSize: 10, total: 1 }), { status: 200 })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=contacts`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Search contacts')).toBeInTheDocument())
+    const searchInput = screen.getByLabelText('Search contacts')
+    expect(searchInput.parentElement?.parentElement).toHaveClass('customer-filters')
+    fireEvent.change(searchInput, { target: { value: 'alex' } })
+    await act(async () => { await Promise.resolve() })
+    expect(contactUrls).toHaveLength(1)
+
+    resolveInitial(new Response(JSON.stringify({ items: [staleContact], page: 1, pageSize: 10, total: 1 }), { status: 200 }))
+    await act(async () => { await Promise.resolve() })
+    await new Promise(resolve => window.setTimeout(resolve, 350))
+    await waitFor(() => expect(screen.getByText('Alex Search')).toBeInTheDocument())
+    expect(screen.queryByText('Stale result')).not.toBeInTheDocument()
+    expect(contactUrls.at(-1)).toContain('q=alex')
+  })
+
+  it('MVP-006 - paginates Addresses locally at ten records', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000223'
+    const customer = {
+      ...navigationCustomer(customerId, 'Paged addresses customer'),
+      addresses: Array.from({ length: 11 }, (_, index) => ({
+        id: `address-${index + 1}`, customerId, label: `Address ${index + 1}`, addressLine1: `${index + 1} Main street`, addressLine2: null, addressLine3: null,
+        postalCode: null, locality: 'Madrid', province: null, countryCode: 'ES', isPrimary: index === 0
+      }))
+    }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"paged-address-etag"' } })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=addresses`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Address 1')).toBeInTheDocument())
+    expect(screen.queryByText('Address 11')).not.toBeInTheDocument()
+    expect(screen.getByRole('navigation', { name: 'Address pagination' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Next' })).not.toBeDisabled()
+    await screen.getByRole('button', { name: 'Next' }).click()
+    await waitFor(() => expect(screen.getByText('Address 11')).toBeInTheDocument())
+    expect(screen.queryByText('Address 1')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Previous' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
   })
 })

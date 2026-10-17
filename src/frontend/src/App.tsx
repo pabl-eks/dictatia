@@ -1,4 +1,5 @@
 import { FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { NavigationIcon, type NavigationIconName } from './icons'
 
 type Screen = 'checking' | 'unavailable' | 'bootstrap' | 'login' | 'invite-request' | 'invite-accept' | 'password-recovery-request' | 'password-recovery-confirm' | 'change-password' | 'authenticated'
 type User = { id: string; email: string; displayName: string; role: 'ADMIN' | 'MEMBER' }
@@ -22,9 +23,13 @@ type ConfirmationDialogConfig = { title: string; description: string; confirmLab
 
 const ADDRESS_EDITING_REASON = 'Finish editing the address to continue.'
 const ADDRESS_EDITING_HELP_ID = 'address-editing-help'
+const COMMERCIAL_GROUP_EDITING_REASON = 'Finish editing the commercial group to continue.'
+const COMMERCIAL_GROUP_EDITING_TITLE = 'Discard unsaved commercial group changes?'
+const COMMERCIAL_GROUP_EDITING_DESCRIPTION = 'Finish editing the commercial group to continue.'
 const CUSTOMER_EDITING_TITLE = 'Discard unsaved customer changes?'
 const CUSTOMER_EDITING_DESCRIPTION = 'Finish editing the customer to continue.'
 const WITHOUT_GROUP_FILTER = '__without_group__'
+const DETAIL_PAGE_SIZE = 10
 
 function defaultPathForUser(user: User) {
   return user.role === 'ADMIN' ? '/admin/invitations' : '/'
@@ -116,6 +121,7 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [addressEditing, setAddressEditing] = useState(false)
   const [generalEditing, setGeneralEditing] = useState(false)
+  const [commercialGroupEditing, setCommercialGroupEditing] = useState(false)
   const [pendingNavigation, setPendingNavigation] = useState<{ path: string; replace: boolean; returnFocus: HTMLElement | null } | null>(null)
   const [navigationWarning, setNavigationWarning] = useState<string | null>(null)
   const [loginRetryUntil, setLoginRetryUntil] = useState<number | null>(null)
@@ -124,12 +130,14 @@ export default function App() {
   const locationPathRef = useRef(locationPath)
   const addressEditingRef = useRef(addressEditing)
   const generalEditingRef = useRef(generalEditing)
+  const commercialGroupEditingRef = useRef(commercialGroupEditing)
   const pendingNavigationRef = useRef<{ path: string; replace: boolean; returnFocus: HTMLElement | null } | null>(null)
   const previousNotificationContext = useRef<string | null>(null)
 
   locationPathRef.current = locationPath
   addressEditingRef.current = addressEditing
   generalEditingRef.current = generalEditing
+  commercialGroupEditingRef.current = commercialGroupEditing
 
   const loginRetryAfterSeconds = loginRetryUntil === null
     ? 0
@@ -155,6 +163,10 @@ export default function App() {
   const guardedNavigate = useCallback((path: string, replace = false): boolean => {
     if (addressEditingRef.current) {
       setNavigationWarning(ADDRESS_EDITING_REASON)
+      return false
+    }
+    if (commercialGroupEditingRef.current) {
+      setNavigationWarning(COMMERCIAL_GROUP_EDITING_REASON)
       return false
     }
     if (generalEditingRef.current) {
@@ -186,6 +198,11 @@ export default function App() {
         setNavigationWarning(ADDRESS_EDITING_REASON)
         return
       }
+      if (commercialGroupEditingRef.current) {
+        window.history.pushState({}, '', locationPathRef.current)
+        setNavigationWarning(COMMERCIAL_GROUP_EDITING_REASON)
+        return
+      }
       if (generalEditingRef.current) {
         window.history.pushState({}, '', locationPathRef.current)
         if (!pendingNavigationRef.current) {
@@ -202,7 +219,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (!addressEditing && !generalEditing) {
+    if (!addressEditing && !generalEditing && !commercialGroupEditing) {
       setNavigationWarning(null)
       return
     }
@@ -212,7 +229,7 @@ export default function App() {
     }
     window.addEventListener('beforeunload', handleBeforeUnload)
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
-  }, [addressEditing, generalEditing])
+  }, [addressEditing, generalEditing, commercialGroupEditing])
 
   const confirmPendingNavigation = useCallback(() => {
     const next = pendingNavigation
@@ -656,11 +673,13 @@ export default function App() {
     if (screen === 'change-password') return <ChangePasswordForm onSubmit={submitPasswordChange} error={error} onBack={() => setScreen('authenticated')} />
 
     const adminSection = adminSectionFromPath(locationPath) ?? 'invitations'
-    return <ApplicationShell user={user as User} path={locationPath} mobileOpen={mobileNavigationOpen} collapsed={sidebarCollapsed} navigationBlocked={addressEditing} onToggleMobile={() => setMobileNavigationOpen(value => !value)} onToggleCollapsed={() => setSidebarCollapsed(value => !value)} onNavigate={guardedNavigate} onChangePassword={() => { if (!addressEditingRef.current && !generalEditingRef.current) setScreen('change-password') }} onLogout={() => { if (!addressEditingRef.current && !generalEditingRef.current) void logout() }}>
+    const navigationBlocked = addressEditing || commercialGroupEditing
+    const navigationBlockedReason = commercialGroupEditing ? COMMERCIAL_GROUP_EDITING_REASON : ADDRESS_EDITING_REASON
+    return <ApplicationShell user={user as User} path={locationPath} mobileOpen={mobileNavigationOpen} collapsed={sidebarCollapsed} navigationBlocked={navigationBlocked} navigationBlockedReason={navigationBlockedReason} onToggleMobile={() => setMobileNavigationOpen(value => !value)} onToggleCollapsed={() => setSidebarCollapsed(value => !value)} onNavigate={guardedNavigate} onChangePassword={() => { if (!addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current) setScreen('change-password') }} onLogout={() => { if (!addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current) void logout() }}>
       <div className="workspace-heading"><p className="eyebrow">Shared workspace</p><h1 id="title">Welcome, {user?.displayName}</h1><p className="lead">You are signed in as {user?.role}.</p></div>
       {message && <p role="status" className="feedback success-feedback">{message}</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{navigationWarning && <p role="status" className="feedback warning-feedback">{navigationWarning}</p>}
       {isCustomerPath(locationPath) && <CustomerArea locationPath={locationPath} navigate={guardedNavigate} readProblem={readProblem} role={user!.role} onAddressEditingChange={setAddressEditing} onGeneralEditingChange={setGeneralEditing} />}
-      {isCommercialGroupsPath(locationPath) && <CommercialGroupsPage readProblem={readProblem} />}
+      {isCommercialGroupsPath(locationPath) && <CommercialGroupsPage readProblem={readProblem} onEditingChange={setCommercialGroupEditing} />}
       {user?.role === 'ADMIN' && adminSectionFromPath(locationPath) !== null && <AdminPanel section={adminSection} invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} />}
       {!isCustomerPath(locationPath) && !isCommercialGroupsPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>Choose a workspace area</h2><p className="page-description">Use the navigation to open Customers or Commercial Groups{user?.role === 'ADMIN' ? ' or an administration page' : ''}.</p></section>}
     </ApplicationShell>
@@ -669,12 +688,13 @@ export default function App() {
   return <>{renderContent()}{pendingNavigation && <ConfirmationDialog title={CUSTOMER_EDITING_TITLE} description={CUSTOMER_EDITING_DESCRIPTION} confirmLabel="Discard changes" returnFocus={pendingNavigation.returnFocus} onCancel={() => { pendingNavigationRef.current = null; setPendingNavigation(null) }} onConfirm={confirmPendingNavigation} />}{emailSendingMessage && <EmailSendingOverlay message={emailSendingMessage} />}{secretResponse && <IntegrationSecretModal result={secretResponse} onClose={() => setSecretResponse(null)} />}</>
 }
 
-function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked, onToggleMobile, onToggleCollapsed, onNavigate, onChangePassword, onLogout, children }: {
+function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked, navigationBlockedReason, onToggleMobile, onToggleCollapsed, onNavigate, onChangePassword, onLogout, children }: {
   user: User
   path: string
   mobileOpen: boolean
   collapsed: boolean
   navigationBlocked: boolean
+  navigationBlockedReason: string
   onToggleMobile: () => void
   onToggleCollapsed: () => void
   onNavigate: (path: string) => void
@@ -687,29 +707,29 @@ function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked
   const customerActive = activePath === '/customers' || activePath === '/customers/new' || activePath.startsWith('/customers/')
   const commercialGroupsActive = activePath === '/commercial-groups'
   const adminSection = adminSectionFromPath(path)
-  const navigationProps = navigationBlocked ? { title: ADDRESS_EDITING_REASON, 'aria-describedby': ADDRESS_EDITING_HELP_ID } : {}
-  const navButton = (label: string, target: string, active: boolean) => <button type="button" className={`nav-item${active ? ' active' : ''}`} aria-current={active ? 'page' : undefined} disabled={navigationBlocked} {...navigationProps} onClick={() => onNavigate(target)}>{label}</button>
+  const navigationProps = navigationBlocked ? { title: navigationBlockedReason, 'aria-describedby': ADDRESS_EDITING_HELP_ID } : {}
+  const navButton = (label: string, target: string, active: boolean, icon: NavigationIconName) => <button type="button" className={`nav-item${active ? ' active' : ''}`} aria-label={label} title={label} aria-current={active ? 'page' : undefined} disabled={navigationBlocked} {...navigationProps} onClick={() => onNavigate(target)}><NavigationIcon name={icon} /><span className="nav-item-label">{label}</span></button>
   return <div className={`app-shell${collapsed ? ' sidebar-collapsed' : ''}`}>
     <aside className={`app-sidebar${mobileOpen ? ' mobile-open' : ''}`} aria-label="Primary navigation">
       <div className="brand"><span className="brand-mark" aria-hidden="true">D</span><span className="brand-name">Dictatia</span></div>
       <nav className="main-nav">
         <p className="nav-label">Workspace</p>
-        {navButton('Customers', '/customers', customerActive)}
-        {navButton('Commercial Groups', '/commercial-groups', commercialGroupsActive)}
+        {navButton('Customers', '/customers', customerActive, 'users')}
+        {navButton('Commercial Groups', '/commercial-groups', commercialGroupsActive, 'network')}
         {isAdmin && <>
           <p className="nav-label admin-nav-label">Administration</p>
-          {navButton('Users', '/admin/users', adminSection === 'users')}
-          {navButton('Invitations', '/admin/invitations', adminSection === 'invitations')}
-          {navButton('Integrations', '/admin/integrations', adminSection === 'integrations')}
+          {navButton('Users', '/admin/users', adminSection === 'users', 'user-cog')}
+          {navButton('Invitations', '/admin/invitations', adminSection === 'invitations', 'mail')}
+          {navButton('Integrations', '/admin/integrations', adminSection === 'integrations', 'plug')}
         </>}
       </nav>
       <div className="sidebar-footer session-actions">
         <div className="user-summary"><span className="user-avatar" aria-hidden="true">{user.displayName.slice(0, 1).toUpperCase()}</span><span className="user-summary-copy"><strong>{user.displayName}</strong><small>{user.role}</small></span></div>
-        <button type="button" className="nav-item secondary-nav-item" disabled={navigationBlocked} {...navigationProps} onClick={onChangePassword}>Change password</button>
-        <button type="button" className="nav-item secondary-nav-item" disabled={navigationBlocked} {...navigationProps} onClick={onLogout}>Sign out</button>
+        <button type="button" className="nav-item secondary-nav-item" aria-label="Change password" title="Change password" disabled={navigationBlocked} {...navigationProps} onClick={onChangePassword}><NavigationIcon name="key-round" /><span className="nav-item-label">Change password</span></button>
+        <button type="button" className="nav-item secondary-nav-item" aria-label="Sign out" title="Sign out" disabled={navigationBlocked} {...navigationProps} onClick={onLogout}><NavigationIcon name="log-out" /><span className="nav-item-label">Sign out</span></button>
       </div>
     </aside>
-    {navigationBlocked && <p id={ADDRESS_EDITING_HELP_ID} className="visually-hidden">{ADDRESS_EDITING_REASON}</p>}
+    {navigationBlocked && <p id={ADDRESS_EDITING_HELP_ID} className="visually-hidden">{navigationBlockedReason}</p>}
     {mobileOpen && <button type="button" className="mobile-scrim" aria-label="Close navigation" onClick={onToggleMobile} />}
     <div className="app-main">
       <header className="app-header"><button type="button" className="menu-toggle" aria-label="Open navigation" onClick={onToggleMobile}>☰</button><div><strong>Dictatia</strong><span className="header-context">Shared workspace</span></div><div className="header-user"><span>{user.displayName}</span><span className="role-pill">{user.role}</span></div><button type="button" className="collapse-toggle" aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'} onClick={onToggleCollapsed}>{collapsed ? '»' : '«'}</button></header>
@@ -960,24 +980,41 @@ function ContactsSection({ contacts, total, page, query, loading, error, formMod
   contacts: Contact[]; total: number; page: number; query: string; loading: boolean; error: string | null;
   formMode: 'create' | 'edit' | null; editingContact: Contact | null; submitting: boolean; deleteSubmitting: boolean;
   onQueryChange: (value: string) => void; onPageChange: (value: number) => void; onStartCreate: () => void; onStartEdit: (contact: Contact) => void;
-  onCancel: () => void; onCreate: (event: FormEvent<HTMLFormElement>) => void; onUpdate: (event: FormEvent<HTMLFormElement>) => void;
+  onCancel: (returnFocus?: HTMLElement | null) => void; onCreate: (event: FormEvent<HTMLFormElement>) => void; onUpdate: (event: FormEvent<HTMLFormElement>) => void;
   onDelete: (contact: Contact, returnFocus?: HTMLButtonElement) => void; onDirtyChange: (form: HTMLFormElement) => void
 }) {
-  const pageCount = Math.max(1, Math.ceil(total / 25))
+  const pageCount = Math.max(1, Math.ceil(total / DETAIL_PAGE_SIZE))
+  const addContactButtonRef = useRef<HTMLButtonElement>(null)
+  const wasCreateFormOpen = useRef(false)
+
+  useEffect(() => {
+    if (formMode === 'create') {
+      wasCreateFormOpen.current = true
+      return
+    }
+    if (wasCreateFormOpen.current) {
+      wasCreateFormOpen.current = false
+      addContactButtonRef.current?.focus()
+    }
+  }, [formMode])
+
+  const navigationBlocked = formMode !== null
+
   return <section className="address-section" aria-labelledby="contacts-title">
-    <div className="section-heading"><div><h3 id="contacts-title">Contacts</h3><p className="page-description">Shared people associated with this customer.</p></div><button type="button" onClick={onStartCreate} disabled={submitting || deleteSubmitting}>New contact</button></div>
-    <label>Search contacts<input aria-label="Search contacts" value={query} maxLength={100} onChange={event => onQueryChange(event.target.value)} /></label>
+    <div className="section-heading"><div><h3 id="contacts-title">Contacts</h3><p className="page-description">Shared people associated with this customer.</p></div></div>
+    <div className="customer-filters"><label>Search contacts<input aria-label="Search contacts" value={query} maxLength={100} disabled={navigationBlocked || submitting || deleteSubmitting} title={navigationBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined} onChange={event => onQueryChange(event.target.value)} /></label></div>
     {loading && <p role="status">Loading contacts…</p>}
     {error && <p role="alert" className="feedback error-feedback">{error}</p>}
     {!loading && contacts.length === 0 && <p role="status" className="empty-state">No contacts found.</p>}
     {contacts.length > 0 && <ul className="record-list">{contacts.map(contact => <li className="record-card" key={contact.id}>
-      <div><h4>{contact.name}</h4>{contact.role && <p>{contact.role}</p>}{contact.email && <p>{contact.email}</p>}{contact.phone && <p>{contact.phone}</p>}</div>
-      <div className="record-actions"><button type="button" onClick={() => onStartEdit(contact)} disabled={submitting || deleteSubmitting}>Edit contact</button><button type="button" className="danger-action" onClick={event => onDelete(contact, event.currentTarget)} disabled={submitting || deleteSubmitting}>Delete contact</button></div>
+      <div className="form-grid contact-readonly-grid">{contact.name && <div aria-describedby={`contact-${contact.id}-name-label`}><span id={`contact-${contact.id}-name-label`} className="visually-hidden">Name</span><h4>{contact.name}</h4></div>}{contact.role && <div aria-describedby={`contact-${contact.id}-role-label`}><span id={`contact-${contact.id}-role-label`} className="visually-hidden">Role / Job title</span><p>{contact.role}</p></div>}{contact.email && <div aria-describedby={`contact-${contact.id}-email-label`}><span id={`contact-${contact.id}-email-label`} className="visually-hidden">Email</span><p><a className="contact-email-link" href={`mailto:${contact.email}`}>{contact.email}</a></p></div>}{contact.phone && <div aria-describedby={`contact-${contact.id}-phone-label`}><span id={`contact-${contact.id}-phone-label`} className="visually-hidden">Phone</span><p>{contact.phone}</p></div>}</div>
+      <div className="record-actions"><button type="button" onClick={() => onStartEdit(contact)} disabled={navigationBlocked || submitting || deleteSubmitting} title={navigationBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined}>Edit contact</button><button type="button" className="danger-action" onClick={event => onDelete(contact, event.currentTarget)} disabled={navigationBlocked || submitting || deleteSubmitting} title={navigationBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined}>Delete contact</button></div>
     </li>)}</ul>}
-    <div className="list-footer"><span>{total} contact{total === 1 ? '' : 's'}</span><nav aria-label="Contact pagination" className="customer-pagination"><button type="button" disabled={page <= 1 || loading} onClick={() => onPageChange(page - 1)}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" disabled={page >= pageCount || loading} onClick={() => onPageChange(page + 1)}>Next</button></nav></div>
+    <div className="list-footer"><span>{total} contact{total === 1 ? '' : 's'}</span>{pageCount > 1 && <Pagination ariaLabel="Contact pagination" page={page} pageCount={pageCount} disabled={navigationBlocked || loading || submitting || deleteSubmitting} onPageChange={onPageChange} />}</div>
+    {!formMode && <button ref={addContactButtonRef} type="button" className="secondary-button address-create-toggle" onClick={onStartCreate} disabled={submitting || deleteSubmitting}>Add contact</button>}
     {formMode && <form key={`${formMode}-${editingContact?.id ?? 'new'}`} className="customer-form" onSubmit={formMode === 'create' ? onCreate : onUpdate} onChange={event => onDirtyChange(event.currentTarget)}>
-      <fieldset><legend>{formMode === 'create' ? 'New contact' : 'Edit contact'}</legend><div className="form-grid"><label>Name<input name="name" required maxLength={150} defaultValue={editingContact?.name ?? ''} autoFocus /></label><label>Role<input name="role" maxLength={100} defaultValue={editingContact?.role ?? ''} /></label><label>Email<input name="email" type="email" maxLength={254} defaultValue={editingContact?.email ?? ''} /></label><label>Phone<input name="phone" maxLength={40} defaultValue={editingContact?.phone ?? ''} /></label></div></fieldset>
-      <div className="record-actions"><button type="submit" disabled={submitting}>{submitting ? 'Saving contact…' : 'Save contact'}</button><button type="button" className="secondary-button" onClick={onCancel} disabled={submitting}>Cancel</button></div>
+      <fieldset><legend>{formMode === 'create' ? 'Add contact' : 'Edit contact'}</legend><div className="form-grid contact-form-grid"><label>Name<input name="name" required maxLength={150} defaultValue={editingContact?.name ?? ''} autoFocus /></label><label>Role / Job title<input name="role" maxLength={100} defaultValue={editingContact?.role ?? ''} /></label><label>Email<input name="email" type="email" maxLength={254} defaultValue={editingContact?.email ?? ''} /></label><label>Phone<input name="phone" maxLength={40} defaultValue={editingContact?.phone ?? ''} /></label></div></fieldset>
+      <div className="record-actions"><button type="submit" disabled={submitting}>{submitting ? 'Saving contact…' : 'Save contact'}</button><button type="button" className="secondary-button" onClick={event => onCancel(event.currentTarget)} disabled={submitting}>Cancel</button></div>
     </form>}
   </section>
 }
@@ -1073,6 +1110,8 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
   const [contactsTotal, setContactsTotal] = useState(0)
   const [contactsPage, setContactsPage] = useState(1)
   const [contactsQuery, setContactsQuery] = useState('')
+  const [contactsAppliedQuery, setContactsAppliedQuery] = useState('')
+  const [addressesPage, setAddressesPage] = useState(1)
   const [contactsLoading, setContactsLoading] = useState(false)
   const [contactsError, setContactsError] = useState<string | null>(null)
   const [contactFormMode, setContactFormMode] = useState<'create' | 'edit' | null>(null)
@@ -1113,6 +1152,7 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
   const wasAddAddressOpen = useRef(false)
   const previousRoute = useRef(route)
   const addressEditActive = editingAddressId !== null || addAddressOpen
+  const navigationBlocked = addressEditActive || contactFormMode !== null || contactSubmitting
 
   locationPathRef.current = locationPath
 
@@ -1170,6 +1210,9 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
       setContacts([])
       setContactsTotal(0)
       setContactsPage(1)
+      setContactsQuery('')
+      setContactsAppliedQuery('')
+      setAddressesPage(1)
       setEditingContact(null)
       setContactFormMode(null)
       setContactsError(null)
@@ -1206,10 +1249,17 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
     if (previousLocationPath.current !== locationPath) {
       const previousCustomerId = customerIdFromPath(previousLocationPath.current)
       const nextCustomerId = customerIdFromPath(locationPath)
+      const previousTab = new URLSearchParams(previousLocationPath.current.split('?')[1] ?? '').get('tab') ?? 'general'
+      const nextTab = new URLSearchParams(locationPath.split('?')[1] ?? '').get('tab') ?? 'general'
       previousLocationPath.current = locationPath
       resetGeneralFormBaseline(previousCustomerId !== undefined && previousCustomerId === nextCustomerId
         ? selectedCustomerRef.current
         : null)
+      if (previousCustomerId !== undefined && previousCustomerId === nextCustomerId && previousTab === 'contacts' && previousTab !== nextTab) {
+        setContactFormMode(null)
+        setEditingContact(null)
+        resetContactForm()
+      }
     }
   }, [locationPath])
 
@@ -1221,8 +1271,8 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
   }, [route])
 
   useEffect(() => {
-    onAddressEditingChange(addressEditActive)
-  }, [addressEditActive, onAddressEditingChange])
+    onAddressEditingChange(navigationBlocked)
+  }, [navigationBlocked, onAddressEditingChange])
 
   useEffect(() => () => onAddressEditingChange(false), [onAddressEditingChange])
 
@@ -1329,12 +1379,12 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
     }
   }
 
-  const loadContacts = async (id: string, requestedPage = contactsPage, requestedQuery = contactsQuery) => {
+  const loadContacts = async (id: string, requestedPage = contactsPage, requestedQuery = contactsAppliedQuery) => {
     const requestId = ++contactsRequestId.current
     setContactsLoading(true)
     setContactsError(null)
     try {
-      const params = new URLSearchParams({ page: String(requestedPage), pageSize: '25' })
+      const params = new URLSearchParams({ page: String(requestedPage), pageSize: String(DETAIL_PAGE_SIZE) })
       if (requestedQuery.trim()) params.set('q', requestedQuery.trim())
       const response = await fetch(`/api/v1/customers/${id}/contacts?${params.toString()}`, { credentials: 'include', cache: 'no-store' })
       if (!response.ok) {
@@ -1344,9 +1394,14 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
       }
       const result = await response.json() as { items: Contact[]; total: number }
       if (contactsRequestId.current !== requestId || customerIdFromPath(locationPathRef.current) !== id) return
+      const availablePageCount = Math.max(1, Math.ceil(result.total / DETAIL_PAGE_SIZE))
+      if (requestedPage > availablePageCount) {
+        void loadContacts(id, availablePageCount, requestedQuery)
+        return
+      }
       setContacts(result.items)
       setContactsTotal(result.total)
-      setContactsPage(requestedPage)
+      setContactsPage(availablePageCount === 1 ? 1 : requestedPage)
     } catch (reason) {
       if (contactsRequestId.current === requestId && customerIdFromPath(locationPathRef.current) === id)
         setContactsError(reason instanceof Error ? reason.message : 'Contacts could not be loaded.')
@@ -1387,8 +1442,17 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
 
   useEffect(() => {
     if (!isDetail || !customerId || detailTab !== 'contacts' || !selected || selected.id !== customerId) return
-    void loadContacts(customerId, contactsPage, contactsQuery)
-  }, [detailTab, customerId, isDetail, contactsPage, contactsQuery, selected?.id])
+    void loadContacts(customerId, contactsPage, contactsAppliedQuery)
+  }, [detailTab, customerId, isDetail, contactsPage, contactsAppliedQuery, selected?.id])
+
+  useEffect(() => {
+    if (!isDetail || !customerId || detailTab !== 'contacts' || !selected || selected.id !== customerId) return
+    const timer = window.setTimeout(() => {
+      setContactsPage(1)
+      setContactsAppliedQuery(contactsQuery.trim())
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [contactsQuery, detailTab, customerId, isDetail, selected?.id])
 
   useEffect(() => {
     if (addAddressOpen) {
@@ -1585,8 +1649,9 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
     resetContactForm(contact)
   }
 
-  const cancelContactForm = () => {
+  const cancelContactForm = async (returnFocus?: HTMLElement | null) => {
     if (contactSubmitting) return
+    if (contactFormDirtyRef.current && !await requestConfirmation({ title: CUSTOMER_EDITING_TITLE, description: CUSTOMER_EDITING_DESCRIPTION, confirmLabel: 'Discard changes', returnFocus })) return
     setContactFormMode(null)
     setEditingContact(null)
     resetContactForm()
@@ -1601,6 +1666,7 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
     const requestRoute = locationPathRef.current
     const form = new FormData(event.currentTarget)
     setContactSubmitting(true)
+    onGeneralEditingChange(true)
     setContactsError(null)
     try {
       const csrfToken = await csrf()
@@ -1615,10 +1681,13 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
       setContactFormMode(null)
       setEditingContact(null)
       resetContactForm()
-      await loadContacts(target.customer.id, 1, contactsQuery)
+      await loadContacts(target.customer.id, 1, contactsAppliedQuery)
     } catch (reason) {
       if (locationPathRef.current === requestRoute) setContactsError(reason instanceof Error ? reason.message : 'Contact could not be created.')
-    } finally { setContactSubmitting(false) }
+    } finally {
+      setContactSubmitting(false)
+      if (locationPathRef.current === requestRoute) onGeneralEditingChange(contactFormDirtyRef.current)
+    }
   }
 
   const updateContact = async (event: FormEvent<HTMLFormElement>) => {
@@ -1629,6 +1698,7 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
     const requestRoute = locationPathRef.current
     const form = new FormData(event.currentTarget)
     setContactSubmitting(true)
+    onGeneralEditingChange(true)
     setContactsError(null)
     try {
       const detailResponse = await fetch(`/api/v1/customers/${target.customer.id}/contacts/${editingContact.id}`, { credentials: 'include', cache: 'no-store' })
@@ -1644,11 +1714,15 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
       if (locationPathRef.current !== requestRoute || currentDetail()?.customer.id !== target.customer.id) return
       const updated = await response.json() as Contact
       setContacts(values => values.map(value => value.id === updated.id ? updated : value))
-      setEditingContact(updated)
-      resetContactForm(updated)
+      setContactFormMode(null)
+      setEditingContact(null)
+      resetContactForm()
     } catch (reason) {
       if (locationPathRef.current === requestRoute) setContactsError(reason instanceof Error ? reason.message : 'Contact could not be updated.')
-    } finally { setContactSubmitting(false) }
+    } finally {
+      setContactSubmitting(false)
+      if (locationPathRef.current === requestRoute) onGeneralEditingChange(contactFormDirtyRef.current)
+    }
   }
 
   const deleteContact = async (contact: Contact, returnFocus?: HTMLButtonElement) => {
@@ -1669,8 +1743,8 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
       })
       if (!response.ok) { if (locationPathRef.current === requestRoute) setContactsError(await readProblem(response)); return }
       if (locationPathRef.current !== requestRoute || currentDetail()?.customer.id !== target.customer.id) return
-      if (editingContact?.id === contact.id) cancelContactForm()
-      await loadContacts(target.customer.id, contactsPage, contactsQuery)
+      if (editingContact?.id === contact.id) void cancelContactForm()
+      await loadContacts(target.customer.id, contactsPage, contactsAppliedQuery)
     } catch (reason) {
       if (locationPathRef.current === requestRoute) setContactsError(reason instanceof Error ? reason.message : 'Contact could not be deleted.')
     } finally { setContactDeleteSubmitting(false) }
@@ -1692,13 +1766,20 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
   }
 
   const pageCount = Math.max(1, Math.ceil(total / 25))
+  const addressPageCount = Math.max(1, Math.ceil((selected?.addresses.length ?? 0) / DETAIL_PAGE_SIZE))
+  const visibleAddresses = selected?.addresses.slice((addressesPage - 1) * DETAIL_PAGE_SIZE, addressesPage * DETAIL_PAGE_SIZE) ?? []
+
+  useEffect(() => {
+    setAddressesPage(current => Math.min(current, addressPageCount))
+  }, [addressPageCount])
+
   if (isList) return <section className="page-section customer-page" aria-labelledby="customers-title">
     <div className="page-header"><div><p className="eyebrow">Workspace</p><h2 id="customers-title">Customers</h2><p className="page-description">Shared customer records for your workspace.</p></div><button type="button" onClick={() => navigate('/customers/new')}>New customer</button></div>
      <div className="customer-filters"><label>Search customers<input aria-label="Search customers" value={query} maxLength={100} onChange={event => updateListQuery('q', event.target.value)} /></label><label>City<input aria-label="Filter by city" value={locality} maxLength={120} onChange={event => updateListQuery('locality', event.target.value)} /></label><label>Status<select aria-label="Filter by status" value={activeFilter} onChange={event => updateListQuery('isActive', event.target.value)}><option value="">All statuses</option><option value="true">Active</option><option value="false">Inactive</option></select></label><label>Country<select aria-label="Filter by country" value={countryCode} onChange={event => updateListQuery('countryCode', event.target.value)}><option value="">All countries</option>{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label>Commercial Group<select aria-label="Filter by commercial group" value={groupFilter} onChange={event => updateListQuery('commercialGroup', event.target.value)}><option value="">All groups</option><option value={WITHOUT_GROUP_FILTER}>Without group</option>{groupFilter && groupFilter !== WITHOUT_GROUP_FILTER && !commercialGroups.some(group => group.id === groupFilter) && <option value={groupFilter}>Selected group</option>}{commercialGroups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label><label>Sort<select aria-label="Sort customers" value={sort} onChange={event => updateListQuery('sort', event.target.value)}><option value="legalName">Name</option><option value="updatedAt">Recently updated</option></select></label></div>
      {commercialGroupsError && <p role="alert" className="feedback error-feedback">{commercialGroupsError} <button type="button" className="link-button inline-action" onClick={retryCommercialGroups}>Retry loading groups</button></p>}
      {loading && <p role="status">Loading customers…</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{!loading && items.length === 0 && <p role="status" className="empty-state">No customers found.</p>}
     {items.length > 0 && <><div className="customer-table-wrap"><table className="customer-table"><caption className="visually-hidden">Customer list</caption><thead><tr><th scope="col">Customer</th><th scope="col">Tax identifier</th><th scope="col">Contact</th><th scope="col">Status</th></tr></thead><tbody>{items.map(item => <tr key={item.id}><td><button type="button" className="customer-link" onClick={() => navigate(`/customers/${item.id}`)}><strong>{item.legalName}</strong>{item.tradeName && <small>{item.tradeName}</small>}</button></td><td>{item.taxIdentifier ?? '—'}</td><td>{item.email ?? item.phone ?? '—'}</td><td><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{item.isActive ? 'Active' : 'Inactive'}</span></td></tr>)}</tbody></table></div><div className="customer-cards" aria-label="Customer cards">{items.map(item => <a href={`/customers/${item.id}`} className="customer-card" key={item.id} onClick={event => { event.preventDefault(); navigate(`/customers/${item.id}`) }}><span><strong>{item.legalName}</strong><small>{item.tradeName ?? item.taxIdentifier ?? 'No additional identification'}</small></span><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{item.isActive ? 'Active' : 'Inactive'}</span></a>)}</div></>}
-    <div className="list-footer"><span>{total} customer{total === 1 ? '' : 's'}</span><nav aria-label="Customer pagination" className="customer-pagination"><button type="button" disabled={page <= 1} onClick={() => updateListQuery('page', String(Math.max(1, page - 1)), Math.max(1, page - 1))}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" disabled={page >= pageCount} onClick={() => updateListQuery('page', String(Math.min(pageCount, page + 1)), Math.min(pageCount, page + 1))}>Next</button></nav></div>
+     <div className="list-footer"><span>{total} customer{total === 1 ? '' : 's'}</span>{pageCount > 1 && <Pagination ariaLabel="Customer pagination" page={page} pageCount={pageCount} onPageChange={nextPage => updateListQuery('page', String(nextPage), nextPage)} />}</div>
   </section>
   if (isCreate) return <section className="page-section customer-page" aria-labelledby="customer-create-title">
     <div className="page-header"><div><p className="eyebrow">Customers</p><h2 id="customer-create-title">New customer</h2><p className="page-description">Create a shared customer record and, optionally, its first address.</p></div><button type="button" className="secondary-button" onClick={() => navigate('/customers')}>Cancel</button></div>
@@ -1712,17 +1793,18 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
   </section>
   if (isCreate) return <section className="page-section customer-page" aria-labelledby="customer-create-title"><div className="page-header"><div><p className="eyebrow">Customers</p><h2 id="customer-create-title">New customer</h2><p className="page-description">Create a shared customer record and, optionally, its first address.</p></div><button type="button" className="secondary-button" onClick={() => navigate('/customers')}>Cancel</button></div><form className="customer-form" onSubmit={createCustomer}><fieldset><legend>Identity</legend><div className="form-grid"><label>Legal name<input name="legalName" required maxLength={100} /></label><label>Trade name<input name="tradeName" maxLength={100} /></label><label>Tax identifier<input name="taxIdentifier" maxLength={20} /></label><label>Tax country<select name="taxCountryCode" defaultValue="ES"><option value="ES">Spain (ES)</option>{countries.filter(country => country.code !== 'ES').map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label></div></fieldset><fieldset><legend>Contact</legend><div className="form-grid"><label>Email<input name="email" type="email" /></label><label>Phone<input name="phone" /></label><label>Website<input name="website" type="url" /></label><label>Notes<textarea name="notes" maxLength={4000} /></label></div></fieldset><fieldset><legend>Initial address</legend><div className="form-grid"><label>Address line<input name="addressLine1" maxLength={50} /></label><label>Locality<input name="locality" maxLength={50} /></label><label>Country<select name="addressCountryCode" defaultValue="ES">{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" defaultChecked /> Primary address</label></div></fieldset>{error && <p role="alert" className="feedback error-feedback">{error}</p>}<button type="submit">Create customer</button></form></section>
   if (isDetail && selected) return <section className="page-section customer-page" aria-labelledby="customer-detail-title">
-      <div className="page-header customer-detail-header"><div><p className="eyebrow">Customers / Detail</p><h2 id="customer-detail-title">Customer detail</h2><div className="customer-identity"><strong>{selected.legalName}</strong>{selected.tradeName && <span>{selected.tradeName}</span>}<span className={`status-pill ${selected.isActive ? 'status-active' : 'status-inactive'}`}>{selected.isActive ? 'Active' : 'Inactive'}</span></div></div><div className="customer-detail-actions"><button type="submit" form={detailTab === 'general' ? 'customer-detail-form' : undefined} disabled={addressEditActive || detailTab !== 'general' || customerSubmitting} title={addressEditActive ? ADDRESS_EDITING_REASON : detailTab !== 'general' ? 'Open the General tab to save customer changes.' : undefined} aria-describedby={addressEditActive ? ADDRESS_EDITING_HELP_ID : undefined}>{customerSubmitting ? 'Saving customer…' : 'Save customer'}</button>{role === 'ADMIN' && <button type="button" className="danger-action" disabled={addressEditActive} title={addressEditActive ? ADDRESS_EDITING_REASON : undefined} aria-describedby={addressEditActive ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => setDeleteDialogOpen(true)}>Delete customer</button>}<button type="button" className="secondary-button" disabled={addressEditActive} title={addressEditActive ? ADDRESS_EDITING_REASON : undefined} aria-describedby={addressEditActive ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => navigate('/customers')}>Back to customers</button></div></div>
-     <div className="detail-tabs" role="tablist" aria-label="Customer sections"><button type="button" role="tab" aria-selected={detailTab === 'general'} disabled={addressEditActive} title={addressEditActive ? ADDRESS_EDITING_REASON : undefined} aria-describedby={addressEditActive ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'general' ? 'active' : ''} onClick={() => { if (addressEditActive) return; if (navigate(`/customers/${selected.id}?tab=general`)) setDetailTab('general') }}>General</button><button type="button" role="tab" aria-selected={detailTab === 'addresses'} disabled={addressEditActive} title={addressEditActive ? ADDRESS_EDITING_REASON : undefined} aria-describedby={addressEditActive ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'addresses' ? 'active' : ''} onClick={() => { if (addressEditActive) return; if (navigate(`/customers/${selected.id}?tab=addresses`)) setDetailTab('addresses') }}>Addresses <span className="tab-count">{selected.addresses.length}</span></button><button type="button" role="tab" aria-selected={detailTab === 'contacts'} disabled={addressEditActive} title={addressEditActive ? ADDRESS_EDITING_REASON : undefined} aria-describedby={addressEditActive ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'contacts' ? 'active' : ''} onClick={() => { if (addressEditActive) return; if (navigate(`/customers/${selected.id}?tab=contacts`)) { setDetailTab('contacts'); setContactFormMode(null); setEditingContact(null); resetContactForm() } }}>Contacts <span className="tab-count">{contactsTotal}</span></button></div>
+      <div className="page-header customer-detail-header"><div><p className="eyebrow">Customers / Detail</p><h2 id="customer-detail-title">Customer detail</h2><div className="customer-identity"><strong>{selected.legalName}</strong>{selected.tradeName && <span>{selected.tradeName}</span>}<span className={`status-pill ${selected.isActive ? 'status-active' : 'status-inactive'}`}>{selected.isActive ? 'Active' : 'Inactive'}</span></div></div><div className="customer-detail-actions"><button type="submit" form={detailTab === 'general' ? 'customer-detail-form' : undefined} disabled={navigationBlocked || detailTab !== 'general' || customerSubmitting} title={navigationBlocked ? ADDRESS_EDITING_REASON : detailTab !== 'general' ? 'Open the General tab to save customer changes.' : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined}>{customerSubmitting ? 'Saving customer…' : 'Save customer'}</button>{role === 'ADMIN' && <button type="button" className="danger-action" disabled={navigationBlocked} title={navigationBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => setDeleteDialogOpen(true)}>Delete customer</button>}<button type="button" className="secondary-button" disabled={navigationBlocked} title={navigationBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => navigate('/customers')}>Back to customers</button></div></div>
+     <div className="detail-tabs" role="tablist" aria-label="Customer sections"><button type="button" role="tab" aria-selected={detailTab === 'general'} disabled={navigationBlocked} title={navigationBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'general' ? 'active' : ''} onClick={() => { if (navigationBlocked) return; if (navigate(`/customers/${selected.id}?tab=general`)) setDetailTab('general') }}>General</button><button type="button" role="tab" aria-selected={detailTab === 'addresses'} disabled={navigationBlocked} title={navigationBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'addresses' ? 'active' : ''} onClick={() => { if (navigationBlocked) return; if (navigate(`/customers/${selected.id}?tab=addresses`)) setDetailTab('addresses') }}>Addresses <span className="tab-count">{selected.addresses.length}</span></button><button type="button" role="tab" aria-selected={detailTab === 'contacts'} disabled={navigationBlocked} title={navigationBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'contacts' ? 'active' : ''} onClick={() => { if (navigationBlocked) return; if (navigate(`/customers/${selected.id}?tab=contacts`)) { setDetailTab('contacts'); setContactFormMode(null); setEditingContact(null); resetContactForm() } }}>Contacts <span className="tab-count">{contactsTotal}</span></button></div>
     {error && <p role="alert" className="feedback error-feedback">{error}</p>}
        {detailTab === 'general' ? <form key={selected.id} id="customer-detail-form" className="customer-form" onSubmit={updateCustomer} onChange={event => updateGeneralFormDirty(event.currentTarget)}><fieldset><legend>General information</legend><div className="form-grid"><label>Legal name<input name="legalName" required maxLength={100} defaultValue={selected.legalName} /></label><label>Trade name<input name="tradeName" maxLength={100} defaultValue={selected.tradeName ?? ''} /></label><label>Tax ID (CIF/NIF)<input name="taxIdentifier" maxLength={20} defaultValue={selected.taxIdentifier ?? ''} /></label><CommercialGroupSelect groups={commercialGroups} loading={commercialGroupsLoading} error={commercialGroupsError} currentGroupId={selected.commercialGroupId} defaultValue={selected.commercialGroupId ?? ''} onRetry={retryCommercialGroups} /><label>Email<input name="email" type="email" defaultValue={selected.email ?? ''} /></label><label>Phone<input name="phone" defaultValue={selected.phone ?? ''} /></label><label>Website<input name="website" type="url" defaultValue={selected.website ?? ''} /></label><label>Notes<textarea name="notes" defaultValue={selected.notes ?? ''} maxLength={4000} /></label></div></fieldset><p className="concurrency-note">Changes use the current customer ETag and preserve the draft when the server reports a conflict.</p></form> : detailTab === 'addresses' ? <section className="address-section" aria-labelledby="addresses-title">
       <div className="section-heading"><div><h3 id="addresses-title">Addresses</h3><p className="page-description">Address changes update the customer ETag.</p></div></div>
-       <ul className="record-list">{selected.addresses.map(address => editingAddressId === address.id
+         <ul className="record-list">{visibleAddresses.map(address => editingAddressId === address.id
          ? <AddressEditCard key={address.id} address={address} countries={countries} isSubmitting={addressUpdatingId === address.id} onSubmit={event => void updateAddress(address, event)} onCancel={() => { if (!addressUpdatingId) { setError(null); setEditingAddressId(null) } }} onDelete={() => void deleteAddress(address)} />
-         : <AddressReadOnlyCard key={address.id} address={address} countryName={countries.find(country => country.code === address.countryCode)?.name ?? address.countryCode} disabled={addressEditActive} onEdit={() => { if (addressEditActive) return; setError(null); setEditingAddressId(address.id) }} onDelete={trigger => void deleteAddress(address, trigger)} />)}</ul>
-        {!addAddressOpen && <button ref={addAddressButtonRef} type="button" className="secondary-button address-create-toggle" disabled={addressEditActive} title={addressEditActive ? ADDRESS_EDITING_REASON : undefined} aria-describedby={addressEditActive ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => { if (addressEditActive) return; setError(null); setAddAddressOpen(true) }}>Add address</button>}
+         : <AddressReadOnlyCard key={address.id} address={address} countryName={countries.find(country => country.code === address.countryCode)?.name ?? address.countryCode} disabled={navigationBlocked} onEdit={() => { if (navigationBlocked) return; setError(null); setEditingAddressId(address.id) }} onDelete={trigger => void deleteAddress(address, trigger)} />)}</ul>
+       <div className="list-footer"><span>{selected.addresses.length} address{selected.addresses.length === 1 ? '' : 'es'}</span>{addressPageCount > 1 && <Pagination ariaLabel="Address pagination" page={addressesPage} pageCount={addressPageCount} disabled={navigationBlocked || addressSubmitting || Boolean(addressUpdatingId)} onPageChange={setAddressesPage} />}</div>
+        {!addAddressOpen && <button ref={addAddressButtonRef} type="button" className="secondary-button address-create-toggle" disabled={navigationBlocked} title={navigationBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => { if (navigationBlocked) return; setError(null); setAddAddressOpen(true) }}>Add address</button>}
        {addAddressOpen && <form className="customer-form address-create-form" onSubmit={addAddress}><fieldset><legend>Add address</legend><AddressFields countries={countries} autoFocusFirstField /></fieldset><div className="record-actions address-form-actions"><button type="submit" disabled={addressSubmitting}>{addressSubmitting ? 'Adding address…' : 'Add address'}</button><button type="button" className="secondary-button" onClick={cancelAddAddress} disabled={addressSubmitting}>Cancel</button></div></form>}
-    </section> : <ContactsSection contacts={contacts} total={contactsTotal} page={contactsPage} query={contactsQuery} loading={contactsLoading} error={contactsError} formMode={contactFormMode} editingContact={editingContact} submitting={contactSubmitting} deleteSubmitting={contactDeleteSubmitting} onQueryChange={value => { setContactsQuery(value); setContactsPage(1) }} onPageChange={value => setContactsPage(value)} onStartCreate={() => { setContactsError(null); setEditingContact(null); setContactFormMode('create'); resetContactForm() }} onStartEdit={beginContactEdit} onCancel={cancelContactForm} onCreate={createContact} onUpdate={updateContact} onDelete={(contact, trigger) => void deleteContact(contact, trigger)} onDirtyChange={updateContactFormDirty} />}
+    </section> : <ContactsSection contacts={contacts} total={contactsTotal} page={contactsPage} query={contactsQuery} loading={contactsLoading} error={contactsError} formMode={contactFormMode} editingContact={editingContact} submitting={contactSubmitting} deleteSubmitting={contactDeleteSubmitting} onQueryChange={value => { contactsRequestId.current += 1; setContactsLoading(false); setContactsQuery(value) }} onPageChange={value => setContactsPage(value)} onStartCreate={() => { setContactsError(null); setEditingContact(null); setContactFormMode('create'); resetContactForm() }} onStartEdit={beginContactEdit} onCancel={cancelContactForm} onCreate={createContact} onUpdate={updateContact} onDelete={(contact, trigger) => void deleteContact(contact, trigger)} onDirtyChange={updateContactFormDirty} />}
     {deleteDialogOpen && <div className="customer-delete-overlay"><div className="customer-delete-dialog" role="dialog" aria-modal="true" aria-labelledby="customer-delete-title" aria-describedby="customer-delete-description"><h2 id="customer-delete-title">Delete customer?</h2><p id="customer-delete-description">This will permanently delete <strong>{selected.legalName}</strong> and its addresses. This action cannot be undone.</p>{error && <p role="alert" className="feedback error-feedback">{error}</p>}<div className="customer-delete-actions"><button type="button" className="secondary-button" onClick={() => setDeleteDialogOpen(false)} disabled={deleteSubmitting}>Cancel</button><button type="button" className="danger-action" onClick={() => void deleteCustomer()} disabled={deleteSubmitting}>{deleteSubmitting ? 'Deleting…' : 'Delete'}</button></div></div></div>}
     {confirmationDialog && <ConfirmationDialog {...confirmationDialog} onCancel={() => settleConfirmation(false)} onConfirm={() => settleConfirmation(true)} />}
   </section>
@@ -1731,7 +1813,7 @@ function CustomerArea({ locationPath, navigate, readProblem, role, onAddressEdit
   return <section className="page-section customer-page" aria-labelledby="customers-title"><div className="page-header"><div><p className="eyebrow">Workspace</p><h2 id="customers-title">Customers</h2><p className="page-description">Shared customer records for your workspace.</p></div><button type="button" onClick={() => navigate('/customers/new')}>New customer</button></div><div className="customer-filters"><label>Search customers<input aria-label="Search customers" value={query} maxLength={100} onChange={event => updateListQuery('q', event.target.value)} /></label><label>Locality<input aria-label="Filter by locality" value={locality} maxLength={50} onChange={event => updateListQuery('locality', event.target.value)} /></label><label>Status<select aria-label="Filter by status" value={activeFilter} onChange={event => updateListQuery('isActive', event.target.value)}><option value="">All statuses</option><option value="true">Active</option><option value="false">Inactive</option></select></label><label>Country<select aria-label="Filter by country" value={countryCode} onChange={event => updateListQuery('countryCode', event.target.value)}><option value="">All countries</option>{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label>Sort<select aria-label="Sort customers" value={sort} onChange={event => updateListQuery('sort', event.target.value)}><option value="legalName">Name</option><option value="updatedAt">Recently updated</option></select></label></div>{loading && <p role="status">Loading customers…</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{!loading && items.length === 0 && <p role="status" className="empty-state">No customers found.</p>}{items.length > 0 && <><div className="customer-table-wrap"><table className="customer-table"><caption className="visually-hidden">Customer list</caption><thead><tr><th scope="col">Customer</th><th scope="col">Tax identifier</th><th scope="col">Contact</th><th scope="col">Status</th></tr></thead><tbody>{items.map(item => <tr key={item.id}><td><button type="button" className="customer-link" onClick={() => navigate(`/customers/${item.id}`)}><strong>{item.legalName}</strong>{item.tradeName && <small>{item.tradeName}</small>}</button></td><td>{item.taxIdentifier ?? '—'}</td><td>{item.email ?? item.phone ?? '—'}</td><td><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{item.isActive ? 'Active' : 'Inactive'}</span></td></tr>)}</tbody></table></div><div className="customer-cards" aria-label="Customer cards">{items.map(item => <a href={`/customers/${item.id}`} className="customer-card" key={item.id} onClick={event => { event.preventDefault(); navigate(`/customers/${item.id}`) }}><span><strong>{item.legalName}</strong><small>{item.tradeName ?? item.taxIdentifier ?? 'No additional identification'}</small></span><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{item.isActive ? 'Active' : 'Inactive'}</span></a>)}</div></>}<div className="list-footer"><span>{total} customer{total === 1 ? '' : 's'}</span><nav aria-label="Customer pagination" className="customer-pagination"><button type="button" disabled={page <= 1} onClick={() => updateListQuery('page', String(Math.max(1, page - 1)), Math.max(1, page - 1))}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" disabled={page >= pageCount} onClick={() => updateListQuery('page', String(Math.min(pageCount, page + 1)), Math.min(pageCount, page + 1))}>Next</button></nav></div></section>
 }
 
-function CommercialGroupsPage({ readProblem }: { readProblem: (response: Response) => Promise<string> }) {
+function CommercialGroupsPage({ readProblem, onEditingChange }: { readProblem: (response: Response) => Promise<string>; onEditingChange: (editing: boolean) => void }) {
   const [items, setItems] = useState<CommercialGroup[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
@@ -1746,10 +1828,38 @@ function CommercialGroupsPage({ readProblem }: { readProblem: (response: Respons
   const [formLoading, setFormLoading] = useState(false)
   const [mutation, setMutation] = useState<'create' | 'edit' | 'delete' | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<CommercialGroup | null>(null)
+  const [discardConfirmationOpen, setDiscardConfirmationOpen] = useState(false)
   const listRequestId = useRef(0)
   const detailRequestId = useRef(0)
   const createOperation = useRef<{ key: string; fingerprint: string } | null>(null)
   const deleteTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const discardTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const formDirtyRef = useRef(false)
+  const formBaselineRef = useRef('')
+
+  const navigationBlocked = formMode !== null || mutation === 'create' || mutation === 'edit'
+
+  useEffect(() => {
+    onEditingChange(navigationBlocked)
+  }, [navigationBlocked, onEditingChange])
+
+  useEffect(() => () => onEditingChange(false), [onEditingChange])
+
+  useEffect(() => {
+    formBaselineRef.current = JSON.stringify({ name: editingGroup?.name ?? '', description: editingGroup?.description ?? '' })
+    formDirtyRef.current = false
+    setDiscardConfirmationOpen(false)
+  }, [formMode, editingGroup?.id])
+
+  const groupFormSnapshot = (form: HTMLFormElement) => JSON.stringify({
+    name: (form.elements.namedItem('name') as HTMLInputElement | null)?.value ?? '',
+    description: (form.elements.namedItem('description') as HTMLTextAreaElement | null)?.value ?? '',
+  })
+
+  const updateFormDirty = (form: HTMLFormElement) => {
+    const dirty = groupFormSnapshot(form) !== formBaselineRef.current
+    formDirtyRef.current = dirty
+  }
 
   const loadGroups = async (targetPage = page, targetQuery = query) => {
     const requestId = ++listRequestId.current
@@ -1762,6 +1872,11 @@ function CommercialGroupsPage({ readProblem }: { readProblem: (response: Respons
       if (!response.ok) throw new Error(await readProblem(response))
       const result = await response.json() as { items: CommercialGroup[]; page: number; pageSize: number; total: number }
       if (requestId !== listRequestId.current) return
+      const availablePageCount = Math.max(1, Math.ceil(result.total / Math.max(1, result.pageSize)))
+      if (targetPage > availablePageCount) {
+        void loadGroups(availablePageCount, targetQuery)
+        return
+      }
       setItems(result.items)
       setPage(result.page)
       setTotal(result.total)
@@ -1819,13 +1934,23 @@ function CommercialGroupsPage({ readProblem }: { readProblem: (response: Respons
     }
   }
 
-  const closeForm = () => {
-    if (mutation) return
+  const finishCloseForm = () => {
     setFormMode(null)
     setEditingGroup(null)
     setEditingEtag(null)
     setFormError(null)
     createOperation.current = null
+    formDirtyRef.current = false
+  }
+
+  const closeForm = (returnFocus?: HTMLElement | null) => {
+    if (mutation || formLoading) return
+    if (formDirtyRef.current) {
+      discardTriggerRef.current = returnFocus instanceof HTMLButtonElement ? returnFocus : null
+      setDiscardConfirmationOpen(true)
+      return
+    }
+    finishCloseForm()
   }
 
   const saveGroup = async (event: FormEvent<HTMLFormElement>) => {
@@ -1852,6 +1977,7 @@ function CommercialGroupsPage({ readProblem }: { readProblem: (response: Respons
         : await fetch('/api/v1/commercial-groups/' + editingGroup?.id, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': csrf, 'If-Match': editingEtag as string }, body: JSON.stringify({ name, description }) })
       if (!response.ok) { setFormError(await readProblem(response)); return }
       const nextPage = isCreate ? 1 : page
+      formDirtyRef.current = false
       setFormMode(null)
       setEditingGroup(null)
       setEditingEtag(null)
@@ -1885,13 +2011,14 @@ function CommercialGroupsPage({ readProblem }: { readProblem: (response: Respons
   return <section className="page-section commercial-groups-page" aria-labelledby="commercial-groups-title">
     <div className="page-header"><div><p className="eyebrow">Workspace</p><h2 id="commercial-groups-title">Commercial Groups</h2><p className="page-description">Shared customer classifications for this workspace.</p></div><button type="button" onClick={openCreate} disabled={Boolean(mutation) || formMode !== null}>New commercial group</button></div>
     {listError && <p role="alert" className="feedback error-feedback">{listError}</p>}
-    <div className="group-toolbar"><label>Search commercial groups<input aria-label="Search commercial groups" value={query} maxLength={100} onChange={event => { setPage(1); setQuery(event.target.value) }} /></label></div>
-    {formMode && <form className="admin-form commercial-group-form" aria-busy={formLoading || mutation === 'create' || mutation === 'edit'} onSubmit={saveGroup}><div className="section-heading"><div><h3>{formMode === 'create' ? 'New commercial group' : 'Edit commercial group'}</h3><p className="page-description">Names are unique across the shared workspace.</p></div></div>{formLoading ? <p role="status">Loading commercial group…</p> : <><label>Name<input name="name" required minLength={1} maxLength={100} defaultValue={editingGroup?.name ?? ''} autoFocus /></label><label>Description<textarea name="description" maxLength={500} defaultValue={editingGroup?.description ?? ''} /></label>{formError && <p role="alert" className="feedback error-feedback">{formError}</p>}<div className="record-actions"><button type="submit" disabled={Boolean(mutation)}>{mutation === 'create' ? 'Creating…' : mutation === 'edit' ? 'Saving…' : 'Save group'}</button><button type="button" className="secondary-button" onClick={closeForm} disabled={Boolean(mutation)}>Cancel</button></div></>}</form>}
+    <div className="customer-filters commercial-group-search"><label>Search commercial groups<input aria-label="Search commercial groups" value={query} maxLength={100} disabled={navigationBlocked} title={navigationBlocked ? COMMERCIAL_GROUP_EDITING_REASON : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined} onChange={event => { setPage(1); setQuery(event.target.value) }} /></label></div>
+    {formMode && <form className="admin-form commercial-group-form" aria-busy={formLoading || mutation === 'create' || mutation === 'edit'} onSubmit={saveGroup} onChange={event => updateFormDirty(event.currentTarget)}><div className="section-heading"><div><h3>{formMode === 'create' ? 'New commercial group' : 'Edit commercial group'}</h3><p className="page-description">Names are unique across the shared workspace.</p></div></div>{formLoading ? <p role="status">Loading commercial group…</p> : <><label>Name<input name="name" required minLength={1} maxLength={100} defaultValue={editingGroup?.name ?? ''} autoFocus /></label><label>Description<textarea name="description" maxLength={500} defaultValue={editingGroup?.description ?? ''} /></label>{formError && <p role="alert" className="feedback error-feedback">{formError}</p>}<div className="record-actions"><button type="submit" disabled={Boolean(mutation)}>{mutation === 'create' ? 'Creating…' : mutation === 'edit' ? 'Saving…' : 'Save group'}</button><button type="button" className="secondary-button" onClick={event => closeForm(event.currentTarget)} disabled={Boolean(mutation)}>Cancel</button></div></>}</form>}
     {loading && <p role="status">Loading commercial groups…</p>}
     {!loading && items.length === 0 && <p role="status" className="empty-state">No commercial groups found.</p>}
     {!loading && items.length > 0 && <ul className="admin-list commercial-group-list">{items.map(group => <li className="admin-list-item" key={group.id}><div className="admin-list-content"><strong>{group.name}</strong>{group.description && <p className="group-description">{group.description}</p>}</div><div className="group-actions"><button type="button" className="admin-list-action" onClick={() => void openEdit(group)} disabled={Boolean(mutation) || formMode !== null}>Edit</button><button type="button" className="admin-list-action danger-action" onClick={event => { deleteTriggerRef.current = event.currentTarget; setDeleteError(null); setDeleteTarget(group) }} disabled={Boolean(mutation) || formMode !== null}>Delete</button></div></li>)}</ul>}
-    {!loading && <div className="list-footer"><span>{total} group{total === 1 ? '' : 's'}</span><Pagination ariaLabel="Commercial groups pagination" page={page} pageCount={pageCount} onPageChange={nextPage => { setPage(nextPage); void loadGroups(nextPage, query) }} /></div>}
+    {!loading && <div className="list-footer"><span>{total} group{total === 1 ? '' : 's'}</span>{pageCount > 1 && <Pagination ariaLabel="Commercial groups pagination" page={page} pageCount={pageCount} disabled={navigationBlocked} onPageChange={nextPage => { setPage(nextPage); void loadGroups(nextPage, query) }} />}</div>}
     {deleteTarget && <ConfirmationDialog title="Delete commercial group?" description={'Delete “' + deleteTarget.name + '”? Groups with assigned customers cannot be deleted.'} confirmLabel="Delete group" busyLabel="Deleting…" confirmClassName="danger-action" returnFocus={deleteTriggerRef.current} error={deleteError} isSubmitting={mutation === 'delete'} onCancel={() => { if (!mutation) { setDeleteTarget(null); setDeleteError(null) } }} onConfirm={() => void confirmDelete()} />}
+    {discardConfirmationOpen && <ConfirmationDialog title={COMMERCIAL_GROUP_EDITING_TITLE} description={COMMERCIAL_GROUP_EDITING_DESCRIPTION} confirmLabel="Discard changes" returnFocus={discardTriggerRef.current} onCancel={() => setDiscardConfirmationOpen(false)} onConfirm={() => { setDiscardConfirmationOpen(false); finishCloseForm() }} />}
   </section>
 }
 
@@ -2029,8 +2156,9 @@ function LegacyAdminPanel({ invitations, users, integrations, integrationsLoaded
     <h3>Users</h3><ul className="admin-list">{users.map(member => <li className="admin-list-item" key={member.id}><span className="admin-list-content">{member.email} - {member.role}</span><button className="admin-list-action" type="button" onClick={() => onToggleUser(member)}>{member.isActive ? 'Deactivate' : 'Reactivate'}</button></li>)}</ul></div>
 }
 
-function Pagination({ page, pageCount, onPageChange, ariaLabel = 'Pagination' }: { page: number; pageCount: number; onPageChange: (page: number) => void; ariaLabel?: string }) {
-  return <nav className="pagination" aria-label={ariaLabel}><button type="button" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" disabled={page >= pageCount} onClick={() => onPageChange(page + 1)}>Next</button></nav>
+function Pagination({ page, pageCount, onPageChange, ariaLabel = 'Pagination', disabled = false }: { page: number; pageCount: number; onPageChange: (page: number) => void; ariaLabel?: string; disabled?: boolean }) {
+  if (pageCount <= 1) return null
+  return <nav className="pagination" aria-label={ariaLabel}><button type="button" disabled={disabled || page <= 1} onClick={() => onPageChange(page - 1)}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" disabled={disabled || page >= pageCount} onClick={() => onPageChange(page + 1)}>Next</button></nav>
 }
 
 function IntegrationSecretModal({ result, onClose }: { result: IntegrationSecretResponse; onClose: () => void }) {

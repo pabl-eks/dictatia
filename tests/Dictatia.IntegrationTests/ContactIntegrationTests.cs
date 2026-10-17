@@ -103,9 +103,74 @@ public sealed class ContactIntegrationTests(IdentityPostgresFixture postgres) : 
     }
 
     [Fact]
+    public async Task Concurrent_contact_replays_create_one_contact()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var customerResponse = await SendJsonAsync(client, HttpMethod.Post, "/api/v1/customers",
+            "{\"legalName\":\"Concurrent contact customer\",\"taxCountryCode\":\"ES\"}", csrf,
+            ("Idempotency-Key", "contact-concurrent-customer-01"));
+        var customer = (await customerResponse.Content.ReadFromJsonAsync<CustomerBody>())!;
+
+        var responses = await Task.WhenAll(
+            SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/contacts",
+                "{\"name\":\"Concurrent Contact\"}", csrf, ("Idempotency-Key", "contact-concurrent-create-01")),
+            SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/contacts",
+                "{\"name\":\"Concurrent Contact\"}", csrf, ("Idempotency-Key", "contact-concurrent-create-01")));
+
+        Assert.Equal(1, responses.Count(response => response.StatusCode == HttpStatusCode.Created));
+        Assert.Equal(1, responses.Count(response => response.StatusCode == HttpStatusCode.OK));
+        var ids = await Task.WhenAll(responses.Select(async response => (await response.Content.ReadFromJsonAsync<ContactBody>())!.Id));
+        Assert.Equal(ids[0], ids[1]);
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        Assert.Equal(1, await db.Contacts.CountAsync(contact => contact.CustomerId == customer.Id));
+    }
+
+    [Fact]
+    public async Task Concurrent_contact_create_and_customer_delete_leave_no_orphan()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var customerResponse = await SendJsonAsync(client, HttpMethod.Post, "/api/v1/customers",
+            "{\"legalName\":\"Contact race customer\",\"taxCountryCode\":\"ES\"}", csrf,
+            ("Idempotency-Key", "contact-race-customer-01"));
+        var customer = (await customerResponse.Content.ReadFromJsonAsync<CustomerBody>())!;
+        var customerEtag = customerResponse.Headers.GetValues("ETag").Single();
+
+        var createTask = SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/contacts",
+            "{\"name\":\"Race Contact\"}", csrf, ("Idempotency-Key", "contact-race-create-01"));
+        var deleteTask = SendAsync(client, HttpMethod.Delete, $"/api/v1/customers/{customer.Id}", csrf,
+            ("If-Match", customerEtag));
+        var create = await createTask;
+        var delete = await deleteTask;
+
+        Assert.True((create.StatusCode, delete.StatusCode) is
+            (HttpStatusCode.Created, HttpStatusCode.Conflict) or
+            (HttpStatusCode.NotFound, HttpStatusCode.NoContent));
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        var customerExists = await db.Customers.AnyAsync(item => item.Id == customer.Id);
+        var contactCount = await db.Contacts.CountAsync(item => item.CustomerId == customer.Id);
+        Assert.True(customerExists || contactCount == 0);
+    }
+
+    [Fact]
     public async Task Contacts_migration_has_restrictive_customer_fk_and_no_name_unique_index()
     {
         await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        await db.Database.MigrateAsync();
         await using var connection = new NpgsqlConnection(postgres.Container.GetConnectionString());
         await connection.OpenAsync();
         await using var table = connection.CreateCommand();
@@ -113,7 +178,8 @@ public sealed class ContactIntegrationTests(IdentityPostgresFixture postgres) : 
         Assert.True((bool)(await table.ExecuteScalarAsync())!);
         await using var constraint = connection.CreateCommand();
         constraint.CommandText = "SELECT delete_rule FROM information_schema.referential_constraints WHERE constraint_schema = 'dictatia' AND constraint_name = 'FK_Contacts_Customers_CustomerId'";
-        Assert.Equal("NO ACTION", (string)(await constraint.ExecuteScalarAsync())!);
+        var deleteRule = (string)(await constraint.ExecuteScalarAsync())!;
+        Assert.True(deleteRule is "NO ACTION" or "RESTRICT");
         await using var unique = connection.CreateCommand();
         unique.CommandText = "SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'dictatia' AND tablename = 'Contacts' AND indexdef ILIKE '%UNIQUE%' AND indexdef ILIKE '%\"Name\"%')";
         Assert.False((bool)(await unique.ExecuteScalarAsync())!);
