@@ -1,6 +1,6 @@
 # MVP-006 — Shared Contacts
 
-**Status:** `READY — implementation complete; release review pending`
+**Status:** `DONE — implemented, validated and approved`
 **Scope:** MVP-006 only
 **Depends on:** MVP-005, including the completed MVP-005.2 Commercial Groups increment
 **Owner module:** Contacts, with the existing Customers application boundary
@@ -8,8 +8,8 @@
 
 This document consolidates the nine approved MVP-006 decisions and records the
 implementation of the approved OpenAPI surface. The explicit human approval
-recorded for this increment moved it to `READY`; implementation is complete,
-but release review and human acceptance are still required before `DONE`.
+recorded for this increment moved it to `READY`. The implementation, release
+validation and human acceptance are complete; MVP-006 is now `DONE`.
 MVP-006 is one functional increment; internal engineering steps do not create
 separate increments or approval gates.
 
@@ -25,10 +25,11 @@ MVP-005.2 is complete in the current repository state:
   architecture record the approved merge.
 
 The repository workflow requires explicit human authorization before a planned
-increment moves to `READY`; that approval has now been given. The reviewed
-contract below is implemented by the Contacts vertical slice. Runtime and
-authoritative-contract comparison, full PostgreSQL verification and release
-review remain required before the increment can move to `DONE`.
+increment moves to `READY`; that approval was given before implementation. The
+reviewed contract below is implemented by the Contacts vertical slice.
+Runtime/authoritative-contract comparison, full PostgreSQL verification and
+release review have completed successfully, and the increment is approved as
+`DONE`.
 
 ## 2. Approved functional decisions
 
@@ -258,10 +259,10 @@ The functional and contractual Definition of Ready is satisfied by the nine
 approved decisions, the consolidated plan, the updated specification and the
 staged OpenAPI surface. No functional blocker remains in this task.
 
-The explicit human approval moved MVP-006 to `READY`. Implementation is now
-complete within the single-increment scope, and contract/runtime parity has
-been verified; human release review and approval are still required before it
-can move to `DONE`.
+The explicit human approval moved MVP-006 to `READY`. Implementation is
+complete within the single-increment scope, contract/runtime parity and the
+release checks have been verified, and the subsequent human approval moves
+MVP-006 to `DONE`.
 
 ## 10. Documentation impact
 
@@ -311,5 +312,5 @@ These corrections preserve the approved behavior and do not add operations.
 
 The frontend checks also passed from source: 81 Vitest tests, TypeScript lint
 and the production Vite build. `git diff --check` is clean apart from the
-repository's existing LF-to-CRLF advisory messages. MVP-006 remains `READY`;
-human review and PR approval are still required before `DONE`.
+repository's existing LF-to-CRLF advisory messages. Human release approval
+has now been granted; MVP-006 is `DONE`.

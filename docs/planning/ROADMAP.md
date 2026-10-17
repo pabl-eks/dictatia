@@ -60,12 +60,13 @@ PLAN-001
 
 Features may be split further when review risk warrants it, but may not be silently combined across phase boundaries.
 
-MVP-005.1 Customers and Addresses and MVP-005.2 Commercial Groups are complete.
-MVP-005.2 was approved and squash-merged through PR #12; its runtime and
-contract paths are release-available in the current `main` history. MVP-006
-Shared Contacts is the next documented increment and is now `READY` after
-explicit human approval; implementation has not started and its staged
-contract is not runtime-available.
+MVP-005.1 Customers and Addresses, MVP-005.2 Commercial Groups and MVP-006
+Shared Contacts are complete. MVP-005.2 was approved and squash-merged
+through PR #12; MVP-006 was implemented, validated and approved at merged
+commit `99216f9` (PR #13). Their runtime and contract paths are
+release-available in the current `main` history. MVP-007 Manual activities and
+timeline is the next documented increment; no implementation authorization is
+implied by this status update.
 
 ## Release gates
 

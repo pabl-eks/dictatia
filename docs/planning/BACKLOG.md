@@ -194,16 +194,16 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 - **Security/tests:** Members create/read/update shared customers; customer deletion remains Admin-only. Admins, Members and Bearer integrations with explicit `customers.write` may delete addresses, subject to `If-Match`, object authorization, CSRF for cookies and protected-reference checks. `customers.read` remains independent from write access. Validate strict Spanish fiscal algorithms, structural rules for all other EU countries, basic non-EU validation, bounds, search/sorts, same-address filters, atomic address changes, cross-creator collaboration, stale ETag, idempotency and duplicate suggestions. EF migrations must provision `pg_trgm` and `unaccent` before dependent objects.
 - **Acceptance/demo:** Member B reads and updates a customer created by Member A; a stale edit is rejected; customer and address writes are atomic; fiscal uniqueness and authorization are enforced server-side; customer deletion is impossible through Bearer; address deletion follows the approved exception; all criteria are covered by the slice test plan.
 - **Detailed plan:** [MVP-005.1 — Customers and Addresses](MVP-005.1-CUSTOMERS-ADDRESSES.md). Slices 1, 2 and 3 are `DONE`; MVP-005.1 is complete. MVP-005 remains `IN_PROGRESS`.
-- **Next increment:** [MVP-005.2 — Commercial Groups](MVP-005.2-COMMERCIAL-GROUPS.md) is `DONE`; Slices 1-4 are approved and merged. [MVP-006 — Shared Contacts](MVP-006-SHARED-CONTACTS.md) is the next increment and is `READY` after explicit human approval.
+- **Completed increments:** [MVP-005.2 — Commercial Groups](MVP-005.2-COMMERCIAL-GROUPS.md) and [MVP-006 — Shared Contacts](MVP-006-SHARED-CONTACTS.md) are `DONE` after implementation, release validation and human approval. MVP-007 is the next documented increment.
 - **Dependencies:** MVP-004.
 - **Commit:** `feat(customers): add shared customer management`
 
 ### MVP-006 — Shared contacts
 
-- **Status:** READY
+- **Status:** DONE
 - **Value:** Teams maintain customer contacts together.
 - **Scope:** Contact CRUD, filtering/pagination and customer-detail UI with attribution and concurrency.
-- **Detailed plan:** [MVP-006 — Shared Contacts](MVP-006-SHARED-CONTACTS.md). The nine functional and contract decisions are consolidated and explicitly approved; the increment is `READY`, implementation is complete and release review is pending.
+- **Detailed plan:** [MVP-006 — Shared Contacts](MVP-006-SHARED-CONTACTS.md). The nine functional and contract decisions are consolidated and explicitly approved; implementation, release validation and human approval are complete, so the increment is `DONE`.
 - **Excludes:** Private contacts and separate contact ownership.
 - **Security/tests:** Add and test independent `contacts.read`/`contacts.write` permissions. Validate the required customer relation, name/email/phone bounds and normalization; test shared Admin/Member access, invalid references, stale updates, restrictive customer deletion and physical contact deletion by Admins, Members and `contacts.write` integrations.
 - **Acceptance/demo:** Different Members create and update contacts on the same customer.
@@ -364,3 +364,4 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 | 2026-10-16 | Human approval and GitHub squash-and-merge of PR #12 verified on `main` at commit `a49d596`; Slice 4 acceptance checks, frontend/backend suites, PostgreSQL integration, contract and runtime OpenAPI checks are recorded as passing. MVP-005.2 moved to `DONE`. A separate uncommitted local `.github/workflows/ci.yml` change is outside this increment and remains untouched. |
 | 2026-10-16 | Consolidated the approved MVP-006 Shared Contacts decisions, staged the five-operation OpenAPI contract, reconciled permissions and restrictive customer deletion, and kept MVP-006 `PLANNED` pending explicit implementation authorization. |
 | 2026-10-16 | Explicit human approval moved MVP-006 Shared Contacts from `PLANNED` to `READY`; implementation is complete within the approved scope and release review remains pending. |
+| 2026-10-17 | MVP-006 Shared Contacts implementation, runtime/contract comparison, PostgreSQL and frontend validation were completed; human release approval moved the increment to `DONE` (merged as `99216f9`). |
