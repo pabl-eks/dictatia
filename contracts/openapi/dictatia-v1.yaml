@@ -1582,15 +1582,16 @@ paths:
         Commercial Group or the selected Customer. Neither customerId nor
         commercialGroupId selects the global scope; exactly one selects its
         scope and supplying both returns 400. Upcoming and History use the
-        server's fixed asOfUtc reference for the cursor sequence. Cursors are
-        opaque keyset cursors bound to the scope, filters, section, reference
-        and last ordering key. Upcoming orders startsAtUtc ascending then UUID;
+        server's protected timelineReference fixes one asOfUtc across both
+        sections. Each section then uses its own opaque keyset cursor bound to
+        the scope, filters, section, reference and last ordering key. Upcoming orders startsAtUtc ascending then UUID;
         History orders startsAtUtc descending then UUID. This is limited
         consistency rather than a strict database snapshot. Group membership
         is resolved through the current Customer relationship. Cookie callers
         need active membership; Bearer callers need activities.read. An
-        invalid or query-incompatible cursor returns the standard 422
-        validation Problem Details response.
+        invalid or query-incompatible reference or cursor returns the standard
+        422 validation Problem Details response. Supplying both cursor and
+        timelineReference returns 400.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -1603,6 +1604,7 @@ paths:
         - $ref: '#/components/parameters/ActivityToUtc'
         - $ref: '#/components/parameters/ActivitySection'
         - $ref: '#/components/parameters/ActivityCursor'
+        - $ref: '#/components/parameters/ActivityTimelineReference'
         - $ref: '#/components/parameters/ActivityLimit'
       responses:
         '200':
@@ -1629,10 +1631,11 @@ paths:
       summary: List a customer's shared activities
       description: >-
         Lists the selected Customer scope using the same timeline ordering,
-        section classification, fixed asOfUtc reference and opaque keyset
+        section classification, protected timelineReference and opaque keyset
         cursor rules as the global endpoint. Cookie callers need active
         membership; Bearer callers need activities.read. An invalid or
-        query-incompatible cursor returns 422 validation Problem Details.
+        query-incompatible reference or cursor returns 422 validation Problem
+        Details. Supplying both cursor and timelineReference returns 400.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -1644,6 +1647,7 @@ paths:
         - $ref: '#/components/parameters/ActivityToUtc'
         - $ref: '#/components/parameters/ActivitySection'
         - $ref: '#/components/parameters/ActivityCursor'
+        - $ref: '#/components/parameters/ActivityTimelineReference'
         - $ref: '#/components/parameters/ActivityLimit'
       responses:
         '200':
@@ -1652,6 +1656,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ActivityTimelineResponse'
+        '400':
+          $ref: '#/components/responses/ActivityCursorReferenceConflict'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -2351,6 +2357,13 @@ components:
       schema:
         type: string
         maxLength: 2048
+    ActivityTimelineReference:
+      name: timelineReference
+      in: query
+      description: Opaque protected reference that fixes asOfUtc for both Upcoming and History in one scope and filter sequence. It is mutually exclusive with cursor and does not grant access.
+      schema:
+        type: string
+        maxLength: 2048
     ActivityLimit:
       name: limit
       in: query
@@ -2448,7 +2461,13 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     ActivityFilterConflict:
-      description: The global activity query received both customerId and commercialGroupId. The scope selectors are mutually exclusive.
+      description: The activity query received mutually exclusive scope selectors or cursor/reference parameters. customerId and commercialGroupId, and cursor and timelineReference, cannot be supplied together.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ActivityCursorReferenceConflict:
+      description: The activity query supplied both cursor and timelineReference. Choose one continuation mechanism.
       content:
         application/problem+json:
           schema:
@@ -2924,7 +2943,7 @@ components:
     ActivityTimelineResponse:
       type: object
       additionalProperties: false
-      required: [items, nextCursor, hasMore, asOfUtc, section]
+      required: [items, nextCursor, timelineReference, hasMore, asOfUtc, section]
       properties:
         items:
           type: array
@@ -2933,6 +2952,10 @@ components:
         nextCursor:
           type: [string, 'null']
           maxLength: 2048
+        timelineReference:
+          type: string
+          maxLength: 2048
+          description: Opaque protected scope/filter reference shared by Upcoming and History. It fixes asOfUtc for its bounded lifetime and does not grant access.
         hasMore:
           type: boolean
         asOfUtc:

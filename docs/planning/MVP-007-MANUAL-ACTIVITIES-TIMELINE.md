@@ -1,6 +1,6 @@
 # MVP-007 - Manual Activities and Timeline
 
-**Status:** `READY - Slice 2 CRUD/security implemented; Slice 3 timeline and Slice 4 release review pending`
+**Status:** `READY - Slice 3 timeline queries and shared references implemented; Slice 4 PWA and release review pending`
 **Scope:** MVP-007 only
 **Depends on:** MVP-006 Shared Contacts (`DONE`)
 **Owner module:** Activities, with narrow Customers and Contacts application contracts
@@ -9,11 +9,12 @@
 This document consolidates the approved functional and contract decisions for
 manual commercial activities and the cross-customer timeline. The explicit
 human approval of the transition moves MVP-007 to `READY`. The explicit Slice
-1 and Slice 2 implementation tasks have now added the domain, persistence and
-nested CRUD/security foundation. Timeline collection reads and the remaining
-release work are still unavailable. The authoritative OpenAPI document stages
-the full reviewed contract; only the Slice 2 detail/mutation subset is runtime
-available until Slice 3 and contract/runtime reconciliation are complete.
+1, Slice 2 and Slice 3 implementation tasks have now added the domain,
+persistence, nested CRUD/security and read-only timeline query foundation,
+including the protected shared `timelineReference` anchor. The Activities PWA
+and release work remain unavailable. The authoritative OpenAPI document is
+reconciled for the runtime query and mutation/detail subset; the remaining
+frontend paths are still deferred to Slice 4.
 
 ## 1. Planning evidence and governance
 
@@ -249,6 +250,22 @@ Conflict` with RFC 9457 Problem Details and the stable code
 resource-state conflicts, distinct from `422` input validation errors. No
 Activity links are silently cleared or cascaded.
 
+### D-32 - Shared timeline reference
+
+Each successful timeline response returns an opaque protected
+`timelineReference` (bounded to 2,048 characters), including the first page and cursor continuations. When
+neither a cursor nor a reference is supplied, the server creates a new
+reference with a bounded 30-minute lifetime and fixes `asOfUtc` for that
+scope and normalized filter set. A client may reuse the same reference for
+Upcoming and History; the reference is deliberately not bound to a section.
+It is bound to Customer/Group scope and the type, status and date filters.
+Each section still has an independent cursor. `cursor` and
+`timelineReference` are mutually exclusive and produce the stable
+`activity_cursor_reference_conflict` `400` Problem Details response. Invalid,
+tampered, truncated, context-mismatched or expired references are generic
+`422` validation errors. Possessing a reference never bypasses authentication,
+active-membership or integration-scope checks.
+
 ## 3. Approved Activity model
 
 The domain model contains only fields required by the approved behavior:
@@ -278,9 +295,10 @@ to the same Customer.
 
 ## 4. Reviewed contract staged for implementation
 
-The following paths are approved and staged in the authoritative OpenAPI
-document. They remain unavailable at runtime until MVP-007 is implemented and
-the generated contract is reconciled:
+The following paths are approved in the authoritative OpenAPI document. The
+read-only timeline paths and the nested CRUD/detail paths are implemented and
+runtime-reconciled in Slices 2-3; the Activities PWA remains unavailable until
+Slice 4.
 
 ```text
 GET    /api/v1/activities
@@ -306,6 +324,7 @@ fromUtc
 toUtc
 section=upcoming|history
 cursor
+timelineReference
 limit
 ```
 
@@ -315,10 +334,12 @@ both returns `400 Bad Request` with a stable RFC 9457 validation problem. The
 Customer-nested endpoint derives its scope from the parent identifier and does
 not permit a conflicting filter.
 
-A successful list response should contain `items`, `nextCursor`, `hasMore`
-and the server `asOfUtc` reference. Each section has its own cursor. The
-cursor is opaque and binds section, filters, `asOfUtc` and the last ordering
-tuple; no generic cursor framework is required.
+A successful list response contains `items`, `nextCursor`,
+`timelineReference`, `hasMore`, `asOfUtc` and `section`. The same protected
+reference can initialize either section, while each section has its own
+opaque cursor. A cursor continuation returns the same reference and binds
+section, filters, `asOfUtc` and the last ordering tuple; no generic cursor
+framework is required. References expire after 30 minutes.
 
 Mutation headers and responses follow existing API conventions:
 
@@ -333,11 +354,13 @@ Mutation headers and responses follow existing API conventions:
 - RFC 9457 responses for `401`, `403`, `404`, `409`, `412`, `422`, `428` and
   `429` as applicable.
 
-Stable conflict codes are `idempotency_conflict`, `customer_has_activities`
-and `contact_has_activities`. Invalid assignees, foreign Contacts, malformed
-filters and invalid cursor context are `422` validation errors. The global
-filter conflict (`customerId` plus `commercialGroupId`) is the documented
-`400` validation problem.
+Stable conflict codes are `idempotency_conflict`, `customer_has_activities`,
+`contact_has_activities` and `activity_cursor_reference_conflict`. Invalid
+assignees, foreign Contacts, malformed filters and invalid cursor/reference
+context are `422` validation errors. The global filter conflict
+(`customerId` plus `commercialGroupId`) and the mutually exclusive
+`cursor`/`timelineReference` combination are documented `400` validation
+problems.
 
 ## 5. Authorization and integrity baseline
 
@@ -484,8 +507,8 @@ slice.
 
 **Status:** Implemented; pending human review. The nested create, detail,
 update and delete operations are runtime-available. The two collection GET
-operations and all timeline query capabilities remain intentionally deferred
-to Slice 3.
+operations were intentionally deferred to Slice 3 and are now implemented by
+the timeline query foundation described below.
 
 **Objective:** deliver the complete nested Activity lifecycle with shared
 authorization, idempotent creation and optimistic concurrency.
@@ -538,8 +561,8 @@ scope. Composite `ActivityContact` foreign keys remain the final
 cross-customer integrity guarantee. Customer and Contact deletion checks now
 return `customer_has_activities` and `contact_has_activities` without
 cascading links. Runtime OpenAPI metadata is reconciled for the implemented
-mutation/detail operations; collection GET operations are deliberately not
-mapped until Slice 3. Activity scalar and Contact-association changes share
+mutation/detail and collection GET operations. Activity scalar and
+Contact-association changes share
 the same persisted `ConcurrencyToken`: contact-only replacements rotate the
 strong ETag in the Activity transaction, and stale updates or deletes are
 rejected without partial changes. PostgreSQL integration coverage exercises
@@ -554,8 +577,9 @@ and current Commercial Group timelines with deterministic incremental loading.
 **Scope and affected modules:** add `Activities/Application/ActivityQueryService.cs`
 and query contracts; implement the read-only global route and the nested
 Customer list route using one query pipeline. Add filters for type, status and
-UTC date range, Upcoming/History classification, fixed server `asOfUtc`,
-opaque query-bound keyset cursors and stable UUID tie-break ordering.
+UTC date range, Upcoming/History classification, a protected shared
+`timelineReference`, opaque query-bound keyset cursors and stable UUID
+tie-break ordering.
 
 **Endpoints and schemas:**
 
@@ -563,7 +587,8 @@ opaque query-bound keyset cursors and stable UUID tie-break ordering.
   `commercialGroupId`;
 - `GET /api/v1/customers/{customerId}/activities` with equivalent timeline
   semantics;
-- `ActivityTimelineResponse`, `ActivitySection` and cursor/filter parameters.
+- `ActivityTimelineResponse` with `timelineReference`, `ActivitySection` and
+  cursor/filter parameters.
 
 **Dependencies:** Slices 1-2, indexed Activity/Contact/Customer data and the
 Commercial Group membership application contract; no Activity-to-Group FK.
@@ -574,19 +599,41 @@ not before `asOfUtc`; History contains all other records, including overdue
 planned Activities. Ordering is deterministic, each section has independent
 cursors, and cursor reuse with changed scope/filter/section is rejected.
 Concurrent inserts, deletes, status/date/group changes are documented as
-limited consistency; explicit refresh starts a new sequence.
+limited consistency; explicit refresh starts a new sequence. A shared
+reference can initialize both sections while section cursors remain
+independent.
 
 **Tests and validation:** query unit tests for filter exclusion, classification
 and ordering; PostgreSQL pagination and index tests; global/customer/group
 object-authorization and empty-state tests; cursor tamper/context mismatch,
 late-response and duplicate-prevention tests; concurrent mutation tests;
-Redocly and contract/runtime comparison checks (runtime comparison remains
-blocked until this slice is implemented).
+Redocly and contract/runtime comparison checks; runtime comparison is now
+covered for the implemented query and mutation/detail subset.
 
 **Risks and finish condition:** keyset cursor encoding must remain opaque and
 must not leak persistence details. The slice finishes when both endpoints use
 the same query semantics and all cursor, scope and concurrent-change tests are
 green.
+
+**Implementation record:** `Activities/Application/ActivityQueryService.cs`
+executes both timeline routes through one PostgreSQL query pipeline. It applies
+Customer and current Commercial Group scope filters, type/status/date filters,
+Upcoming/History classification and keyset predicates before materialization.
+Cursors and timeline references are versioned, query-bound and protected with
+separate ASP.NET Data Protection purposes. A reference carries the fixed
+`asOfUtc`, normalized scope/filters and a bounded 30-minute expiry; it is not
+bound to a section. Cursors carry the reference and their last
+`(StartsAtUtc, Id)` position. The response fetches at most `limit + 1` rows,
+never uses OFFSET, and returns an opaque continuation cursor when more rows
+exist. Independent section cursors remain separate, while requests using one
+reference preserve the same `asOfUtc` across Upcoming and History. Invalid,
+tampered, context-mismatched and expired references are generic validation
+errors; authentication and scope checks run on every request. No migration or
+new index was needed:
+the existing Activity `(CustomerId, StartsAtUtc, Id)`, `StartsAtUtc` and status
+indexes, together with the Commercial Group customer index, support the
+bounded predicates without materializing the collection or introducing an
+Activity-to-Group relation.
 
 ### Slice 4 - Activities PWA experience
 
@@ -671,27 +718,30 @@ claims today.
     duplicate prevention and stale-response isolation.
 14. Changing filters, Customer, Group or section resets cursors and loaded
     state without leaking another scope's activities.
-15. Cursor sequences retain a fixed server `asOfUtc` reference per sequence,
-    are opaque and query-bound, and document limited (not snapshot) behavior
-    under concurrent inserts, deletes and mutations.
-16. POST creation is actor-isolated and idempotent; an equivalent replay does
+15. Timeline references retain a fixed server `asOfUtc` across both sections
+    for the same scope and normalized filters, expire after a bounded lifetime,
+    are opaque and query-bound, and do not grant access.
+16. Cursor sequences remain independent per section, retain the shared
+    reference and last ordering key, and document limited (not snapshot)
+    behavior under concurrent inserts, deletes and mutations.
+17. POST creation is actor-isolated and idempotent; an equivalent replay does
     not create a duplicate and a conflicting fingerprint returns `409`.
-17. PATCH and DELETE require the current strong ETag and reject missing or
+18. PATCH and DELETE require the current strong ETag and reject missing or
     stale tags without side effects.
-18. Cookie mutations require CSRF; Bearer read and write scopes remain
+19. Cookie mutations require CSRF; Bearer read and write scopes remain
     independent; inactive, anonymous and insufficient callers are denied.
-19. Customer and Contact protected-reference rules return `409` with
+20. Customer and Contact protected-reference rules return `409` with
     `customer_has_activities` or `contact_has_activities` and prevent silent
     cascades or orphaned Activity links.
-20. Creator, modifier and responsible-user attribution is retained without
+21. Creator, modifier and responsible-user attribution is retained without
     becoming an authorization boundary.
-21. The PWA provides integrated creation/editing, accessible expandable cards,
+22. The PWA provides integrated creation/editing, accessible expandable cards,
     responsive layouts, navigation guards and custom deletion confirmation.
-22. Customers, Contacts, Addresses, Commercial Groups, sidebar behavior and
+23. Customers, Contacts, Addresses, Commercial Groups, sidebar behavior and
     session reset behavior have no regressions.
-23. Empty, loading, validation, authorization, network, stale-ETag and rate
+24. Empty, loading, validation, authorization, network, stale-ETag and rate
     limit states are exposed through RFC 9457-compatible UI handling.
-24. Runtime OpenAPI, PostgreSQL migrations, backend tests, frontend tests and
+25. Runtime OpenAPI, PostgreSQL migrations, backend tests, frontend tests and
     the documented manual demonstration match the approved contract.
 
 ## 10. Required test matrix
@@ -759,15 +809,16 @@ themselves.
 
 MVP-007 is now `READY` for implementation because the functional and contract
 decisions are approved and the staged contract passed the available CI
-validation. Slice 1 has been explicitly authorized and implemented; later
-slices still require their own authorization.
+validation. Slices 1-3 have been explicitly authorized and implemented;
+Slice 4 still requires its own authorization.
 
-While the remaining slices have not started:
+While Slice 4 has not started:
 
 - this document remains the scope and acceptance baseline;
-- the authoritative OpenAPI document stages the reviewed contract but is not
-  runtime-available;
-- the Slice 1 migration and Slice 2 runtime mutation/detail endpoints exist;
-- Slice 3 and Slice 4 have not started;
+- the authoritative OpenAPI document is reconciled with the implemented
+  Slice 2 mutation/detail and Slice 3 timeline query endpoints;
+- the Slice 1 migration, Slice 2 runtime mutation/detail endpoints and Slice 3
+  global/customer timeline queries exist;
+- Slice 4 (Activities PWA) remains deferred to its own authorization;
 - MVP-007.1 and the Dashboard remain future planning items;
 - MVP-007 remains `READY`.

@@ -1,4 +1,5 @@
 using Dictatia.Api.Activities.Domain;
+using System.Text.Json.Serialization;
 
 namespace Dictatia.Api.Activities.Api;
 
@@ -43,3 +44,18 @@ public sealed record ActivityMergePatch(
     string? Location,
     Guid? ResponsibleUserId,
     IReadOnlyList<Guid>? ContactIds);
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum ActivitySection
+{
+    upcoming,
+    history
+}
+
+public sealed record ActivityTimelineResponse(
+    IReadOnlyList<Activity> Items,
+    string? NextCursor,
+    string TimelineReference,
+    bool HasMore,
+    DateTime AsOfUtc,
+    ActivitySection Section);

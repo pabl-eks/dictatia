@@ -118,6 +118,7 @@ public static class IdentityModule
         });
 
         services.AddMemoryCache(options => options.SizeLimit = 10_000);
+        services.AddSingleton<TimeProvider>(TimeProvider.System);
         services.AddScoped<AuthRateLimiter>();
         services.AddScoped<InstanceStateService>();
         services.AddScoped<ActiveMembershipService>();
@@ -133,6 +134,7 @@ public static class IdentityModule
         services.AddScoped<Dictatia.Api.Customers.Application.ICustomerContactReferenceChecker, Dictatia.Api.Contacts.Application.ContactReferenceChecker>();
         services.AddScoped<Dictatia.Api.Contacts.Application.ContactService>();
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityService>();
+        services.AddScoped<Dictatia.Api.Activities.Application.ActivityQueryService>();
         services.AddScoped<Dictatia.Api.Activities.Application.ICustomerActivityReferenceChecker, Dictatia.Api.Activities.Application.ActivityReferenceChecker>();
         services.AddScoped<Dictatia.Api.Activities.Application.IContactActivityReferenceChecker, Dictatia.Api.Activities.Application.ActivityReferenceChecker>();
         services.AddScoped<Dictatia.Api.Activities.Application.IActivityContactReferenceChecker, Dictatia.Api.Contacts.Application.ActivityContactReferenceChecker>();

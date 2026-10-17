@@ -10,6 +10,7 @@ using Dictatia.Api.Identity.Infrastructure;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using Xunit;
@@ -386,7 +387,226 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         Assert.Equal(new[] { secondContact.Id }, currentBody.ContactIds);
     }
 
-    private WebApplicationFactory<Program> CreateFactory() => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+    [Fact]
+    public async Task Activity_timelines_classify_order_and_page_with_stable_as_of_reference()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var customer = await CreateCustomerAsync(client, csrf, "Timeline customer", "activity-customer-0011");
+        var now = DateTime.UtcNow;
+        var starts = new[]
+        {
+            now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(30),
+            now.AddMinutes(-10), now.AddMinutes(40), now.AddMinutes(50)
+        };
+        await CreateActivityAsync(client, customer.Id, csrf, starts[0], "activity-create-0011", "PLANNED");
+        await CreateActivityAsync(client, customer.Id, csrf, starts[1], "activity-create-0012", "PLANNED");
+        await CreateActivityAsync(client, customer.Id, csrf, starts[1], "activity-create-0020", "PLANNED");
+        await CreateActivityAsync(client, customer.Id, csrf, starts[2], "activity-create-0013", "PLANNED");
+        var overdue = await CreateActivityAsync(client, customer.Id, csrf, starts[3], "activity-create-0014", "PLANNED");
+        await CreateActivityAsync(client, customer.Id, csrf, starts[4], "activity-create-0015", "COMPLETED");
+        await CreateActivityAsync(client, customer.Id, csrf, starts[5], "activity-create-0016", "CANCELLED");
+
+        var upcoming = await GetTimelineAsync(client, "/api/v1/activities?section=upcoming&limit=2");
+        Assert.Equal("upcoming", upcoming.Section);
+        Assert.True(upcoming.HasMore);
+        var upcomingItems = upcoming.Items.ToList();
+        var asOf = upcoming.AsOfUtc;
+        var cursor = upcoming.NextCursor;
+        while (cursor is not null)
+        {
+            var next = await GetTimelineAsync(client, $"/api/v1/activities?section=upcoming&limit=2&cursor={Uri.EscapeDataString(cursor)}");
+            Assert.Equal(asOf, next.AsOfUtc);
+            Assert.Equal(upcoming.TimelineReference, next.TimelineReference);
+            upcomingItems.AddRange(next.Items);
+            cursor = next.NextCursor;
+        }
+        Assert.Equal(upcomingItems.Count, upcomingItems.Select(item => item.Id).Distinct().Count());
+        Assert.All(upcomingItems, item =>
+        {
+            Assert.Equal("PLANNED", item.Status);
+            Assert.True(item.StartsAtUtc >= asOf);
+        });
+        Assert.True(upcomingItems.Zip(upcomingItems.Skip(1)).All(pair =>
+            pair.First.StartsAtUtc < pair.Second.StartsAtUtc ||
+            (pair.First.StartsAtUtc == pair.Second.StartsAtUtc && pair.First.Id.CompareTo(pair.Second.Id) < 0)));
+
+        var history = await GetTimelineAsync(client, "/api/v1/activities?section=history&limit=2");
+        Assert.Equal("history", history.Section);
+        Assert.True(history.HasMore);
+        var historyItems = history.Items.ToList();
+        var historyAsOf = history.AsOfUtc;
+        cursor = history.NextCursor;
+        while (cursor is not null)
+        {
+            var next = await GetTimelineAsync(client, $"/api/v1/activities?section=history&limit=2&cursor={Uri.EscapeDataString(cursor)}");
+            Assert.Equal(historyAsOf, next.AsOfUtc);
+            Assert.Equal(history.TimelineReference, next.TimelineReference);
+            historyItems.AddRange(next.Items);
+            cursor = next.NextCursor;
+        }
+        Assert.Equal(historyItems.Count, historyItems.Select(item => item.Id).Distinct().Count());
+        Assert.Contains(historyItems, item => item.Id == overdue.Id && item.Status == "PLANNED");
+        Assert.Contains(historyItems, item => item.Status == "COMPLETED");
+        Assert.Contains(historyItems, item => item.Status == "CANCELLED");
+        Assert.True(historyItems.Zip(historyItems.Skip(1)).All(pair =>
+            pair.First.StartsAtUtc > pair.Second.StartsAtUtc ||
+            (pair.First.StartsAtUtc == pair.Second.StartsAtUtc && pair.First.Id.CompareTo(pair.Second.Id) > 0)));
+
+        var overdueDetail = await client.GetAsync($"/api/v1/customers/{customer.Id}/activities/{overdue.Id}");
+        var overdueBody = (await overdueDetail.Content.ReadFromJsonAsync<ActivityBody>())!;
+        Assert.Equal("PLANNED", overdueBody.Status);
+    }
+
+    [Fact]
+    public async Task Activity_timeline_cursor_keeps_reference_when_rows_change_between_pages()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var customer = await CreateCustomerAsync(client, csrf, "Changing timeline customer", "activity-customer-0020");
+        var now = DateTime.UtcNow;
+        var first = await CreateActivityAsync(client, customer.Id, csrf, now.AddMinutes(10), "activity-create-0021", "PLANNED");
+        var second = await CreateActivityAsync(client, customer.Id, csrf, now.AddMinutes(20), "activity-create-0022", "PLANNED");
+        var third = await CreateActivityAsync(client, customer.Id, csrf, now.AddMinutes(30), "activity-create-0023", "PLANNED");
+        var completedInitially = await CreateActivityAsync(client, customer.Id, csrf, now.AddMinutes(40), "activity-create-0025", "COMPLETED");
+
+        var firstPage = await GetTimelineAsync(client, $"/api/v1/customers/{customer.Id}/activities?section=upcoming&limit=1");
+        Assert.Equal(first.Id, firstPage.Items.Single().Id);
+        Assert.NotNull(firstPage.NextCursor);
+
+        var inserted = await CreateActivityAsync(client, customer.Id, csrf, now.AddMinutes(15), "activity-create-0024", "PLANNED");
+        var thirdDetail = await client.GetAsync($"/api/v1/customers/{customer.Id}/activities/{third.Id}");
+        var thirdEtag = thirdDetail.Headers.GetValues("ETag").Single();
+        var completed = await SendJsonAsync(client, HttpMethod.Patch, $"/api/v1/customers/{customer.Id}/activities/{third.Id}",
+            $$"""{"status":"COMPLETED","startsAtUtc":"{{now.AddMinutes(5).ToUniversalTime():O}}"}""", csrf,
+            ("If-Match", thirdEtag), ("Content-Type", "application/merge-patch+json"));
+        Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
+        var completedDetail = await client.GetAsync($"/api/v1/customers/{customer.Id}/activities/{completedInitially.Id}");
+        var completedEtag = completedDetail.Headers.GetValues("ETag").Single();
+        var restored = await SendJsonAsync(client, HttpMethod.Patch, $"/api/v1/customers/{customer.Id}/activities/{completedInitially.Id}",
+            "{\"status\":\"PLANNED\"}", csrf, ("If-Match", completedEtag), ("Content-Type", "application/merge-patch+json"));
+        Assert.Equal(HttpStatusCode.OK, restored.StatusCode);
+        var secondDetail = await client.GetAsync($"/api/v1/customers/{customer.Id}/activities/{second.Id}");
+        var secondEtag = secondDetail.Headers.GetValues("ETag").Single();
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(client, HttpMethod.Delete,
+            $"/api/v1/customers/{customer.Id}/activities/{second.Id}", csrf, ("If-Match", secondEtag))).StatusCode);
+
+        var nextPage = await GetTimelineAsync(client, $"/api/v1/customers/{customer.Id}/activities?section=upcoming&limit=100&cursor={Uri.EscapeDataString(firstPage.NextCursor!)}");
+        Assert.Equal(firstPage.AsOfUtc, nextPage.AsOfUtc);
+        Assert.DoesNotContain(nextPage.Items, item => item.Id == first.Id || item.Id == second.Id || item.Id == third.Id);
+        Assert.Contains(nextPage.Items, item => item.Id == inserted.Id);
+        Assert.Contains(nextPage.Items, item => item.Id == completedInitially.Id);
+    }
+
+    [Fact]
+    public async Task Activity_timelines_apply_customer_group_filters_and_reject_conflicting_scope()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var groupResponse = await SendJsonAsync(client, HttpMethod.Post, "/api/v1/commercial-groups",
+            "{\"name\":\"Timeline group\"}", csrf, ("Idempotency-Key", "activity-group-0011"));
+        Assert.Equal(HttpStatusCode.Created, groupResponse.StatusCode);
+        var group = (await groupResponse.Content.ReadFromJsonAsync<GroupBody>())!;
+        var groupedCustomerResponse = await SendJsonAsync(client, HttpMethod.Post, "/api/v1/customers",
+            $$"""{"legalName":"Grouped timeline customer","taxCountryCode":"ES","commercialGroupId":"{{group.Id}}"}""",
+            csrf, ("Idempotency-Key", "activity-customer-0012"));
+        Assert.Equal(HttpStatusCode.Created, groupedCustomerResponse.StatusCode);
+        var groupedCustomer = (await groupedCustomerResponse.Content.ReadFromJsonAsync<CustomerBody>())!;
+        var otherCustomer = await CreateCustomerAsync(client, csrf, "Other timeline customer", "activity-customer-0013");
+        await CreateActivityAsync(client, groupedCustomer.Id, csrf, DateTime.UtcNow.AddMinutes(15), "activity-create-0017", "PLANNED");
+        await CreateActivityAsync(client, otherCustomer.Id, csrf, DateTime.UtcNow.AddMinutes(15), "activity-create-0018", "PLANNED");
+
+        var groupTimeline = await GetTimelineAsync(client, $"/api/v1/activities?commercialGroupId={group.Id}&section=upcoming");
+        Assert.NotEmpty(groupTimeline.Items);
+        Assert.All(groupTimeline.Items, item => Assert.Equal(groupedCustomer.Id, item.CustomerId));
+        var customerTimeline = await GetTimelineAsync(client, $"/api/v1/customers/{groupedCustomer.Id}/activities?section=upcoming");
+        Assert.Single(customerTimeline.Items);
+        Assert.Equal(groupedCustomer.Id, customerTimeline.Items[0].CustomerId);
+
+        var conflict = await client.GetAsync($"/api/v1/activities?customerId={groupedCustomer.Id}&commercialGroupId={group.Id}");
+        Assert.Equal(HttpStatusCode.BadRequest, conflict.StatusCode);
+        Assert.Contains("activity_scope_conflict", await conflict.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+        var firstPage = await GetTimelineAsync(client, "/api/v1/activities?section=upcoming&limit=1");
+        Assert.NotNull(firstPage.NextCursor);
+        var tampered = firstPage.NextCursor![..^1] + (firstPage.NextCursor.EndsWith("A", StringComparison.Ordinal) ? "B" : "A");
+        var invalid = await client.GetAsync($"/api/v1/activities?section=upcoming&cursor={Uri.EscapeDataString(tampered)}");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+        var incompatible = await client.GetAsync($"/api/v1/activities?section=history&cursor={Uri.EscapeDataString(firstPage.NextCursor)}");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, incompatible.StatusCode);
+
+        var cursorAndReference = await client.GetAsync($"/api/v1/activities?section=upcoming&cursor={Uri.EscapeDataString(firstPage.NextCursor)}&timelineReference={Uri.EscapeDataString(firstPage.TimelineReference)}");
+        Assert.Equal(HttpStatusCode.BadRequest, cursorAndReference.StatusCode);
+        Assert.Contains("activity_cursor_reference_conflict", await cursorAndReference.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Activity_timeline_reference_is_shared_across_sections_and_expires()
+    {
+        await postgres.ResetAsync();
+        var clock = new AdjustableTimeProvider(new DateTimeOffset(2026, 10, 17, 12, 0, 0, TimeSpan.Zero));
+        using var factory = CreateFactory(clock);
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var customer = await CreateCustomerAsync(client, csrf, "Shared timeline reference customer", "activity-customer-0027");
+        var exactBoundary = await CreateActivityAsync(client, customer.Id, csrf, clock.GetUtcNow().UtcDateTime, "activity-create-0027", "PLANNED");
+        await CreateActivityAsync(client, customer.Id, csrf, clock.GetUtcNow().UtcDateTime.AddMinutes(-1), "activity-create-0028", "PLANNED");
+
+        var upcoming = await GetTimelineAsync(client, $"/api/v1/activities?customerId={customer.Id}&section=upcoming&limit=100");
+        Assert.Contains(upcoming.Items, item => item.Id == exactBoundary.Id);
+        Assert.NotNull(upcoming.TimelineReference);
+        var history = await GetTimelineAsync(client, $"/api/v1/activities?customerId={customer.Id}&section=history&timelineReference={Uri.EscapeDataString(upcoming.TimelineReference)}&limit=100");
+        Assert.Equal(upcoming.AsOfUtc, history.AsOfUtc);
+        Assert.Equal(upcoming.TimelineReference, history.TimelineReference);
+        Assert.DoesNotContain(history.Items, item => item.Id == exactBoundary.Id);
+
+        var tampered = upcoming.TimelineReference[..^1] + (upcoming.TimelineReference.EndsWith("A", StringComparison.Ordinal) ? "B" : "A");
+        var invalid = await client.GetAsync($"/api/v1/customers/{customer.Id}/activities?section=history&timelineReference={Uri.EscapeDataString(tampered)}");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+        var otherCustomer = await CreateCustomerAsync(client, csrf, "Other shared timeline reference customer", "activity-customer-0029");
+        var mismatched = await client.GetAsync($"/api/v1/customers/{otherCustomer.Id}/activities?section=history&timelineReference={Uri.EscapeDataString(upcoming.TimelineReference)}");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, mismatched.StatusCode);
+        var oversized = await client.GetAsync($"/api/v1/customers/{customer.Id}/activities?section=history&timelineReference={Uri.EscapeDataString(new string('x', 2049))}");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, oversized.StatusCode);
+
+        clock.Advance(TimeSpan.FromMinutes(31));
+        var expired = await client.GetAsync($"/api/v1/customers/{customer.Id}/activities?section=history&timelineReference={Uri.EscapeDataString(upcoming.TimelineReference)}");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, expired.StatusCode);
+        Assert.Contains("timelineReference", await expired.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Activity_timeline_requires_read_scope_and_does_not_upgrade_write_only_bearer()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+        var csrf = await GetCsrfAsync(admin);
+        var customer = await CreateCustomerAsync(admin, csrf, "Timeline permission customer", "activity-customer-0014");
+        await CreateActivityAsync(admin, customer.Id, csrf, DateTime.UtcNow.AddMinutes(20), "activity-create-0019", "PLANNED");
+        var readSecret = await CreateIntegrationCredentialAsync(admin, "timeline-read", "activities.read", "activity-read-0011");
+        var writeSecret = await CreateIntegrationCredentialAsync(admin, "timeline-write", "activities.write", "activity-write-0011");
+        using var read = factory.CreateClient();
+        read.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", readSecret);
+        using var write = factory.CreateClient();
+        write.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", writeSecret);
+
+        Assert.Equal(HttpStatusCode.OK, (await read.GetAsync("/api/v1/activities?section=upcoming")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await write.GetAsync("/api/v1/activities?section=upcoming")).StatusCode);
+    }
+
+    private WebApplicationFactory<Program> CreateFactory(TimeProvider? timeProvider = null) => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
     {
         builder.UseEnvironment("Testing");
         builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -394,6 +614,8 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
             ["ConnectionStrings:Postgres"] = postgres.Container.GetConnectionString(),
             ["Database:ApplyMigrations"] = "true"
         }));
+        if (timeProvider is not null)
+            builder.ConfigureTestServices(services => services.AddSingleton<TimeProvider>(timeProvider));
     });
 
     private static async Task BootstrapAsync(HttpClient client) =>
@@ -412,6 +634,23 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
             $$"""{"name":"{{name}}"}""", csrf, ("Idempotency-Key", key));
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<ContactBody>())!;
+    }
+
+    private static async Task<ActivityBody> CreateActivityAsync(HttpClient client, Guid customerId, string csrf,
+        DateTime startsAtUtc, string key, string status, string? summary = null)
+    {
+        var summaryJson = summary is null ? string.Empty : $",\"summary\":{JsonSerializer.Serialize(summary)}";
+        var payload = $$"""{"type":"VISIT","status":"{{status}}","startsAtUtc":"{{startsAtUtc.ToUniversalTime():O}}"{{summaryJson}}}""";
+        var response = await SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customerId}/activities", payload, csrf, ("Idempotency-Key", key));
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<ActivityBody>())!;
+    }
+
+    private static async Task<TimelineResponse> GetTimelineAsync(HttpClient client, string path)
+    {
+        var response = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<TimelineResponse>())!;
     }
 
     private static Task<HttpResponseMessage> GetCustomerAsync(HttpClient client, Guid id) => client.GetAsync($"/api/v1/customers/{id}");
@@ -460,6 +699,18 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
     private sealed record CsrfToken(string Token);
     private sealed record CustomerBody(Guid Id);
     private sealed record ContactBody(Guid Id, Guid CustomerId);
+    private sealed record GroupBody(Guid Id);
     private sealed record ActivityBody(Guid Id, Guid CustomerId, string Type, string Status, Guid[] ContactIds, string? Summary = null);
+    private sealed record TimelineActivityBody(Guid Id, Guid CustomerId, string Type, string Status, DateTime StartsAtUtc);
+    private sealed record TimelineResponse(TimelineActivityBody[] Items, string? NextCursor, string TimelineReference, bool HasMore, DateTime AsOfUtc, string Section);
     private sealed record IntegrationCredentialSecretResponse(string Secret);
+
+    private sealed class AdjustableTimeProvider(DateTimeOffset initialUtc) : TimeProvider
+    {
+        private DateTimeOffset currentUtc = initialUtc;
+
+        public override DateTimeOffset GetUtcNow() => currentUtc;
+
+        public void Advance(TimeSpan amount) => currentUtc = currentUtc.Add(amount);
+    }
 }

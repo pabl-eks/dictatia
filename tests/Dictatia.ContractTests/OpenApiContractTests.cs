@@ -400,6 +400,47 @@ public sealed class OpenApiContractTests
         Assert.Equal("#/components/responses/ActivityConflict", Scalar(Assert.IsType<YamlMappingNode>(Mapping(Mapping(detail, "delete"), "responses")[new YamlScalarNode("409")]), "$ref"));
     }
 
+    [Fact]
+    public void Mvp007_slice_three_contract_defines_global_and_customer_timeline_queries()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var components = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]);
+        var schemas = Mapping(components, "schemas");
+
+        var global = Mapping(paths, "/api/v1/activities");
+        var customer = Mapping(paths, "/api/v1/customers/{customerId}/activities");
+        Assert.Equal("listActivities", Scalar(Mapping(global, "get"), "operationId"));
+        Assert.Equal("listCustomerActivities", Scalar(Mapping(customer, "get"), "operationId"));
+
+        var globalParameters = Sequence(Mapping(global, "get"), "parameters").Children
+            .Select(node => Scalar(Assert.IsType<YamlMappingNode>(node), "$ref"))
+            .ToArray();
+        Assert.Contains("#/components/parameters/ActivityCustomerIdFilter", globalParameters);
+        Assert.Contains("#/components/parameters/ActivityCommercialGroupIdFilter", globalParameters);
+        Assert.Contains("#/components/parameters/ActivityCursor", globalParameters);
+        Assert.Contains("#/components/parameters/ActivityTimelineReference", globalParameters);
+        Assert.Contains("#/components/parameters/ActivityLimit", globalParameters);
+        var customerParameters = Sequence(Mapping(customer, "get"), "parameters").Children
+            .Select(node => Scalar(Assert.IsType<YamlMappingNode>(node), "$ref"))
+            .ToArray();
+        Assert.Contains("#/components/parameters/CustomerId", customerParameters);
+        Assert.Contains("#/components/parameters/ActivityTimelineReference", customerParameters);
+        Assert.DoesNotContain("#/components/parameters/ActivityCustomerIdFilter", customerParameters);
+
+        var timeline = Mapping(schemas, "ActivityTimelineResponse");
+        var required = Sequence(timeline, "required").Children.Select(node => node.ToString()).ToArray();
+        Assert.Equal(["items", "nextCursor", "timelineReference", "hasMore", "asOfUtc", "section"], required);
+        var timelineProperties = Mapping(timeline, "properties");
+        Assert.Equal("2048", Scalar(Mapping(timelineProperties, "nextCursor"), "maxLength"));
+        Assert.Equal("2048", Scalar(Mapping(timelineProperties, "timelineReference"), "maxLength"));
+        Assert.Equal("#/components/schemas/ActivitySection", Scalar(Mapping(timelineProperties, "section"), "$ref"));
+        var responses = Mapping(components, "responses");
+        Assert.NotNull(responses[new YamlScalarNode("ActivityCursorReferenceConflict")]);
+        Assert.Equal("#/components/responses/ActivityCursorReferenceConflict",
+            Scalar(Mapping(Mapping(Mapping(customer, "get"), "responses"), "400"), "$ref"));
+    }
+
     private static YamlMappingNode LoadContract()
     {
         var root = FindRepositoryRoot();

@@ -168,19 +168,21 @@ attribution, an optional active responsible member and an opaque concurrency
 token. Commercial Group scope is resolved through the current Customer
 membership; no Activity-to-Group foreign key is introduced.
 
-The staged API has a read-only global activity query plus nested Customer CRUD
-routes. `activities.read` and `activities.write` are independent integration
+The runtime API has a read-only global activity query plus nested Customer CRUD
+routes for the implemented MVP-007 subset. `activities.read` and `activities.write` are independent integration
 permissions; `activities.write` covers create, update and delete, while cookie
 mutations retain CSRF and Activity PATCH/DELETE retain strong ETags. The PWA
 reuses one timeline component for global, Group and Customer scopes, with
 independent Upcoming/History opaque keyset-cursor loading. `customerId` and
-`commercialGroupId` are mutually exclusive scope selectors, and a server-fixed
-`asOfUtc` is bound into each cursor with limited (not snapshot) consistency.
+`commercialGroupId` are mutually exclusive scope selectors. A protected
+`timelineReference` fixes `asOfUtc` across both sections for the normalized
+scope/filter set for 30 minutes; each section's cursor also carries that
+reference and its last ordering key. Cursor/reference conflicts are `400`,
+while invalid or expired references are generic `422` validation problems.
 Customer/Contact deletion protections use stable 409 reference-conflict codes.
 No Activity-to-Group foreign key, generic pagination framework or background
-worker is added. MVP-007 is `READY` for implementation, but its staged paths
-are not runtime-available until implementation and contract/runtime
-reconciliation.
+worker is added. MVP-007 remains `READY`; Slice 4 PWA and final
+contract/runtime release reconciliation are still pending.
 
 ## 7. API-first contract
 

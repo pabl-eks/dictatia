@@ -106,6 +106,7 @@ builder.Services.AddOpenApi("v1", options =>
             foreach (var operation in operations.Values)
             {
                 var customerOrReference = path.StartsWith("/api/v1/customers", StringComparison.Ordinal) ||
+                                           path.StartsWith("/api/v1/activities", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/commercial-groups", StringComparison.Ordinal) ||
                                            path == "/api/v1/reference/countries";
                 var customerDelete = path == "/api/v1/customers/{customerId}" && operation.OperationId == "deleteCustomer";
@@ -187,6 +188,26 @@ builder.Services.AddOpenApi("v1", options =>
                 maxLength: 100);
         }
 
+        foreach (var operationId in new[] { "listActivities", "listCustomerActivities" })
+        {
+            if (FindOperation(document, operationId) is not { } activityList) continue;
+            AddParameter(activityList, "type", ParameterLocation.Query, false, JsonSchemaType.String);
+            AddParameter(activityList, "status", ParameterLocation.Query, false, JsonSchemaType.String);
+            AddParameter(activityList, "fromUtc", ParameterLocation.Query, false, JsonSchemaType.String, "date-time");
+            AddParameter(activityList, "toUtc", ParameterLocation.Query, false, JsonSchemaType.String, "date-time");
+            AddParameter(activityList, "section", ParameterLocation.Query, false, JsonSchemaType.String);
+            AddParameter(activityList, "cursor", ParameterLocation.Query, false, JsonSchemaType.String, maxLength: 2048);
+            AddParameter(activityList, "timelineReference", ParameterLocation.Query, false, JsonSchemaType.String, maxLength: 2048);
+            AddParameter(activityList, "limit", ParameterLocation.Query, false, JsonSchemaType.Integer,
+                minimum: 1, maximum: 100, defaultValue: 25);
+        }
+
+        if (FindOperation(document, "listActivities") is { } globalActivityList)
+        {
+            AddParameter(globalActivityList, "customerId", ParameterLocation.Query, false, JsonSchemaType.String, "uuid");
+            AddParameter(globalActivityList, "commercialGroupId", ParameterLocation.Query, false, JsonSchemaType.String, "uuid");
+        }
+
         foreach (var operationId in new[] { "createCustomerContact", "createCustomerActivity" })
         {
             if (FindOperation(document, operationId) is not { } createOperation) continue;
@@ -205,7 +226,7 @@ builder.Services.AddOpenApi("v1", options =>
                 minLength: 1);
         }
 
-        foreach (var operationId in new[] { "listCustomerContacts", "createCustomerContact", "getCustomerContact", "updateCustomerContact", "deleteCustomerContact", "createCustomerActivity", "getCustomerActivity", "updateCustomerActivity", "deleteCustomerActivity" })
+        foreach (var operationId in new[] { "listCustomerContacts", "createCustomerContact", "getCustomerContact", "updateCustomerContact", "deleteCustomerContact", "listActivities", "listCustomerActivities", "createCustomerActivity", "getCustomerActivity", "updateCustomerActivity", "deleteCustomerActivity" })
         {
             if (FindOperation(document, operationId) is { } operation)
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
@@ -279,6 +300,17 @@ builder.Services.AddOpenApi("v1", options =>
                         contactsSchema.UniqueItems = true;
                     }
                 }
+            }
+
+            if (activitySchemas.TryGetValue("ActivityTimelineResponse", out var timelineComponent) &&
+                timelineComponent is OpenApiSchema timelineSchema && timelineSchema.Properties is { } timelineProperties)
+            {
+                if (timelineProperties.TryGetValue("nextCursor", out var nextCursor) && nextCursor is OpenApiSchema nextCursorSchema)
+                    nextCursorSchema.MaxLength = 2048;
+                if (timelineProperties.TryGetValue("timelineReference", out var timelineReference) && timelineReference is OpenApiSchema timelineReferenceSchema)
+                    timelineReferenceSchema.MaxLength = 2048;
+                if (timelineProperties.ContainsKey("section"))
+                    timelineProperties["section"] = new OpenApiSchemaReference("ActivitySection", document);
             }
         }
 

@@ -24,8 +24,20 @@ public static class ActivityEndpoints
 
     public static IEndpointRouteBuilder MapActivityEndpoints(this IEndpointRouteBuilder endpoints)
     {
+        endpoints.MapGet("/api/v1/activities", ListGlobal).WithName("listActivities")
+            .RequireAuthorization().WithTags("Activities")
+            .Produces<ActivityTimelineResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status422UnprocessableEntity)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests);
         var activities = endpoints.MapGroup("/api/v1/customers/{customerId:guid}/activities")
             .RequireAuthorization().WithTags("Activities");
+        activities.MapGet("", ListCustomer).WithName("listCustomerActivities")
+            .Produces<ActivityTimelineResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status422UnprocessableEntity)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests);
         activities.MapPost("", Create).WithName("createCustomerActivity")
             .Accepts<CreateActivityRequest>("application/json")
             .Produces<Activity>(StatusCodes.Status201Created).Produces<Activity>(StatusCodes.Status200OK)
@@ -51,6 +63,112 @@ public static class ActivityEndpoints
             .ProducesProblem(StatusCodes.Status409Conflict).ProducesProblem(StatusCodes.Status412PreconditionFailed)
             .ProducesProblem(StatusCodes.Status428PreconditionRequired).ProducesProblem(StatusCodes.Status429TooManyRequests);
         return endpoints;
+    }
+
+    private static async Task<IResult> ListGlobal(HttpContext context, AuthenticationService authentication,
+        ActivityQueryService service, CancellationToken cancellationToken)
+    {
+        if (await AuthorizeAsync(context, authentication, false, cancellationToken) is null) return Results.Empty;
+        if (!TryParseTimelineQuery(context, null, out var query, out var errors, out var scopeConflict, out var cursorReferenceConflict))
+        {
+            if (scopeConflict) return await Problem(context, StatusCodes.Status400BadRequest, "Activity Scope Conflict", "activity_scope_conflict");
+            if (cursorReferenceConflict) return await Problem(context, StatusCodes.Status400BadRequest, "Activity Cursor Reference Conflict", "activity_cursor_reference_conflict");
+            return await Validation(context, errors);
+        }
+        return await HandleList(context, service, query, cancellationToken);
+    }
+
+    private static async Task<IResult> ListCustomer(Guid customerId, HttpContext context, AuthenticationService authentication,
+        ActivityQueryService service, CancellationToken cancellationToken)
+    {
+        if (await AuthorizeAsync(context, authentication, false, cancellationToken) is null) return Results.Empty;
+        if (!TryParseTimelineQuery(context, customerId, out var query, out var errors, out _, out var cursorReferenceConflict))
+        {
+            if (cursorReferenceConflict) return await Problem(context, StatusCodes.Status400BadRequest, "Activity Cursor Reference Conflict", "activity_cursor_reference_conflict");
+            return await Validation(context, errors);
+        }
+        return await HandleList(context, service, query, cancellationToken);
+    }
+
+    private static async Task<IResult> HandleList(HttpContext context, ActivityQueryService service,
+        ActivityTimelineQuery query, CancellationToken cancellationToken)
+    {
+        var result = await service.ListAsync(query, cancellationToken);
+        if (result.CustomerNotFound) return await Problem(context, StatusCodes.Status404NotFound, "Not Found", "not_found");
+        if (result.Errors.Count > 0) return await Validation(context, result.Errors);
+        var response = new ActivityTimelineResponse(result.Items.Select(ToResponse).ToArray(), result.NextCursor,
+            result.TimelineReference!, result.HasMore, result.AsOfUtc,
+            query.Section == ActivityTimelineSection.Upcoming ? ActivitySection.upcoming : ActivitySection.history);
+        return Results.Json(response, JsonOptions);
+    }
+
+    private static bool TryParseTimelineQuery(HttpContext context, Guid? customerId,
+        out ActivityTimelineQuery query, out Dictionary<string, string[]> errors, out bool scopeConflict,
+        out bool cursorReferenceConflict)
+    {
+        errors = new(StringComparer.Ordinal);
+        scopeConflict = false;
+        cursorReferenceConflict = false;
+        var customerRoute = context.Request.RouteValues.ContainsKey("customerId");
+        Guid? groupId = null;
+        if (!customerRoute && customerId is null && !string.IsNullOrWhiteSpace(context.Request.Query["customerId"]))
+        {
+            if (!Guid.TryParse(context.Request.Query["customerId"], out var parsedCustomer)) errors["customerId"] = ["customerId must be a valid UUID."];
+            else customerId = parsedCustomer;
+        }
+        if (!customerRoute && !string.IsNullOrWhiteSpace(context.Request.Query["commercialGroupId"]))
+        {
+            if (!Guid.TryParse(context.Request.Query["commercialGroupId"], out var parsedGroup)) errors["commercialGroupId"] = ["commercialGroupId must be a valid UUID."];
+            else groupId = parsedGroup;
+        }
+        if (!customerRoute && customerId is not null && groupId is not null) scopeConflict = true;
+
+        ActivityType? type = null;
+        var typeText = context.Request.Query["type"].ToString();
+        if (!string.IsNullOrWhiteSpace(typeText))
+        {
+            if (Enum.TryParse(typeText, false, out ActivityType parsedType)) type = parsedType;
+            else errors["type"] = ["type must be VISIT or CALL."];
+        }
+        ActivityStatus? status = null;
+        var statusText = context.Request.Query["status"].ToString();
+        if (!string.IsNullOrWhiteSpace(statusText))
+        {
+            if (Enum.TryParse(statusText, false, out ActivityStatus parsedStatus)) status = parsedStatus;
+            else errors["status"] = ["status must be PLANNED, COMPLETED or CANCELLED."];
+        }
+        var from = ParseDate(context.Request.Query["fromUtc"].ToString(), "fromUtc", errors);
+        var to = ParseDate(context.Request.Query["toUtc"].ToString(), "toUtc", errors);
+        if (from is not null && to is not null && from > to) errors["toUtc"] = ["toUtc cannot precede fromUtc."];
+        var sectionText = context.Request.Query["section"].ToString();
+        var section = string.IsNullOrWhiteSpace(sectionText) ? ActivityTimelineSection.Upcoming : sectionText switch
+        {
+            "upcoming" => ActivityTimelineSection.Upcoming,
+            "history" => ActivityTimelineSection.History,
+            _ => (ActivityTimelineSection?)null
+        };
+        if (section is null) errors["section"] = ["section must be upcoming or history."];
+        var cursor = context.Request.Query["cursor"].ToString();
+        if (cursor.Length > 2048) errors["cursor"] = ["cursor must not exceed 2048 characters."];
+        var timelineReference = context.Request.Query["timelineReference"].ToString();
+        if (timelineReference.Length > 2048) errors["timelineReference"] = ["timelineReference must not exceed 2048 characters."];
+        cursorReferenceConflict = !string.IsNullOrWhiteSpace(cursor) && !string.IsNullOrWhiteSpace(timelineReference);
+        var limit = 25;
+        var limitText = context.Request.Query["limit"].ToString();
+        if (!string.IsNullOrWhiteSpace(limitText) && (!int.TryParse(limitText, out limit) || limit is < 1 or > 100)) errors["limit"] = ["limit must be between 1 and 100."];
+        query = new ActivityTimelineQuery(customerId, groupId, type, status, from, to, section ?? ActivityTimelineSection.Upcoming,
+            string.IsNullOrWhiteSpace(cursor) ? null : cursor,
+            string.IsNullOrWhiteSpace(timelineReference) ? null : timelineReference,
+            limit, customerRoute);
+        return errors.Count == 0 && !scopeConflict && !cursorReferenceConflict;
+    }
+
+    private static DateTime? ParseDate(string value, string name, Dictionary<string, string[]> errors)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (DateTimeOffset.TryParse(value, null, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var parsed)) return parsed.UtcDateTime;
+        errors[name] = [$"{name} must be a valid UTC date-time."];
+        return null;
     }
 
     private static async Task<IResult> Create(Guid customerId, HttpContext context, IAntiforgery antiforgery,

@@ -129,6 +129,8 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
                      "/api/v1/customers/{customerId}/addresses",
                      "/api/v1/customers/{customerId}/contacts",
                      "/api/v1/customers/{customerId}/contacts/{contactId}",
+                     "/api/v1/activities",
+                     "/api/v1/customers/{customerId}/activities",
                      "/api/v1/commercial-groups",
                      "/api/v1/commercial-groups/{groupId}",
                      "/api/v1/admin/integrations",
@@ -144,6 +146,23 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         Assert.True(paths.GetProperty("/api/v1/admin/integrations/{integrationId}/credentials").GetProperty("get").GetProperty("responses").TryGetProperty("429", out _));
         Assert.True(paths.GetProperty("/api/v1/commercial-groups").GetProperty("get").GetProperty("responses").TryGetProperty("429", out _));
         Assert.True(paths.GetProperty("/api/v1/commercial-groups/{groupId}").GetProperty("delete").GetProperty("responses").TryGetProperty("429", out _));
+
+        var activityTimeline = paths.GetProperty("/api/v1/activities").GetProperty("get");
+        Assert.Equal("listActivities", activityTimeline.GetProperty("operationId").GetString());
+        foreach (var parameter in new[] { "customerId", "commercialGroupId", "type", "status", "fromUtc", "toUtc", "section", "cursor", "timelineReference", "limit" })
+            AssertParameter(activityTimeline, parameter);
+        foreach (var status in new[] { "200", "400", "401", "403", "422", "429" })
+            Assert.True(activityTimeline.GetProperty("responses").TryGetProperty(status, out _));
+        AssertCookieAndBearerSecurity(activityTimeline);
+
+        var customerActivityTimeline = paths.GetProperty("/api/v1/customers/{customerId}/activities").GetProperty("get");
+        Assert.Equal("listCustomerActivities", customerActivityTimeline.GetProperty("operationId").GetString());
+        foreach (var parameter in new[] { "type", "status", "fromUtc", "toUtc", "section", "cursor", "timelineReference", "limit" })
+            AssertParameter(customerActivityTimeline, parameter);
+        Assert.DoesNotContain(customerActivityTimeline.GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "commercialGroupId");
+        foreach (var status in new[] { "200", "400", "401", "403", "404", "422", "429" })
+            Assert.True(customerActivityTimeline.GetProperty("responses").TryGetProperty(status, out _));
+        AssertCookieAndBearerSecurity(customerActivityTimeline);
 
         var commercialGroupCollection = paths.GetProperty("/api/v1/commercial-groups");
         Assert.Equal("listCommercialGroups", commercialGroupCollection.GetProperty("get").GetProperty("operationId").GetString());
@@ -179,6 +198,10 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         }
 
         var components = root.GetProperty("components").GetProperty("schemas");
+        var activityTimelineSchema = components.GetProperty("ActivityTimelineResponse");
+        Assert.Equal(2048, activityTimelineSchema.GetProperty("properties").GetProperty("nextCursor").GetProperty("maxLength").GetInt32());
+        Assert.Equal(2048, activityTimelineSchema.GetProperty("properties").GetProperty("timelineReference").GetProperty("maxLength").GetInt32());
+        Assert.Equal("#/components/schemas/ActivitySection", activityTimelineSchema.GetProperty("properties").GetProperty("section").GetProperty("$ref").GetString());
 
         var groupCreate = commercialGroupCollection.GetProperty("post");
         AssertParameter(groupCreate, "X-CSRF-TOKEN");
