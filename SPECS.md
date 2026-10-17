@@ -148,8 +148,8 @@ and PWA entries are available at runtime.
   out of scope.
 
 ### M2.1. Contacts (subsequent increment)
-MVP-006 Shared Contacts is `READY` after explicit human approval; runtime
-implementation remains pending. Its approved contract and functional
+MVP-006 Shared Contacts is `READY`; its implementation is complete and the
+release review remains pending. Its approved contract and functional
 decisions are:
 - Contact CRUD is nested under `/api/v1/customers/{customerId}/contacts`;
   each contact has one immutable customer association and no global or

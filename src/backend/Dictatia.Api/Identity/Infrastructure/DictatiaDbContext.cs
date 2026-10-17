@@ -1,5 +1,6 @@
 using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Customers.Domain;
+using Dictatia.Api.Contacts.Domain;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
@@ -21,6 +22,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
     public DbSet<CommercialGroup> CommercialGroups => Set<CommercialGroup>();
     public DbSet<CommercialGroupCreationOperation> CommercialGroupCreationOperations => Set<CommercialGroupCreationOperation>();
     public DbSet<CustomerDeletionAudit> CustomerDeletionAudits => Set<CustomerDeletionAudit>();
+    public DbSet<Contact> Contacts => Set<Contact>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -339,6 +341,31 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 .HasDatabaseName("UX_CommercialGroupCreationOperations_Scope").IsUnique();
             entity.HasIndex(operation => operation.ExpiresAtUtc)
                 .HasDatabaseName("IX_CommercialGroupCreationOperations_ExpiresAtUtc");
+        });
+
+        builder.Entity<Contact>(entity =>
+        {
+            entity.ToTable("Contacts", table =>
+            {
+                table.HasCheckConstraint("CK_Contacts_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
+                table.HasCheckConstraint("CK_Contacts_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
+            });
+            entity.HasKey(contact => contact.Id);
+            entity.Property(contact => contact.Name).HasMaxLength(150).IsRequired();
+            entity.Property(contact => contact.Role).HasMaxLength(100);
+            entity.Property(contact => contact.Email).HasMaxLength(254);
+            entity.Property(contact => contact.Phone).HasMaxLength(40);
+            entity.Property(contact => contact.CreatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(contact => contact.UpdatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(contact => contact.ConcurrencyToken).IsConcurrencyToken();
+            entity.HasIndex(contact => new { contact.CustomerId, contact.Name, contact.Id })
+                .HasDatabaseName("IX_Contacts_CustomerNameId");
+            entity.HasIndex(contact => contact.CustomerId).HasDatabaseName("IX_Contacts_CustomerId");
+            entity.HasOne<Customer>().WithMany().HasForeignKey(contact => contact.CustomerId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(contact => contact.CreatedByUserId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(contact => contact.UpdatedByUserId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<Integration>().WithMany().HasForeignKey(contact => contact.CreatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<Integration>().WithMany().HasForeignKey(contact => contact.UpdatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
         });
 
         builder.Entity<CustomerDeletionAudit>(entity =>

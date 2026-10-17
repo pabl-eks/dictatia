@@ -203,7 +203,7 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 - **Status:** READY
 - **Value:** Teams maintain customer contacts together.
 - **Scope:** Contact CRUD, filtering/pagination and customer-detail UI with attribution and concurrency.
-- **Detailed plan:** [MVP-006 — Shared Contacts](MVP-006-SHARED-CONTACTS.md). The nine functional and contract decisions are consolidated and explicitly approved; the increment is `READY` for implementation, which has not started.
+- **Detailed plan:** [MVP-006 — Shared Contacts](MVP-006-SHARED-CONTACTS.md). The nine functional and contract decisions are consolidated and explicitly approved; the increment is `READY`, implementation is complete and release review is pending.
 - **Excludes:** Private contacts and separate contact ownership.
 - **Security/tests:** Add and test independent `contacts.read`/`contacts.write` permissions. Validate the required customer relation, name/email/phone bounds and normalization; test shared Admin/Member access, invalid references, stale updates, restrictive customer deletion and physical contact deletion by Admins, Members and `contacts.write` integrations.
 - **Acceptance/demo:** Different Members create and update contacts on the same customer.
@@ -363,4 +363,4 @@ The authoritative OpenAPI contract is expanded incrementally. **Approved decisio
 | 2026-10-15 | Completed MVP-005.2 Slice 4 hardening: addressed customer-detail form state and confirmation-dialog keyboard focus, added paginated-catalog and runtime OpenAPI regression coverage, and executed the applicable PostgreSQL, contract and frontend checks. MVP-005.2 remains IN_REVIEW pending human approval. |
 | 2026-10-16 | Human approval and GitHub squash-and-merge of PR #12 verified on `main` at commit `a49d596`; Slice 4 acceptance checks, frontend/backend suites, PostgreSQL integration, contract and runtime OpenAPI checks are recorded as passing. MVP-005.2 moved to `DONE`. A separate uncommitted local `.github/workflows/ci.yml` change is outside this increment and remains untouched. |
 | 2026-10-16 | Consolidated the approved MVP-006 Shared Contacts decisions, staged the five-operation OpenAPI contract, reconciled permissions and restrictive customer deletion, and kept MVP-006 `PLANNED` pending explicit implementation authorization. |
-| 2026-10-16 | Explicit human approval moved MVP-006 Shared Contacts from `PLANNED` to `READY`; implementation has not started and the staged OpenAPI contract remains unavailable at runtime. |
+| 2026-10-16 | Explicit human approval moved MVP-006 Shared Contacts from `PLANNED` to `READY`; implementation is complete within the approved scope and release review remains pending. |

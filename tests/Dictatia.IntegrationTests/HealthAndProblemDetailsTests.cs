@@ -127,6 +127,8 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
                      "/api/v1/customers",
                      "/api/v1/customers/{customerId}",
                      "/api/v1/customers/{customerId}/addresses",
+                     "/api/v1/customers/{customerId}/contacts",
+                     "/api/v1/customers/{customerId}/contacts/{contactId}",
                      "/api/v1/commercial-groups",
                      "/api/v1/commercial-groups/{groupId}",
                      "/api/v1/admin/integrations",
@@ -166,12 +168,17 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
                 $"Runtime OpenAPI is missing response header {name} for status {status}.");
         static void AssertParameter(JsonElement operation, string name) =>
             Assert.Contains(operation.GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == name);
+        static JsonElement FindParameter(JsonElement operation, string name) =>
+            operation.GetProperty("parameters").EnumerateArray()
+                .Single(parameter => parameter.GetProperty("name").GetString() == name);
         static void AssertCookieAndBearerSecurity(JsonElement operation)
         {
             var alternatives = operation.GetProperty("security").EnumerateArray().ToArray();
             Assert.Contains(alternatives, alternative => alternative.TryGetProperty("cookieAuth", out _));
             Assert.Contains(alternatives, alternative => alternative.TryGetProperty("bearerAuth", out _));
         }
+
+        var components = root.GetProperty("components").GetProperty("schemas");
 
         var groupCreate = commercialGroupCollection.GetProperty("post");
         AssertParameter(groupCreate, "X-CSRF-TOKEN");
@@ -195,6 +202,86 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         AssertParameter(groupDelete, "X-CSRF-TOKEN");
         AssertParameter(groupDelete, "If-Match");
         AssertCookieAndBearerSecurity(groupDelete);
+
+        var contactCollection = paths.GetProperty("/api/v1/customers/{customerId}/contacts");
+        Assert.Equal("listCustomerContacts", contactCollection.GetProperty("get").GetProperty("operationId").GetString());
+        Assert.Equal("createCustomerContact", contactCollection.GetProperty("post").GetProperty("operationId").GetString());
+        var contactResponseReference = contactCollection.GetProperty("post").GetProperty("responses").GetProperty("201")
+            .GetProperty("content").GetProperty("application/json").GetProperty("schema").GetProperty("$ref").GetString();
+        Assert.Equal("#/components/schemas/Contact", contactResponseReference);
+        Assert.False(components.TryGetProperty("ContactResponse", out _));
+        AssertParameter(contactCollection.GetProperty("get"), "q");
+        AssertParameter(contactCollection.GetProperty("get"), "page");
+        AssertParameter(contactCollection.GetProperty("get"), "pageSize");
+        AssertParameter(contactCollection.GetProperty("post"), "X-CSRF-TOKEN");
+        AssertParameter(contactCollection.GetProperty("post"), "Idempotency-Key");
+        AssertHeader(contactCollection.GetProperty("post"), "201", "Location");
+        AssertHeader(contactCollection.GetProperty("post"), "201", "ETag");
+        AssertHeader(contactCollection.GetProperty("post"), "429", "Retry-After");
+        Assert.True(contactCollection.GetProperty("post").GetProperty("responses").TryGetProperty("404", out _));
+        AssertCookieAndBearerSecurity(contactCollection.GetProperty("get"));
+        AssertCookieAndBearerSecurity(contactCollection.GetProperty("post"));
+
+        var contactList = contactCollection.GetProperty("get");
+        var page = FindParameter(contactList, "page");
+        Assert.Equal(1, page.GetProperty("schema").GetProperty("minimum").GetInt32());
+        Assert.Equal(1, page.GetProperty("schema").GetProperty("default").GetInt32());
+        var pageSize = FindParameter(contactList, "pageSize");
+        Assert.Equal(1, pageSize.GetProperty("schema").GetProperty("minimum").GetInt32());
+        Assert.Equal(100, pageSize.GetProperty("schema").GetProperty("maximum").GetInt32());
+        Assert.Equal(25, pageSize.GetProperty("schema").GetProperty("default").GetInt32());
+        var query = FindParameter(contactList, "q");
+        Assert.Equal(100, query.GetProperty("schema").GetProperty("maxLength").GetInt32());
+
+        var contactCreate = contactCollection.GetProperty("post");
+        var csrf = FindParameter(contactCreate, "X-CSRF-TOKEN");
+        Assert.False(csrf.TryGetProperty("required", out var csrfRequired) && csrfRequired.GetBoolean());
+        Assert.Equal(1, csrf.GetProperty("schema").GetProperty("minLength").GetInt32());
+        var idempotency = FindParameter(contactCreate, "Idempotency-Key");
+        Assert.True(idempotency.GetProperty("required").GetBoolean());
+        Assert.Equal(16, idempotency.GetProperty("schema").GetProperty("minLength").GetInt32());
+        Assert.Equal(128, idempotency.GetProperty("schema").GetProperty("maxLength").GetInt32());
+
+        var createContactSchema = components.GetProperty("CreateContactRequest");
+        var createRequired = createContactSchema.GetProperty("required").EnumerateArray().Select(item => item.GetString()!).ToArray();
+        Assert.Equal(["name"], createRequired);
+        Assert.False(createContactSchema.GetProperty("additionalProperties").GetBoolean());
+        Assert.Equal("email", createContactSchema.GetProperty("properties").GetProperty("email").GetProperty("format").GetString());
+
+        var problemDetails = components.GetProperty("ProblemDetails");
+        var problemRequired = problemDetails.GetProperty("required").EnumerateArray().Select(item => item.GetString()!).ToArray();
+        Assert.Contains("correlationId", problemRequired);
+        Assert.Equal("string", problemDetails.GetProperty("properties").GetProperty("type").GetProperty("type").GetString());
+        Assert.Equal("integer", problemDetails.GetProperty("properties").GetProperty("status").GetProperty("type").GetString());
+        Assert.Equal("uri-reference", problemDetails.GetProperty("properties").GetProperty("instance").GetProperty("format").GetString());
+        Assert.True(problemDetails.GetProperty("properties").TryGetProperty("code", out _));
+        Assert.True(problemDetails.GetProperty("properties").TryGetProperty("correlationId", out _));
+
+        var contactDetail = paths.GetProperty("/api/v1/customers/{customerId}/contacts/{contactId}");
+        Assert.Equal("getCustomerContact", contactDetail.GetProperty("get").GetProperty("operationId").GetString());
+        Assert.Equal("updateCustomerContact", contactDetail.GetProperty("patch").GetProperty("operationId").GetString());
+        Assert.Equal("deleteCustomerContact", contactDetail.GetProperty("delete").GetProperty("operationId").GetString());
+        AssertHeader(contactDetail.GetProperty("get"), "200", "ETag");
+        AssertHeader(contactDetail.GetProperty("get"), "429", "Retry-After");
+        AssertParameter(contactDetail.GetProperty("patch"), "X-CSRF-TOKEN");
+        AssertParameter(contactDetail.GetProperty("patch"), "If-Match");
+        AssertHeader(contactDetail.GetProperty("patch"), "429", "Retry-After");
+        AssertParameter(contactDetail.GetProperty("delete"), "X-CSRF-TOKEN");
+        AssertParameter(contactDetail.GetProperty("delete"), "If-Match");
+        AssertHeader(contactDetail.GetProperty("delete"), "429", "Retry-After");
+        AssertCookieAndBearerSecurity(contactDetail.GetProperty("patch"));
+        AssertCookieAndBearerSecurity(contactDetail.GetProperty("delete"));
+
+        var contactPatchSchemaReference = contactDetail.GetProperty("patch").GetProperty("requestBody")
+            .GetProperty("content").GetProperty("application/merge-patch+json").GetProperty("schema")
+            .GetProperty("$ref").GetString();
+        Assert.Equal("#/components/schemas/ContactMergePatch", contactPatchSchemaReference);
+        var contactPatchSchema = components.GetProperty("ContactMergePatch");
+        Assert.False(contactPatchSchema.GetProperty("additionalProperties").GetBoolean());
+        Assert.Equal("email", contactPatchSchema.GetProperty("properties").GetProperty("email").GetProperty("format").GetString());
+        var ifMatch = FindParameter(contactDetail.GetProperty("patch"), "If-Match");
+        Assert.True(ifMatch.GetProperty("required").GetBoolean());
+        Assert.Equal(1, ifMatch.GetProperty("schema").GetProperty("minLength").GetInt32());
 
         var customers = paths.GetProperty("/api/v1/customers");
         var customerList = customers.GetProperty("get");
