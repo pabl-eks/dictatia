@@ -1,7 +1,7 @@
 # Dictatia Roadmap
 
 **Status:** Approved plan, incremental execution
-**Updated:** 2026-10-17
+**Updated:** 2026-10-18
 
 Dictatia is delivered through small vertical slices, normally one focused Codex task and one pull request. Completion of an increment never authorizes the next increment automatically; a human review moves only the next selected item to `READY`.
 
@@ -65,9 +65,9 @@ Shared Contacts are complete. MVP-005.2 was approved and squash-merged
 through PR #12; MVP-006 was implemented, validated and approved at merged
 commit `99216f9` (PR #13). Their runtime and contract paths are
 release-available in the current `main` history. MVP-007 Manual Activities and
-Timeline is the next documented increment and is now `READY`; its functional
-and contract decisions are approved and its reviewed OpenAPI paths are staged,
-but runtime is not implemented. MVP-007.1
+Timeline is also complete at `9e6f7e9` after implementation, PostgreSQL/
+Testcontainers, contract/runtime, backend and frontend release validation and
+human acceptance. MVP-007.1
 AI-generated Activity Summaries is a later dependent increment. Dashboard /
 Home Overview remains future functionality and is not a separate increment at
 this stage.

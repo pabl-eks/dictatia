@@ -188,8 +188,9 @@ worker is added. The Activities PWA uses one shared timeline component for
 global, Group and Customer contexts, strict creation navigation locks,
 different dirty-edit confirmation, an accessible searchable-combobox pattern
 and the narrow `GET /api/v1/users/active` catalogue for responsible-user
-selection. MVP-007 remains `READY`; final contract/runtime release
-reconciliation is still pending.
+selection. MVP-007 is implemented and accepted at `9e6f7e9`; its final
+contract/runtime reconciliation and automated release checks passed. Browser
+visual review remains a documented non-blocking manual follow-up.
 
 All entity creation and editing forms use the shared `EntityFormDialog` pattern
 unless an explicit architectural exception is documented. The dialog provides

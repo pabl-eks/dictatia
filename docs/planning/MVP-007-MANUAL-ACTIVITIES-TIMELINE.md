@@ -1,28 +1,27 @@
 # MVP-007 - Manual Activities and Timeline
 
-**Status:** `READY - Slice 4 PWA implemented; final release review pending`
+**Status:** `DONE - implementation, release validation and human acceptance complete`
 **Scope:** MVP-007 only
 **Depends on:** MVP-006 Shared Contacts (`DONE`)
 **Owner module:** Activities, with narrow Customers and Contacts application contracts
-**Date:** 2026-10-17
+**Date:** 2026-10-18
 
 This document consolidates the approved functional and contract decisions for
-manual commercial activities and the cross-customer timeline. The explicit
-human approval of the transition moves MVP-007 to `READY`. The explicit Slice
-1, Slice 2 and Slice 3 implementation tasks have now added the domain,
-persistence, nested CRUD/security and read-only timeline query foundation,
-including the protected shared `timelineReference` anchor. Slice 4 now adds
-the shared Activities timeline and forms to the PWA, plus the active-member
-responsible-user catalogue endpoint. Final runtime/contract reconciliation,
-full validation and manual release review remain pending; MVP-007.1 is not
-included.
+manual commercial activities and the cross-customer timeline. Slices 1-4 are
+implemented, integrated in the current `main` history and accepted after the
+final release review. The implementation includes the domain, persistence,
+nested CRUD/security, read-only timeline queries, the protected shared
+`timelineReference` anchor, the Activities PWA and the active-member
+responsible-user catalogue endpoint. MVP-007.1 is not included.
 
 ## 1. Planning evidence and governance
 
 The current repository records MVP-006 Shared Contacts as `DONE`, merged on
-`main` at commit `99216f9` and documented by commit `60487cf`. MVP-007 is the
-next documented increment and is now `READY` for implementation; its
-specification and staged contract are approved.
+`main` at commit `99216f9` and documented by commit `60487cf`. MVP-007 is
+integrated on `main` at `9e6f7e9` (the current `HEAD` and `origin/main`), and
+the working tree was clean before this documentation-only closure update.
+The authoritative contract and generated runtime document were checked during
+release validation.
 
 The implementation should be delivered as one vertical increment and one
 focused pull request. Internal backend, persistence, frontend and release
@@ -604,10 +603,10 @@ slice.
 
 ### Slice 2 - CRUD, references and security
 
-**Status:** Implemented; pending human review. The nested create, detail,
-update and delete operations are runtime-available. The two collection GET
-operations were intentionally deferred to Slice 3 and are now implemented by
-the timeline query foundation described below.
+**Status:** Implemented and accepted. The nested create, detail, update and
+delete operations are runtime-available. The two collection GET operations
+were intentionally deferred to Slice 3 and are implemented by the timeline
+query foundation described below.
 
 **Objective:** deliver the complete nested Activity lifecycle with shared
 authorization, idempotent creation and optimistic concurrency.
@@ -734,7 +733,7 @@ indexes, together with the Commercial Group customer index, support the
 bounded predicates without materializing the collection or introducing an
 Activity-to-Group relation.
 
-### Slice 4 - Activities PWA experience (implemented; release review pending)
+### Slice 4 - Activities PWA experience (implemented and accepted)
 
 **Objective:** make the approved Activity lifecycle and timeline usable from
 the same API without introducing a second business path or navigation model.
@@ -763,31 +762,32 @@ overwrite another Customer's Activity.
 
 **Tests and validation:** focused React Testing Library/Vitest coverage covers
 the shared timeline reference, independent cursor loading, activity creation,
-type/date handling and navigation protection; the remaining release matrix
-must also run `npm run lint`, `npm test`, `npm run build`, backend/contract
-checks and a responsive manual demo with fictional data.
+type/date handling and navigation protection. The complete release matrix is
+recorded below; all automated checks pass.
 
 **Implementation record:** the PWA code and focused regression tests are
-implemented on the feature branch. The primary remaining risk is draft or
-response contamination between Customer routes; release acceptance still
-requires the full backend/integration/contract/frontend matrix and manual
-responsive verification without changing Customers, Contacts, Addresses or
-Commercial Groups behavior.
+integrated in `main`. Automated validation found no draft or response
+contamination between Customer routes. Browser-based responsive review was
+not available in the execution environment and remains a non-blocking manual
+follow-up.
 
 ### Cross-slice release gate
 
-The increment is complete only after all four slices are integrated on the
-implementation branch, PostgreSQL migrations apply from empty and upgraded
-databases, runtime OpenAPI matches the staged contract, security and abuse
-tests pass, frontend/backend checks pass, `git diff --check` is clean and the
-manual demonstration uses fictional data. No slice authorizes MVP-007.1 AI
-summaries or Dashboard/Home Overview.
+The increment is complete: all four slices are integrated on `main`,
+Testcontainers verified migrations from an empty PostgreSQL database and the
+integration suite passed, the runtime OpenAPI activity surface was checked
+against the authoritative contract, security and abuse tests passed,
+frontend/backend checks passed and `git diff --check` is clean. The local
+persistent PostgreSQL migration history could not be queried because no
+server was listening on `127.0.0.1:5432`; this does not affect the
+Testcontainers evidence. No slice authorizes MVP-007.1 AI summaries or
+Dashboard/Home Overview.
 
 ## 9. Approved acceptance criteria
 
-These criteria are the approved release-review target. Slices 1-4 now provide
-the corresponding runtime and PWA paths; the final gate still requires the
-documented contract comparison, full checks and human review before `DONE`.
+These criteria are the approved release-review target. Slices 1-4 provide the
+corresponding runtime and PWA paths, and the final validation and human
+acceptance are complete.
 
 1. Active Admins and Members can create, list, retrieve, update and delete
    manual `VISIT`, `CALL`, `EMAIL`, `MEETING` and `MESSAGE` activities
@@ -852,8 +852,35 @@ documented contract comparison, full checks and human review before `DONE`.
 26. Empty, loading, validation, authorization, network, stale-ETag and rate
     limit states are exposed through RFC 9457-compatible UI handling, including
     the friendly end-date validation message.
-27. Runtime OpenAPI, PostgreSQL migrations, backend tests, frontend tests and
-    the documented manual demonstration match the approved contract.
+27. Runtime OpenAPI, PostgreSQL migrations, backend tests and frontend tests
+    match the approved contract; the responsive manual demonstration remains
+    a non-blocking follow-up because no browser session was available.
+
+## 9.1 Final release validation (2026-10-18)
+
+The closure checks were executed from source on `main`:
+
+- `dotnet build Dictatia.slnx --configuration Release` — passed with zero
+  warnings and errors.
+- `dotnet test Dictatia.slnx --configuration Release` — passed: 13 contract,
+  71 unit and 132 PostgreSQL/Testcontainers integration tests.
+- `dotnet format Dictatia.slnx --verify-no-changes --no-restore` — passed.
+- `dotnet ef migrations has-pending-model-changes --project
+  src/backend/Dictatia.Api --configuration Release --no-build` — no pending
+  model changes. The migration list includes the Activities foundation,
+  title and type migrations. A persistent local migration-history query was
+  unavailable because `127.0.0.1:5432` was not listening.
+- `npx --yes @redocly/cli@latest lint contracts/openapi/dictatia-v1.yaml` —
+  passed. Contract tests and the integration OpenAPI endpoint test cover the
+  Activity paths, parameters, schemas, security alternatives and responses;
+  no runtime contract incompatibility was found.
+- `npm test -- --run` — passed: 4 files and 100 tests.
+- `npm run lint` and `npm run build` — passed.
+- `git diff --check` — passed; no whitespace errors.
+
+Docker Desktop was available and the PostgreSQL/Testcontainers suite passed.
+No browser session was available for a visual responsive demonstration; this
+is recorded as a non-blocking manual follow-up and not as an automated pass.
 
 ## 10. Required test matrix
 
@@ -918,18 +945,10 @@ themselves.
 
 ## 13. Definition of Ready and implementation boundary
 
-MVP-007 is now `READY` for implementation because the functional and contract
-decisions are approved and the staged contract passed the available CI
-validation. Slices 1-4 have been explicitly authorized and implemented; the
-increment remains in `READY` pending final release review.
+MVP-007 moved to `DONE` after the functional and contract decisions were
+approved, Slices 1-4 were integrated, the release matrix passed and the user
+approved closure. The authoritative OpenAPI document is reconciled with the
+runtime Activity paths and the implementation remains within the approved
+scope.
 
-While final release review is pending:
-
-- this document remains the scope and acceptance baseline;
-- the authoritative OpenAPI document is reconciled with the implemented
-  Slice 2 mutation/detail endpoints, Slice 3 timeline queries and Slice 4 PWA;
-- the Slice 1 migration, Slice 2 runtime mutation/detail endpoints, Slice 3
-  global/customer timeline queries and Slice 4 Activities PWA exist;
-- the final release matrix and manual review remain pending;
-- MVP-007.1 and the Dashboard remain future planning items;
-- MVP-007 remains `READY`.
+MVP-007.1 and the Dashboard remain future planning items and were not started.

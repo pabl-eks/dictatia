@@ -179,11 +179,11 @@ decisions are:
   activities, commitments, AI, import and synchronization.
 
 ### M3. Activities, visits and commitments
-MVP-007 Manual Activities and Timeline is `READY`; its consolidated
-functional and contract decisions are approved. Slices 1-3 implement the
-domain, nested CRUD/security and read-only timeline query runtime subset, and
-Slice 4 implements the Activities PWA plus the active responsible-user
-catalogue; final release review remains pending. It defines one
+MVP-007 Manual Activities and Timeline is `DONE`; its consolidated functional
+and contract decisions are approved and Slices 1-4 are implemented and
+accepted. The domain, nested CRUD/security, read-only timeline query runtime,
+Activities PWA and active responsible-user catalogue passed the final release
+validation. It defines one
 shared `Activity` entity for `VISIT`, `CALL`, `EMAIL`, `MEETING` and `MESSAGE`, with reversible
 `PLANNED`/`COMPLETED`/`CANCELLED` states, one immutable Customer association,
 optional same-customer Contacts, UTC instants, attribution, an optional active

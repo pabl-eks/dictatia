@@ -2,7 +2,7 @@
 
 > **A CRM that remembers for you.** Open-source, voice-first customer visit management with privacy-conscious AI.
 
-**Status:** MVP-005.2 Commercial Groups and MVP-006 Shared Contacts are approved and merged; MVP-006 is `DONE` after release validation and human approval. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
+**Status:** MVP-005.2 Commercial Groups, MVP-006 Shared Contacts and MVP-007 Manual Activities and Timeline are approved and merged; MVP-007 is `DONE` after release validation and human acceptance. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
 
 ## Why
 Traditional CRMs require manual data entry after every customer interaction. Dictatia aims to capture a visit in seconds: dictate or upload audio, review a structured AI-generated summary, and save reliable follow-ups and customer context in a shared team workspace.
