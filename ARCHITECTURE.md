@@ -212,6 +212,22 @@ persists accepted text. Cookie calls retain CSRF and Bearer calls use the
 existing `activities.write` permission. Provider deployment parameters remain
 implementation details.
 
+MVP-008 adds the approved Commitments vertical slice. The Commitments module
+owns a shared Commitment table and application use-cases, and depends only on
+narrow Activities, Customers and Identity application contracts. A Commitment
+has a required description/category/responsible member, optional calendar due
+date and immutable Activity/Customer references; no module reaches into another
+module's `DbSet`. Status is `OPEN`, `COMPLETED` or `CANCELLED`, with one-way
+terminal transitions and no physical DELETE operation. `commitments.read` and
+`commitments.write` are independent Bearer permissions; cookie mutations retain
+CSRF, and PATCH uses strong ETags. Creation reuses the existing seven-day,
+actor-isolated idempotency canonicalization. Restrictive foreign keys and
+transactional checks protect Customer/Activity deletion and same-customer
+references under concurrency; no trigger, worker, repository, mediator or
+new workspace infrastructure is introduced. The reviewed `/api/v1/commitments`
+contract is staged in OpenAPI and is not runtime-available until the approved
+implementation and contract/runtime reconciliation.
+
 All entity creation and editing forms use the shared `EntityFormDialog` pattern
 unless an explicit architectural exception is documented. The dialog provides
 the common centered overlay, responsive `sm`/`md`/`lg` sizing, body scroll lock,

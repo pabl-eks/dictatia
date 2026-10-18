@@ -236,7 +236,21 @@ confirmation flow; provider responses must report terminal `status: "completed"`
 before their text is accepted. MVP-007.1 does not change the existing Activity
 persistence contract.
 
-- Commitments remain a later increment with description, responsibility category/user, due date, status and originating Activity.
+- MVP-008 Commitments is the next approved `READY` increment. A Commitment is
+  a shared record with a required trimmed description (maximum 2,000), one of
+  `TASK`, `FOLLOW_UP`, `DELIVERABLE` or `OTHER`, a required responsible active
+  member, optional calendar `dueDate`, optional immutable Activity and Customer
+  references, UTC timestamps, actor-XOR attribution and an opaque concurrency
+  token. Creation defaults to `OPEN`; only `OPEN` -> `COMPLETED` or
+  `CANCELLED` is allowed and terminal records remain readable but cannot be
+  reopened or patched. Activity and Customer references must belong to the
+  same workspace and match when both are supplied; restrictive deletion
+  conflicts preserve history. The staged API uses independent
+  `commitments.read`/`commitments.write`, CSRF, strong ETags and seven-day
+  actor-isolated idempotency. The approved paths are staged in OpenAPI but are
+  not runtime-available until implementation and reconciliation. Reminders,
+  notifications, calendar synchronization, physical deletion and AI
+  auto-creation are out of scope.
 - A future Dashboard/Home Overview may summarize activities and commitments; it is not part of MVP-007 or MVP-007.1.
 
 ### M4. Dictation, audio upload and AI processing

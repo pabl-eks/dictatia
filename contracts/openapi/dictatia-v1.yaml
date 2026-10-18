@@ -19,7 +19,10 @@ info:
     MVP-006 adds the implemented and runtime-reconciled nested Shared Contacts
     contract. MVP-007 stages the approved Manual Activities and Timeline
     contract below; these paths are not runtime-available until MVP-007 is
-    implemented and reconciled.
+    implemented and reconciled. MVP-007.1 adds the implemented AI Activity
+    Summary proposal operation. MVP-008 stages the approved Commitments
+    contract below; its paths are not runtime-available until implementation
+    and runtime reconciliation.
 servers:
   - url: /
     description: Current deployment
@@ -42,6 +45,8 @@ tags:
     description: Shared contacts associated with customers
   - name: Activities
     description: Shared manual visits, calls and timelines
+  - name: Commitments
+    description: Shared commitments and follow-ups
   - name: Reference
     description: Authenticated reference data used by the application
 paths:
@@ -1647,6 +1652,201 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
 
+  /api/v1/commitments:
+    get:
+      operationId: listCommitments
+      tags: [Commitments]
+      summary: List shared commitments
+      description: >-
+        Lists shared commitments using bounded deterministic pagination. The
+        default order is dueDate ascending with undated items last, then
+        updatedAtUtc descending and UUID ascending. Cookie callers require
+        active membership; Bearer callers require commitments.read. The
+        withoutDueDate filter is mutually exclusive with dueDateFrom and
+        dueDateTo.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/CommitmentStatusFilter'
+        - $ref: '#/components/parameters/CommitmentCategoryFilter'
+        - $ref: '#/components/parameters/CommitmentAssignedUserIdFilter'
+        - $ref: '#/components/parameters/CommitmentCustomerIdFilter'
+        - $ref: '#/components/parameters/CommitmentActivityIdFilter'
+        - $ref: '#/components/parameters/CommitmentDueDateFrom'
+        - $ref: '#/components/parameters/CommitmentDueDateTo'
+        - $ref: '#/components/parameters/CommitmentWithoutDueDate'
+      responses:
+        '200':
+          description: A bounded page of shared commitments.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommitmentListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    post:
+      operationId: createCommitment
+      tags: [Commitments]
+      summary: Create a shared commitment
+      description: >-
+        Creates an OPEN shared commitment. Description, category and an active
+        responsible member are required; dueDate, activityId and customerId
+        are optional. Activity and Customer references must be in the same
+        workspace, and an explicit customerId must match the Activity's
+        customer. Cookie callers require CSRF; Bearer callers require
+        commitments.write. The Idempotency-Key is actor-, operation- and
+        canonical-payload-scoped for seven days; equivalent retries converge.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/CommitmentIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCommitmentRequest'
+      responses:
+        '201':
+          description: The commitment was created in OPEN state.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Commitment'
+        '200':
+          description: The original response was replayed for an identical idempotent request.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Commitment'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/CommitmentConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/commitments/{commitmentId}:
+    get:
+      operationId: getCommitment
+      tags: [Commitments]
+      summary: Get a shared commitment
+      description: Cookie callers require active membership; Bearer callers require commitments.read.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CommitmentId'
+      responses:
+        '200':
+          description: The shared commitment.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Commitment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    patch:
+      operationId: updateCommitment
+      tags: [Commitments]
+      summary: Update a shared commitment
+      description: >-
+        Applies an RFC 7396 merge patch. Relationships are immutable. OPEN may
+        transition once to COMPLETED or CANCELLED; terminal commitments remain
+        readable but reject further PATCH operations with commitment_terminal.
+        Cookie callers require CSRF and Bearer callers require
+        commitments.write. If-Match is mandatory and stale versions are
+        rejected without a partial change.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CommitmentId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/CommitmentIfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/CommitmentMergePatch'
+      responses:
+        '200':
+          description: The commitment was updated.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Commitment'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/CommitmentConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /api/v1/activities:
     get:
       operationId: listActivities
@@ -2484,6 +2684,79 @@ components:
         minimum: 1
         maximum: 100
         default: 25
+    CommitmentIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated key scoped to the authenticated actor, commitment.create operation and canonical request payload. Retained for seven days; equivalent concurrent requests converge on one Commitment.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+    CommitmentId:
+      name: commitmentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CommitmentIfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: Strong ETag of the current Commitment representation.
+      schema:
+        type: string
+        minLength: 1
+    CommitmentStatusFilter:
+      name: status
+      in: query
+      schema:
+        $ref: '#/components/schemas/CommitmentStatus'
+    CommitmentCategoryFilter:
+      name: category
+      in: query
+      schema:
+        $ref: '#/components/schemas/CommitmentCategory'
+    CommitmentAssignedUserIdFilter:
+      name: assignedUserId
+      in: query
+      schema:
+        type: string
+        format: uuid
+    CommitmentCustomerIdFilter:
+      name: customerId
+      in: query
+      schema:
+        type: string
+        format: uuid
+    CommitmentActivityIdFilter:
+      name: activityId
+      in: query
+      schema:
+        type: string
+        format: uuid
+    CommitmentDueDateFrom:
+      name: dueDateFrom
+      in: query
+      description: Inclusive calendar date lower bound; mutually exclusive with withoutDueDate.
+      schema:
+        type: string
+        format: date
+    CommitmentDueDateTo:
+      name: dueDateTo
+      in: query
+      description: Inclusive calendar date upper bound; mutually exclusive with withoutDueDate.
+      schema:
+        type: string
+        format: date
+    CommitmentWithoutDueDate:
+      name: withoutDueDate
+      in: query
+      description: Selects commitments without a due date; mutually exclusive with dueDateFrom and dueDateTo.
+      schema:
+        type: boolean
+        default: false
     CustomerSort:
       name: sort
       in: query
@@ -2555,7 +2828,7 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     CustomerConflict:
-      description: The customer conflicts with an existing fiscal identity, idempotency fingerprint or protected contact reference.
+      description: The customer conflicts with an existing fiscal identity, idempotency fingerprint or protected contact/Activity/Commitment reference. Commitment references use the stable customer_has_commitments code.
       content:
         application/problem+json:
           schema:
@@ -2567,7 +2840,7 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     ContactReferenceConflict:
-      description: The customer cannot be deleted while contacts or Activities remain associated. Stable Problem Details codes are customer_has_contacts and customer_has_activities; no contacts or Activity links are cascaded or cleared.
+      description: The customer cannot be deleted while contacts, Activities or Commitments remain associated. Stable Problem Details codes are customer_has_contacts, customer_has_activities and customer_has_commitments; no references are cascaded or cleared.
       content:
         application/problem+json:
           schema:
@@ -2585,7 +2858,7 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     ActivityConflict:
-      description: The Activity conflicts with an idempotency fingerprint, an invalid referenced Contact or a concurrent/protected state transition. Reference deletion conflicts use customer_has_activities or contact_has_activities on the affected Customer or Contact operation.
+      description: The Activity conflicts with an idempotency fingerprint, an invalid referenced Contact or a concurrent/protected state transition. An Activity referenced by a Commitment cannot be deleted; the stable activity_has_commitments code is returned.
       content:
         application/problem+json:
           schema:
@@ -2610,6 +2883,12 @@ components:
             $ref: '#/components/schemas/ProblemDetails'
     CommercialGroupConflict:
       description: The commercial group conflicts with an existing normalized name, idempotency fingerprint, assigned customers or concurrent state transition.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    CommitmentConflict:
+      description: The commitment conflicts with an idempotency fingerprint, an Activity/Customer relationship mismatch or a terminal state. Stable codes include idempotency_conflict, commitment_customer_mismatch and commitment_terminal.
       content:
         application/problem+json:
           schema:
@@ -2907,6 +3186,146 @@ components:
         phone:
           type: [string, 'null']
           maxLength: 40
+    CommitmentCategory:
+      type: string
+      enum: [TASK, FOLLOW_UP, DELIVERABLE, OTHER]
+    CommitmentStatus:
+      type: string
+      enum: [OPEN, COMPLETED, CANCELLED]
+    Commitment:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - description
+        - category
+        - status
+        - assignedUserId
+        - assignedUserDisplayName
+        - dueDate
+        - activityId
+        - customerId
+        - createdAtUtc
+        - updatedAtUtc
+        - createdByUserId
+        - createdByIntegrationId
+        - updatedByUserId
+        - updatedByIntegrationId
+      properties:
+        id:
+          type: string
+          format: uuid
+        description:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Required actionable description; outer whitespace is trimmed and blank values are rejected.
+        category:
+          $ref: '#/components/schemas/CommitmentCategory'
+        status:
+          $ref: '#/components/schemas/CommitmentStatus'
+        assignedUserId:
+          type: string
+          format: uuid
+          description: Required responsible active member at assignment time; historical inactive references remain valid.
+        assignedUserDisplayName:
+          type: [string, 'null']
+          maxLength: 200
+          description: Resolved display label for the responsible member; null when no label can be resolved.
+        dueDate:
+          type: [string, 'null']
+          format: date
+          description: Optional calendar date with no timezone conversion; past dates are allowed.
+        activityId:
+          type: [string, 'null']
+          format: uuid
+          description: Optional immutable originating Activity in the same workspace.
+        customerId:
+          type: [string, 'null']
+          format: uuid
+          description: Optional immutable Customer in the same workspace; when ActivityId is supplied it must match the Activity customer.
+        createdAtUtc:
+          type: string
+          format: date-time
+        updatedAtUtc:
+          type: string
+          format: date-time
+        createdByUserId:
+          type: [string, 'null']
+          format: uuid
+        createdByIntegrationId:
+          type: [string, 'null']
+          format: uuid
+        updatedByUserId:
+          type: [string, 'null']
+          format: uuid
+        updatedByIntegrationId:
+          type: [string, 'null']
+          format: uuid
+    CreateCommitmentRequest:
+      type: object
+      additionalProperties: false
+      required: [description, category, assignedUserId]
+      description: Creates a commitment in OPEN state. Status is server-controlled on creation and is not a request member.
+      properties:
+        description:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        category:
+          $ref: '#/components/schemas/CommitmentCategory'
+        assignedUserId:
+          type: string
+          format: uuid
+        dueDate:
+          type: [string, 'null']
+          format: date
+        activityId:
+          type: [string, 'null']
+          format: uuid
+        customerId:
+          type: [string, 'null']
+          format: uuid
+    CommitmentMergePatch:
+      type: object
+      additionalProperties: false
+      description: RFC 7396 merge patch. Omitted fields are preserved; dueDate null clears the date. Relationships are immutable and status may only transition OPEN to COMPLETED or CANCELLED.
+      properties:
+        description:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 2000
+        category:
+          allOf:
+            - $ref: '#/components/schemas/CommitmentCategory'
+        assignedUserId:
+          type: [string, 'null']
+          format: uuid
+        dueDate:
+          type: [string, 'null']
+          format: date
+        status:
+          allOf:
+            - $ref: '#/components/schemas/CommitmentStatus'
+    CommitmentListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Commitment'
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
     GenerateActivitySummaryRequest:
       type: object
       additionalProperties: false
@@ -3633,8 +4052,8 @@ components:
           description: Credential lifetime from creation. The resulting expiration is immutable.
     IntegrationPermission:
       type: string
-      enum: [integration.self.read, customers.read, customers.write, contacts.read, contacts.write, activities.read, activities.write]
-      description: Permissions are independent; customers.write does not imply customers.read, contacts.write does not imply contacts.read and activities.write does not imply activities.read.
+      enum: [integration.self.read, customers.read, customers.write, contacts.read, contacts.write, activities.read, activities.write, commitments.read, commitments.write]
+      description: Permissions are independent; each write permission does not imply its corresponding read permission.
     IntegrationSummary:
       type: object
       additionalProperties: false

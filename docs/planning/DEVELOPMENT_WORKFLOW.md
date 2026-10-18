@@ -8,7 +8,11 @@ This workflow applies to every Dictatia increment. It keeps changes small, revie
 2. Review `AGENTS.md`, `ARCHITECTURE.md`, `SPECS.md`, applicable ADRs and skills, plus the current OpenAPI contract.
 3. Resolve decisions that block the increment and record the approved outcome.
 4. Present a short implementation plan and obtain explicit human approval.
-5. Create one focused branch, for example `feat/mvp-005-shared-customers`.
+5. For a planning-only and contract-consolidation task that has explicit human
+   authorization, update the planning documents and staged OpenAPI contract on
+   `main`; do not modify executable code, migrations or tests. Before runtime
+   implementation, create one focused branch, for example
+   `feat/mvp-005-shared-customers`.
 6. Update and review `contracts/openapi/dictatia-v1.yaml` before API implementation.
 7. Define success, validation, failure, authorization, concurrency and abuse tests.
 8. Implement the smallest complete backend, persistence and frontend behavior.
@@ -20,6 +24,10 @@ This workflow applies to every Dictatia increment. It keeps changes small, revie
 ## Branch and pull-request conventions
 
 - Use a branch tied to one backlog ID: `feat/mvp-007-activities`, `fix/mvp-007-stale-update` or `docs/plan-001-governance`.
+- Planning and approved contract consolidation may be performed on `main` when
+  explicitly authorized, and must remain documentation/OpenAPI-only. The
+  implementation branch is created after that documentation commit and before
+  executable code, migrations or tests are changed.
 - Keep one primary business objective per pull request.
 - The pull-request description states the backlog ID, acceptance criteria, security/privacy impact, migration impact, test commands/results and manual demonstration.
 - Use Conventional Commits. The backlog provides the suggested primary commit.
