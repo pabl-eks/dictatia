@@ -7,6 +7,7 @@ using Dictatia.Api.Customers.Application;
 using Dictatia.Api.Customers.Api;
 using Dictatia.Api.Identity.Application;
 using Dictatia.Api.Identity.Infrastructure.Security;
+using Dictatia.Api.Identity.Infrastructure;
 using Dictatia.Api.Infrastructure;
 using Microsoft.AspNetCore.Antiforgery;
 
@@ -66,7 +67,7 @@ public static class ActivityEndpoints
     }
 
     private static async Task<IResult> ListGlobal(HttpContext context, AuthenticationService authentication,
-        ActivityQueryService service, CancellationToken cancellationToken)
+        ActivityQueryService service, ActivityResponsibleUserLookup responsibleUsers, CancellationToken cancellationToken)
     {
         if (await AuthorizeAsync(context, authentication, false, cancellationToken) is null) return Results.Empty;
         if (!TryParseTimelineQuery(context, null, out var query, out var errors, out var scopeConflict, out var cursorReferenceConflict))
@@ -75,11 +76,11 @@ public static class ActivityEndpoints
             if (cursorReferenceConflict) return await Problem(context, StatusCodes.Status400BadRequest, "Activity Cursor Reference Conflict", "activity_cursor_reference_conflict");
             return await Validation(context, errors);
         }
-        return await HandleList(context, service, query, cancellationToken);
+        return await HandleList(context, service, responsibleUsers, query, cancellationToken);
     }
 
     private static async Task<IResult> ListCustomer(Guid customerId, HttpContext context, AuthenticationService authentication,
-        ActivityQueryService service, CancellationToken cancellationToken)
+        ActivityQueryService service, ActivityResponsibleUserLookup responsibleUsers, CancellationToken cancellationToken)
     {
         if (await AuthorizeAsync(context, authentication, false, cancellationToken) is null) return Results.Empty;
         if (!TryParseTimelineQuery(context, customerId, out var query, out var errors, out _, out var cursorReferenceConflict))
@@ -87,16 +88,17 @@ public static class ActivityEndpoints
             if (cursorReferenceConflict) return await Problem(context, StatusCodes.Status400BadRequest, "Activity Cursor Reference Conflict", "activity_cursor_reference_conflict");
             return await Validation(context, errors);
         }
-        return await HandleList(context, service, query, cancellationToken);
+        return await HandleList(context, service, responsibleUsers, query, cancellationToken);
     }
 
     private static async Task<IResult> HandleList(HttpContext context, ActivityQueryService service,
-        ActivityTimelineQuery query, CancellationToken cancellationToken)
+        ActivityResponsibleUserLookup responsibleUsers, ActivityTimelineQuery query, CancellationToken cancellationToken)
     {
         var result = await service.ListAsync(query, cancellationToken);
         if (result.CustomerNotFound) return await Problem(context, StatusCodes.Status404NotFound, "Not Found", "not_found");
         if (result.Errors.Count > 0) return await Validation(context, result.Errors);
-        var response = new ActivityTimelineResponse(result.Items.Select(ToResponse).ToArray(), result.NextCursor,
+        var labels = await responsibleUsers.ResolveAsync(result.Items.Select(item => item.ResponsibleUserId), cancellationToken);
+        var response = new ActivityTimelineResponse(result.Items.Select(item => ToResponse(item, labels.GetValueOrDefault(item.ResponsibleUserId ?? Guid.Empty))).ToArray(), result.NextCursor,
             result.TimelineReference!, result.HasMore, result.AsOfUtc,
             query.Section == ActivityTimelineSection.Upcoming ? ActivitySection.upcoming : ActivitySection.history);
         return Results.Json(response, JsonOptions);
@@ -128,7 +130,7 @@ public static class ActivityEndpoints
         if (!string.IsNullOrWhiteSpace(typeText))
         {
             if (Enum.TryParse(typeText, false, out ActivityType parsedType)) type = parsedType;
-            else errors["type"] = ["type must be VISIT or CALL."];
+            else errors["type"] = ["type must be VISIT, CALL, EMAIL, MEETING or MESSAGE."];
         }
         ActivityStatus? status = null;
         var statusText = context.Request.Query["status"].ToString();
@@ -172,7 +174,7 @@ public static class ActivityEndpoints
     }
 
     private static async Task<IResult> Create(Guid customerId, HttpContext context, IAntiforgery antiforgery,
-        AuthenticationService authentication, ActivityService service, CancellationToken cancellationToken)
+        AuthenticationService authentication, ActivityService service, ActivityResponsibleUserLookup responsibleUsers, CancellationToken cancellationToken)
     {
         var actor = await AuthorizeAsync(context, authentication, true, cancellationToken);
         if (actor is null) return Results.Empty;
@@ -187,6 +189,7 @@ public static class ActivityEndpoints
         {
             using var document = JsonDocument.Parse(body);
             if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("title", out _) ||
                 !document.RootElement.TryGetProperty("type", out _) ||
                 !document.RootElement.TryGetProperty("startsAtUtc", out _))
                 return await Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
@@ -195,25 +198,26 @@ public static class ActivityEndpoints
         catch (JsonException) { return await Problem(context, StatusCodes.Status400BadRequest, "Bad Request", "invalid_json"); }
         if (request is null) return await Problem(context, StatusCodes.Status400BadRequest, "Bad Request", "invalid_json");
         var result = await service.CreateAsync(customerId,
-            new ActivityService.CreateActivityCommand(request.Type, request.Status ?? ActivityStatus.PLANNED,
+            new ActivityService.CreateActivityCommand(request.Title, request.Type, request.Status ?? ActivityStatus.PLANNED,
                 request.StartsAtUtc, request.EndsAtUtc, request.Notes, request.Summary, request.Location,
                 request.ResponsibleUserId, request.ContactIds), actor, key, cancellationToken);
-        return await HandleCreate(context, customerId, result);
+        return await HandleCreate(context, customerId, result, responsibleUsers, cancellationToken);
     }
 
     private static async Task<IResult> Get(Guid customerId, Guid activityId, HttpContext context,
-        AuthenticationService authentication, ActivityService service, CancellationToken cancellationToken)
+        AuthenticationService authentication, ActivityService service, ActivityResponsibleUserLookup responsibleUsers, CancellationToken cancellationToken)
     {
         if (await AuthorizeAsync(context, authentication, false, cancellationToken) is null) return Results.Empty;
         var activity = await service.GetAsync(customerId, activityId, cancellationToken);
         if (activity is null) return await Problem(context, StatusCodes.Status404NotFound, "Not Found", "not_found");
         context.Response.Headers.ETag = ETagUtility.Format(activity.ConcurrencyToken);
-        return Results.Json(ToResponse(activity), JsonOptions);
+        var labels = await responsibleUsers.ResolveAsync([activity.ResponsibleUserId], cancellationToken);
+        return Results.Json(ToResponse(activity, labels.GetValueOrDefault(activity.ResponsibleUserId ?? Guid.Empty)), JsonOptions);
     }
 
     private static async Task<IResult> Patch(Guid customerId, Guid activityId, HttpContext context,
         IAntiforgery antiforgery, AuthenticationService authentication, ActivityService service,
-        CancellationToken cancellationToken)
+        ActivityResponsibleUserLookup responsibleUsers, CancellationToken cancellationToken)
     {
         var actor = await AuthorizeAsync(context, authentication, true, cancellationToken);
         if (actor is null) return Results.Empty;
@@ -230,7 +234,8 @@ public static class ActivityEndpoints
         if (result.Errors.Count > 0) return await Validation(context, result.Errors);
         if (result.ConflictCode is not null) return await HandleMutationConflict(context, result.ConflictCode);
         context.Response.Headers.ETag = ETagUtility.Format(result.Activity!.ConcurrencyToken);
-        return Results.Json(ToResponse(result.Activity), JsonOptions);
+        var labels = await responsibleUsers.ResolveAsync([result.Activity.ResponsibleUserId], cancellationToken);
+        return Results.Json(ToResponse(result.Activity, labels.GetValueOrDefault(result.Activity.ResponsibleUserId ?? Guid.Empty)), JsonOptions);
     }
 
     private static async Task<IResult> Delete(Guid customerId, Guid activityId, HttpContext context,
@@ -245,7 +250,8 @@ public static class ActivityEndpoints
         return Results.NoContent();
     }
 
-    private static async Task<IResult> HandleCreate(HttpContext context, Guid customerId, ActivityCreateResult result)
+    private static async Task<IResult> HandleCreate(HttpContext context, Guid customerId, ActivityCreateResult result,
+        ActivityResponsibleUserLookup responsibleUsers, CancellationToken cancellationToken)
     {
         if (result.Errors.Count > 0) return await Validation(context, result.Errors);
         if (result.ConflictCode is "not_found") return await Problem(context, StatusCodes.Status404NotFound, "Not Found", result.ConflictCode);
@@ -253,7 +259,8 @@ public static class ActivityEndpoints
         var activity = result.Activity!;
         context.Response.Headers.ETag = ETagUtility.Format(activity.ConcurrencyToken);
         context.Response.Headers.Location = $"/api/v1/customers/{customerId:D}/activities/{activity.Id:D}";
-        return Results.Json(ToResponse(activity), JsonOptions, statusCode: result.Replayed ? StatusCodes.Status200OK : StatusCodes.Status201Created);
+        var labels = await responsibleUsers.ResolveAsync([activity.ResponsibleUserId], cancellationToken);
+        return Results.Json(ToResponse(activity, labels.GetValueOrDefault(activity.ResponsibleUserId ?? Guid.Empty)), JsonOptions, statusCode: result.Replayed ? StatusCodes.Status200OK : StatusCodes.Status201Created);
     }
 
     private static Task<IResult> HandleMutationConflict(HttpContext context, string code) => code switch
@@ -331,10 +338,10 @@ public static class ActivityEndpoints
         return Results.Empty;
     }
 
-    private static Activity ToResponse(Dictatia.Api.Activities.Domain.Activity activity) => new(
-        activity.Id, activity.CustomerId, activity.Type, activity.Status, activity.StartsAtUtc, activity.EndsAtUtc,
+    private static Activity ToResponse(Dictatia.Api.Activities.Domain.Activity activity, string? responsibleUserDisplayName = null) => new(
+        activity.Id, activity.CustomerId, activity.Title, activity.Type, activity.Status, activity.StartsAtUtc, activity.EndsAtUtc,
         activity.Notes, activity.Summary, activity.Location, activity.ResponsibleUserId,
-        activity.Contacts.Select(link => link.ContactId).OrderBy(id => id).ToArray(), activity.CreatedAtUtc,
+        responsibleUserDisplayName, activity.Contacts.Select(link => link.ContactId).OrderBy(id => id).ToArray(), activity.CreatedAtUtc,
         activity.UpdatedAtUtc, activity.CreatedByUserId, activity.CreatedByIntegrationId,
         activity.UpdatedByUserId, activity.UpdatedByIntegrationId);
 }

@@ -20,6 +20,36 @@ namespace Dictatia.IntegrationTests;
 public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) : IClassFixture<IdentityPostgresFixture>
 {
     [Fact]
+    public async Task Active_user_catalogue_requires_activity_read_and_returns_bounded_active_members()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+
+        var cookieResponse = await admin.GetAsync("/api/v1/users/active?page=1&pageSize=100");
+        Assert.Equal(HttpStatusCode.OK, cookieResponse.StatusCode);
+        using var cookieDocument = JsonDocument.Parse(await cookieResponse.Content.ReadAsStringAsync());
+        Assert.True(cookieDocument.RootElement.GetProperty("items").GetArrayLength() >= 1);
+        Assert.Equal(1, cookieDocument.RootElement.GetProperty("page").GetInt32());
+
+        await CreateMemberAsync(factory, "active-users-member@example.com");
+        using var member = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.NoContent, await LoginAsync(member, "active-users-member@example.com"));
+        Assert.Equal(HttpStatusCode.OK, (await member.GetAsync("/api/v1/users/active?page=1&pageSize=100")).StatusCode);
+
+        var readSecret = await CreateIntegrationCredentialAsync(admin, "active-users-read", "activities.read", "active-users-read-0001");
+        var writeSecret = await CreateIntegrationCredentialAsync(admin, "active-users-write", "activities.write", "active-users-write-0001");
+        using var read = factory.CreateClient();
+        read.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", readSecret);
+        using var write = factory.CreateClient();
+        write.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", writeSecret);
+
+        Assert.Equal(HttpStatusCode.OK, (await read.GetAsync("/api/v1/users/active?page=1&pageSize=100")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await write.GetAsync("/api/v1/users/active")).StatusCode);
+    }
+
+    [Fact]
     public async Task Activity_supports_create_detail_patch_delete_and_idempotent_replay()
     {
         await postgres.ResetAsync();
@@ -31,7 +61,7 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         var contactResponse = await SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/contacts",
             "{\"name\":\"Activity contact\"}", csrf, ("Idempotency-Key", "activity-contact-0001"));
         var contact = (await contactResponse.Content.ReadFromJsonAsync<ContactBody>())!;
-        var payload = $$"""{"type":"VISIT","startsAtUtc":"2026-10-17T10:00:00Z","summary":"Initial","contactIds":["{{contact.Id}}"]}""";
+        var payload = $$"""{"title":"Initial visit","type":"VISIT","startsAtUtc":"2026-10-17T10:00:00Z","summary":"Initial","contactIds":["{{contact.Id}}"]}""";
 
         var created = await SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/activities", payload, csrf, ("Idempotency-Key", "activity-create-0001"));
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
@@ -48,7 +78,7 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
         Assert.Equal(body.Id, (await replay.Content.ReadFromJsonAsync<ActivityBody>())!.Id);
         var conflictingReplay = await SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/activities",
-            "{\"type\":\"VISIT\",\"startsAtUtc\":\"2026-10-17T10:00:00Z\",\"summary\":\"Different\"}", csrf,
+            "{\"title\":\"Different visit\",\"type\":\"VISIT\",\"startsAtUtc\":\"2026-10-17T10:00:00Z\",\"summary\":\"Different\"}", csrf,
             ("Idempotency-Key", "activity-create-0001"));
         Assert.Equal(HttpStatusCode.Conflict, conflictingReplay.StatusCode);
         Assert.Contains("idempotency_conflict", await conflictingReplay.Content.ReadAsStringAsync(), StringComparison.Ordinal);
@@ -78,6 +108,67 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
     }
 
     [Fact]
+    public async Task Editing_a_visit_with_the_full_form_payload_can_add_a_contact()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var customer = await CreateCustomerAsync(client, csrf, "Visit edit customer", "activity-customer-edit-contact");
+        var contactResponse = await SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/contacts",
+            "{\"name\":\"Visit edit contact\"}", csrf, ("Idempotency-Key", "activity-contact-edit-0001"));
+        var contact = (await contactResponse.Content.ReadFromJsonAsync<ContactBody>())!;
+        var created = await SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/activities",
+            "{\"title\":\"Visit to edit\",\"type\":\"VISIT\",\"status\":\"PLANNED\",\"startsAtUtc\":\"2026-10-17T10:00:00Z\"}",
+            csrf, ("Idempotency-Key", "activity-create-edit-contact-0001"));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var activity = (await created.Content.ReadFromJsonAsync<ActivityBody>())!;
+        var etag = created.Headers.GetValues("ETag").Single();
+
+        var patch = $$"""{"title":"Visit to edit","type":"VISIT","status":"PLANNED","startsAtUtc":"2026-10-17T10:00:00.0000000Z","endsAtUtc":null,"location":null,"notes":null,"summary":null,"responsibleUserId":null,"contactIds":["{{contact.Id}}"]}""";
+        var response = await SendJsonAsync(client, HttpMethod.Patch, $"/api/v1/customers/{customer.Id}/activities/{activity.Id}", patch, csrf,
+            ("If-Match", etag), ("Content-Type", "application/merge-patch+json"));
+
+        var responseBody = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, responseBody);
+        var updated = JsonSerializer.Deserialize<ActivityBody>(responseBody, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal(new[] { contact.Id }, updated.ContactIds);
+    }
+
+    [Fact]
+    public async Task Activity_accepts_all_approved_types_and_statuses_without_duration_field()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var customer = await CreateCustomerAsync(client, csrf, "Activity types customer", "activity-customer-types");
+        var cases = new[]
+        {
+            (Type: "VISIT", Status: "PLANNED"),
+            (Type: "CALL", Status: "COMPLETED"),
+            (Type: "EMAIL", Status: "COMPLETED"),
+            (Type: "MEETING", Status: "CANCELLED"),
+            (Type: "MESSAGE", Status: "PLANNED")
+        };
+
+        for (var index = 0; index < cases.Length; index++)
+        {
+            var testCase = cases[index];
+            var payload = $$"""{"title":"{{testCase.Type}} activity","type":"{{testCase.Type}}","status":"{{testCase.Status}}","startsAtUtc":"2026-10-17T{{10 + index:D2}}:00:00Z"}""";
+            var response = await SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/activities", payload, csrf,
+                ("Idempotency-Key", $"activity-type-{index:0001}"));
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            var body = (await response.Content.ReadFromJsonAsync<ActivityBody>())!;
+            Assert.Equal(testCase.Type, body.Type);
+            Assert.Equal(testCase.Status, body.Status);
+            Assert.DoesNotContain("durationMinutes", await response.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
     public async Task Concurrent_activity_replays_converge_on_one_row()
     {
         await postgres.ResetAsync();
@@ -86,7 +177,7 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         await BootstrapAsync(client);
         var csrf = await GetCsrfAsync(client);
         var customer = await CreateCustomerAsync(client, csrf, "Concurrent activity customer", "activity-customer-0005");
-        const string payload = "{\"type\":\"VISIT\",\"startsAtUtc\":\"2026-10-17T13:00:00Z\"}";
+        const string payload = "{\"title\":\"Concurrent visit\",\"type\":\"VISIT\",\"startsAtUtc\":\"2026-10-17T13:00:00Z\"}";
         var responses = await Task.WhenAll(
             SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/activities", payload, csrf, ("Idempotency-Key", "activity-concurrent-0001")),
             SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/activities", payload, csrf, ("Idempotency-Key", "activity-concurrent-0001")));
@@ -109,12 +200,12 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         var foreignResponse = await SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{second.Id}/contacts", "{\"name\":\"Foreign\"}", csrf, ("Idempotency-Key", "activity-contact-0002"));
         var foreign = (await foreignResponse.Content.ReadFromJsonAsync<ContactBody>())!;
         var create = await SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{first.Id}/activities",
-            $$"""{"type":"CALL","startsAtUtc":"2026-10-17T11:00:00Z","contactIds":["{{foreign.Id}}"]}""", csrf, ("Idempotency-Key", "activity-create-0002"));
+            $$"""{"title":"Foreign contact call","type":"CALL","startsAtUtc":"2026-10-17T11:00:00Z","contactIds":["{{foreign.Id}}"]}""", csrf, ("Idempotency-Key", "activity-create-0002"));
         Assert.Equal(HttpStatusCode.UnprocessableEntity, create.StatusCode);
         Assert.Contains("contactIds", await create.Content.ReadAsStringAsync(), StringComparison.Ordinal);
 
         var valid = await SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{first.Id}/activities",
-            "{\"type\":\"CALL\",\"startsAtUtc\":\"2026-10-17T11:00:00Z\"}", csrf, ("Idempotency-Key", "activity-create-0003"));
+            "{\"title\":\"Valid call\",\"type\":\"CALL\",\"startsAtUtc\":\"2026-10-17T11:00:00Z\"}", csrf, ("Idempotency-Key", "activity-create-0003"));
         var activity = (await valid.Content.ReadFromJsonAsync<ActivityBody>())!;
         var etag = valid.Headers.GetValues("ETag").Single();
         var missing = await SendJsonAsync(client, HttpMethod.Patch, $"/api/v1/customers/{first.Id}/activities/{activity.Id}", "{\"summary\":\"x\"}", csrf, ("Content-Type", "application/merge-patch+json"));
@@ -139,9 +230,9 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         read.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", readSecret);
         using var write = factory.CreateClient();
         write.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", writeSecret);
-        var deniedCreate = await SendJsonAsync(read, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/activities", "{\"type\":\"CALL\",\"startsAtUtc\":\"2026-10-17T12:00:00Z\"}", null, ("Idempotency-Key", "activity-read-write-0001"));
+        var deniedCreate = await SendJsonAsync(read, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/activities", "{\"title\":\"Read denied call\",\"type\":\"CALL\",\"startsAtUtc\":\"2026-10-17T12:00:00Z\"}", null, ("Idempotency-Key", "activity-read-write-0001"));
         Assert.Equal(HttpStatusCode.Forbidden, deniedCreate.StatusCode);
-        var created = await SendJsonAsync(write, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/activities", "{\"type\":\"CALL\",\"startsAtUtc\":\"2026-10-17T12:00:00Z\"}", null, ("Idempotency-Key", "activity-write-create-0001"));
+        var created = await SendJsonAsync(write, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/activities", "{\"title\":\"Write call\",\"type\":\"CALL\",\"startsAtUtc\":\"2026-10-17T12:00:00Z\"}", null, ("Idempotency-Key", "activity-write-create-0001"));
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var activity = (await created.Content.ReadFromJsonAsync<ActivityBody>())!;
         Assert.Equal(HttpStatusCode.Forbidden, (await write.GetAsync($"/api/v1/customers/{customer.Id}/activities/{activity.Id}")).StatusCode);
@@ -170,7 +261,7 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         var memberTwoCsrf = await GetCsrfAsync(memberTwo);
 
         var created = await SendJsonAsync(memberOne, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/activities",
-            "{\"type\":\"CALL\",\"startsAtUtc\":\"2026-10-17T14:00:00Z\"}", memberOneCsrf,
+            "{\"title\":\"Member call\",\"type\":\"CALL\",\"startsAtUtc\":\"2026-10-17T14:00:00Z\"}", memberOneCsrf,
             ("Idempotency-Key", "activity-member-create-0001"));
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var activity = (await created.Content.ReadFromJsonAsync<ActivityBody>())!;
@@ -198,7 +289,7 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         var secondContact = await CreateContactAsync(client, customer.Id, csrf, "Activity contact B", "activity-contact-0008");
 
         var created = await SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/activities",
-            $$"""{"type":"VISIT","startsAtUtc":"2026-10-17T15:00:00Z","summary":"Original","contactIds":["{{firstContact.Id}}"]}""",
+            $$"""{"title":"Original visit","type":"VISIT","startsAtUtc":"2026-10-17T15:00:00Z","summary":"Original","contactIds":["{{firstContact.Id}}"]}""",
             csrf, ("Idempotency-Key", "activity-create-0007"));
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var activity = (await created.Content.ReadFromJsonAsync<ActivityBody>())!;
@@ -263,7 +354,7 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
 
         var created = await SendJsonAsync(memberOne, HttpMethod.Post,
             $"/api/v1/customers/{customer.Id}/activities",
-            $$"""{"type":"CALL","startsAtUtc":"2026-10-17T16:00:00Z","contactIds":["{{firstContact.Id}}"]}""",
+            $$"""{"title":"Contact call","type":"CALL","startsAtUtc":"2026-10-17T16:00:00Z","contactIds":["{{firstContact.Id}}"]}""",
             memberOneCsrf, ("Idempotency-Key", "activity-create-0008"));
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var activity = (await created.Content.ReadFromJsonAsync<ActivityBody>())!;
@@ -301,7 +392,7 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         var secondContact = await CreateContactAsync(client, customer.Id, csrf, "Scalar contact B", "activity-contact-0013");
 
         var created = await SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/activities",
-            $$"""{"type":"VISIT","startsAtUtc":"2026-10-17T17:00:00Z","summary":"Original","contactIds":["{{firstContact.Id}}"]}""",
+            $$"""{"title":"Original visit","type":"VISIT","startsAtUtc":"2026-10-17T17:00:00Z","summary":"Original","contactIds":["{{firstContact.Id}}"]}""",
             csrf, ("Idempotency-Key", "activity-create-0009"));
         var activity = (await created.Content.ReadFromJsonAsync<ActivityBody>())!;
         var initialEtag = created.Headers.GetValues("ETag").Single();
@@ -362,7 +453,7 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         var thirdContact = await CreateContactAsync(client, customer.Id, csrf, "Mixed contact C", "activity-contact-0016");
 
         var created = await SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customer.Id}/activities",
-            $$"""{"type":"CALL","startsAtUtc":"2026-10-17T18:00:00Z","summary":"Original","contactIds":["{{firstContact.Id}}"]}""",
+            $$"""{"title":"Original call","type":"CALL","startsAtUtc":"2026-10-17T18:00:00Z","summary":"Original","contactIds":["{{firstContact.Id}}"]}""",
             csrf, ("Idempotency-Key", "activity-create-0010"));
         var activity = (await created.Content.ReadFromJsonAsync<ActivityBody>())!;
         var initialEtag = created.Headers.GetValues("ETag").Single();
@@ -640,7 +731,7 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         DateTime startsAtUtc, string key, string status, string? summary = null)
     {
         var summaryJson = summary is null ? string.Empty : $",\"summary\":{JsonSerializer.Serialize(summary)}";
-        var payload = $$"""{"type":"VISIT","status":"{{status}}","startsAtUtc":"{{startsAtUtc.ToUniversalTime():O}}"{{summaryJson}}}""";
+        var payload = $$"""{"title":"Test activity","type":"VISIT","status":"{{status}}","startsAtUtc":"{{startsAtUtc.ToUniversalTime():O}}"{{summaryJson}}}""";
         var response = await SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customerId}/activities", payload, csrf, ("Idempotency-Key", key));
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<ActivityBody>())!;

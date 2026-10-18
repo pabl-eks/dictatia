@@ -69,6 +69,12 @@ function mockNavigationApi(customers: NavigationCustomer[], listItems: Navigatio
   return { fetchMock, patchRequests }
 }
 
+async function openCustomerEditor() {
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'Edit customer' }).length).toBeGreaterThan(0))
+  await screen.getAllByRole('button', { name: 'Edit customer' })[0].click()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save customer' })).toBeInTheDocument())
+}
+
 describe('App', () => {
   afterEach(() => {
     cleanup()
@@ -370,7 +376,7 @@ describe('App', () => {
     const customerId = '00000000-0000-0000-0000-000000000010'
     const customer = {
       id: customerId, legalName: 'Acme Services', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES',
-      email: null, phone: null, website: null, notes: null, isActive: true, addresses: [],
+      email: null, phone: null, website: 'https://example.com/customer', notes: null, isActive: true, addresses: [],
     }
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
@@ -391,7 +397,13 @@ describe('App', () => {
     expect(fetchMock.mock.calls.some(([input]) => String(input).startsWith('/api/v1/customers?'))).toBe(true)
     await screen.getByRole('button', { name: /Acme Services/ }).click()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
-    expect(screen.getByDisplayValue('Acme Services')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save customer' })).not.toBeInTheDocument()
+    const website = screen.getByRole('link', { name: 'https://example.com/customer' })
+    expect(website).toHaveAttribute('href', 'https://example.com/customer')
+    expect(website).toHaveAttribute('target', '_blank')
+    expect(website).toHaveAttribute('rel', 'noreferrer')
+    await openCustomerEditor()
+    expect(screen.getByRole('button', { name: 'Save customer' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Delete customer' })).not.toBeInTheDocument()
   })
 
@@ -464,13 +476,14 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /Editable Customer/ })).toBeInTheDocument())
     await screen.getByRole('button', { name: /Editable Customer/ }).click()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
+    await openCustomerEditor()
     expect(screen.getByLabelText('Tax ID (CIF/NIF)')).toHaveValue('12345678Z')
 
     const saveButton = screen.getByRole('button', { name: 'Save customer' })
-    expect(saveButton.closest('.customer-detail-actions')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Delete customer' }).closest('.customer-detail-actions')).toBe(saveButton.closest('.customer-detail-actions'))
-    expect(screen.getByRole('button', { name: 'Back to customers' }).closest('.customer-detail-actions')).toBe(saveButton.closest('.customer-detail-actions'))
-    expect(saveButton).toHaveAttribute('form', 'customer-detail-form')
+    expect(saveButton.closest('[role="dialog"]')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Delete customer' }).closest('.customer-detail-actions')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Back to customers' }).closest('.customer-detail-actions')).toBeTruthy()
+    expect(saveButton.closest('form')).toHaveAttribute('id', 'customer-detail-form')
 
     fireEvent.change(screen.getByLabelText('Legal name'), { target: { value: 'Updated Customer' } })
     fireEvent.change(screen.getByLabelText('Tax ID (CIF/NIF)'), { target: { value: 'B12345678' } })
@@ -507,6 +520,7 @@ describe('App', () => {
     window.history.replaceState({}, '', `/customers/${customerId}`)
     render(<App />)
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
+    await openCustomerEditor()
 
     const taxId = screen.getByLabelText('Tax ID (CIF/NIF)')
     fireEvent.change(taxId, { target: { value: 'INVALID' } })
@@ -563,7 +577,7 @@ describe('App', () => {
 
     await waitFor(() => expect(window.location.pathname).toBe(`/customers/${customerId}`))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
-    expect(screen.getByDisplayValue('Created Customer')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save customer' })).not.toBeInTheDocument()
     expect(screen.getByRole('tab', { name: /Addresses 1/ })).toBeInTheDocument()
 
     const creation = fetchMock.mock.calls.find(([input, request]) => String(input) === '/api/v1/customers' && request?.method === 'POST')
@@ -576,6 +590,24 @@ describe('App', () => {
       legalName: 'Created Customer', tradeName: 'Created', email: 'created@example.com',
       addresses: [{ label: 'Head office', addressLine1: 'Main street', addressLine2: null, addressLine3: null, locality: 'Madrid', province: null, postalCode: null, countryCode: null, isPrimary: true }],
     }))
+  })
+
+  it('closes the new customer form on the first click', async () => {
+    mockNavigationApi([])
+    window.history.replaceState({}, '', '/customers/new')
+    render(<App />)
+
+    const dialog = await screen.findByRole('dialog', { name: 'New customer' })
+    await within(dialog).getByRole('button', { name: 'Cancel' }).click()
+
+    await waitFor(() => expect(window.location.pathname).toBe('/customers'))
+    expect(screen.queryByRole('dialog', { name: 'New customer' })).not.toBeInTheDocument()
+
+    await screen.getByRole('button', { name: 'New customer' }).click()
+    const reopenedDialog = await screen.findByRole('dialog', { name: 'New customer' })
+    await within(reopenedDialog).getByRole('button', { name: 'Close form' }).click()
+    await waitFor(() => expect(window.location.pathname).toBe('/customers'))
+    expect(screen.queryByRole('dialog', { name: 'New customer' })).not.toBeInTheDocument()
   })
 
   it('uses an in-app confirmation when duplicate checking finds a customer', async () => {
@@ -657,7 +689,7 @@ describe('App', () => {
     const addressForm = screen.getByRole('button', { name: 'Add address' }).closest('form')!
     await waitFor(() => expect(screen.getByLabelText('Label *')).toHaveFocus())
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Save customer' })).toBeDisabled()
+      expect(screen.getByRole('dialog', { name: 'Create address' })).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Delete customer' })).not.toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Back to customers' })).toBeDisabled()
       expect(screen.getByRole('tab', { name: 'General' })).toBeDisabled()
@@ -666,7 +698,6 @@ describe('App', () => {
       expect(screen.getByRole('button', { name: 'Change password' })).toBeDisabled()
       expect(screen.getByRole('button', { name: 'Sign out' })).toBeDisabled()
     })
-    expect(screen.getByRole('button', { name: 'Save customer' })).toHaveAttribute('title', 'Finish editing the address to continue.')
     const attemptedPath = `${window.location.pathname}${window.location.search}`
     window.history.pushState({}, '', '/customers')
     window.dispatchEvent(new PopStateEvent('popstate'))
@@ -921,29 +952,32 @@ describe('App', () => {
     expect(addressColumns[1]).toHaveTextContent('Country: Spain')
     await within(secondAddressCard).getByRole('button', { name: 'Edit address' }).click()
     const secondAddressForm = screen.getByDisplayValue('Second street').closest('form')!
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save customer' })).toBeDisabled())
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Edit address' })).toBeInTheDocument())
     expect(screen.getByRole('button', { name: 'Back to customers' })).toBeDisabled()
     expect(screen.getByRole('tab', { name: 'General' })).toBeDisabled()
     expect(screen.getByRole('tab', { name: /Addresses/ })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Add address' })).toBeDisabled()
     expect(within(screen.getByText('Head office').closest('li')!).getByRole('button', { name: 'Edit address' })).toBeDisabled()
     expect(within(screen.getByText('Head office').closest('li')!).getByRole('button', { name: 'Delete address' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Change password' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Sign out' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Save customer' })).toHaveAttribute('title', 'Finish editing the address to continue.')
+    expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Change password' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Sign out' })).not.toBeDisabled()
     expect(within(secondAddressForm).getByRole('button', { name: 'Delete address' })).toBeDisabled()
+    fireEvent.change(within(secondAddressForm).getByLabelText('Label *'), { target: { value: 'Warehouse pending' } })
+    expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled()
     const attemptedPath = `${window.location.pathname}${window.location.search}`
     window.history.pushState({}, '', '/customers')
     window.dispatchEvent(new PopStateEvent('popstate'))
     expect(`${window.location.pathname}${window.location.search}`).toBe(attemptedPath)
+    const historyDialog = await screen.findByRole('dialog', { name: 'Discard unsaved customer changes?' })
+    await within(historyDialog).getByRole('button', { name: 'Cancel' }).click()
     await waitFor(() => expect(addEventListenerSpy.mock.calls.some(([type]) => type === 'beforeunload')).toBe(true))
     const beforeUnloadRegistration = addEventListenerSpy.mock.calls.filter(([type]) => type === 'beforeunload').at(-1)
     expect(beforeUnloadRegistration).toBeDefined()
     const beforeUnloadEvent = { preventDefault: vi.fn(), returnValue: '' } as unknown as BeforeUnloadEvent
     ;(beforeUnloadRegistration?.[1] as EventListener)(beforeUnloadEvent)
     expect(beforeUnloadEvent.preventDefault).toHaveBeenCalled()
-    expect(within(secondAddressForm).getByLabelText('Label *')).toHaveValue('Warehouse')
+    expect(within(secondAddressForm).getByLabelText('Label *')).toHaveValue('Warehouse pending')
     expect(within(secondAddressForm).getByLabelText('Address line 2')).toHaveValue('Suite 4')
     expect(within(secondAddressForm).getByLabelText('Address line 3')).toHaveValue('Building B')
     expect(within(secondAddressForm).getByLabelText('Province')).toHaveValue('Barcelona')
@@ -985,6 +1019,8 @@ describe('App', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Label and address line 1 are required.')
     expect(fetchMock.mock.calls.filter(([input, call]) => String(input).includes('/addresses/') && call?.method === 'PATCH')).toHaveLength(1)
     await within(thirdAddressForm).getByRole('button', { name: 'Cancel' }).click()
+    const discardAddressDialog = screen.getByRole('dialog', { name: 'Discard unsaved customer changes?' })
+    await within(discardAddressDialog).getByRole('button', { name: 'Discard changes' }).click()
     expect(screen.getByText('Third street')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('tab', { name: 'General' })).not.toBeDisabled())
     expect(screen.getByRole('button', { name: 'Add address' })).not.toBeDisabled()
@@ -1110,12 +1146,12 @@ describe('App', () => {
     await screen.getByRole('button', { name: 'Delete customer' }).click()
     expect(screen.getByRole('dialog', { name: 'Delete customer?' })).toHaveTextContent('Permanent Customer')
 
-    await screen.getByRole('button', { name: 'Cancel' }).click()
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await within(screen.getByRole('dialog', { name: 'Delete customer?' })).getByRole('button', { name: 'Cancel' }).click()
+    expect(screen.queryByRole('dialog', { name: 'Delete customer?' })).not.toBeInTheDocument()
     expect(fetchMock.mock.calls.some(([input, request]) => String(input) === `/api/v1/customers/${customerId}` && request?.method === 'DELETE')).toBe(false)
 
     await screen.getByRole('button', { name: 'Delete customer' }).click()
-    await screen.getByRole('button', { name: 'Delete' }).click()
+    await within(screen.getByRole('dialog', { name: 'Delete customer?' })).getByRole('button', { name: 'Delete' }).click()
     await waitFor(() => expect(window.location.pathname).toBe('/customers'))
     const deletion = fetchMock.mock.calls.find(([input, request]) => String(input) === `/api/v1/customers/${customerId}` && request?.method === 'DELETE')
     expect(deletion).toBeDefined()
@@ -1509,7 +1545,7 @@ describe('App', () => {
     expect(screen.getByRole('textbox', { name: 'Search commercial groups' })).toBeDisabled()
     resolveDetail(new Response(JSON.stringify(group), { status: 200, headers: { ETag: '"group-edit-etag"' } }))
     await waitFor(() => expect(screen.getByDisplayValue('Retail')).toBeInTheDocument())
-    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled())
     expect(screen.getByRole('textbox', { name: 'Search commercial groups' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Cancel' })).not.toBeDisabled()
 
@@ -1521,7 +1557,11 @@ describe('App', () => {
     resolvePatch(new Response(JSON.stringify({ code: 'commercial_group_name_conflict', title: 'Conflict' }), { status: 409, headers: { 'Content-Type': 'application/problem+json' } }))
     await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument())
     expect(screen.getByDisplayValue('Retail pending')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled())
+    await screen.getByRole('button', { name: 'Customers' }).click()
+    const navigationDialog = await screen.findByRole('dialog', { name: 'Discard unsaved commercial group changes?' })
+    await within(navigationDialog).getByRole('button', { name: 'Cancel' }).click()
+    expect(screen.getByDisplayValue('Retail pending')).toBeInTheDocument()
 
     await screen.getByRole('button', { name: 'Save group' }).click()
     await waitFor(() => expect(patchAttempts).toBe(2))
@@ -1537,7 +1577,7 @@ describe('App', () => {
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
-      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([group], 1)
+      if (path === '/api/v1/commercial-groups' || path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([group], 1)
       if (path === '/api/v1/commercial-groups/' + groupId && (!init || init.method === undefined)) return new Response(JSON.stringify(group), { status: 200, headers: { ETag: '"delete-etag"' } })
       if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-delete-group' }), { status: 200 })
       if (path === '/api/v1/commercial-groups/' + groupId && init?.method === 'DELETE') return new Response(JSON.stringify({ code: 'commercial_group_in_use', title: 'Conflict' }), { status: 409, headers: { 'Content-Type': 'application/problem+json' } })
@@ -1858,12 +1898,15 @@ describe('App', () => {
     window.history.replaceState({}, '', '/customers/' + customerId)
     render(<App />)
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Commercial Group')).toHaveValue(groupId))
     fireEvent.change(screen.getByLabelText('Commercial Group'), { target: { value: secondGroupId } })
     await screen.getByRole('button', { name: 'Save customer' }).click()
     await waitFor(() => expect(patchBodies[0]?.commercialGroupId).toBe(secondGroupId))
     expect((fetchMock.mock.calls.find(([input, request]) => String(input) === '/api/v1/customers/' + customerId && request?.method === 'PATCH')?.[1] as RequestInit).headers).toEqual({ 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': 'csrf-customer-edit-group', 'If-Match': '"customer-group-edit-1"' })
 
+    await within(document.querySelector('.customer-detail-actions')!).getByRole('button', { name: 'Edit customer' }).click()
+    await waitFor(() => expect(screen.getByLabelText('Commercial Group')).toHaveValue(secondGroupId))
     fireEvent.change(screen.getByLabelText('Commercial Group'), { target: { value: '' } })
     await screen.getByRole('button', { name: 'Save customer' }).click()
     await waitFor(() => expect(patchBodies[1]?.commercialGroupId).toBeNull())
@@ -1916,6 +1959,7 @@ describe('App', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Legal name')).toHaveValue('Second current customer'))
 
     await act(async () => {
@@ -1951,6 +1995,7 @@ describe('App', () => {
 
     window.history.replaceState({}, '', '/customers/' + customerId)
     render(<App />)
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('Original notes'))
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'Unsaved notes' } })
     const beforeUnloadEvent = new Event('beforeunload', { cancelable: true })
@@ -1990,6 +2035,7 @@ describe('App', () => {
 
     window.history.replaceState({}, '', '/customers/' + firstCustomerId)
     render(<App />)
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('A notes'))
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'A draft' } })
 
@@ -2004,6 +2050,7 @@ describe('App', () => {
     window.history.pushState({}, '', '/customers/' + secondCustomerId)
     await act(async () => window.dispatchEvent(new PopStateEvent('popstate')))
     await within(await screen.findByRole('dialog', { name: 'Discard unsaved customer changes?' })).getByRole('button', { name: 'Discard changes' }).click()
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('B notes'))
     expect(window.location.pathname).toBe('/customers/' + secondCustomerId)
   })
@@ -2032,6 +2079,7 @@ describe('App', () => {
 
     window.history.replaceState({}, '', '/customers/' + customerId)
     render(<App />)
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('Original'))
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'Persisted' } })
     await screen.getByRole('button', { name: 'Save customer' }).click()
@@ -2042,6 +2090,7 @@ describe('App', () => {
 
     window.history.pushState({}, '', '/customers/' + customerId)
     await act(async () => window.dispatchEvent(new PopStateEvent('popstate')))
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('Persisted'))
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'Temporary' } })
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'Persisted' } })
@@ -2076,6 +2125,7 @@ describe('App', () => {
 
     window.history.pushState({}, '', '/customers/' + secondCustomerId)
     await act(async () => window.dispatchEvent(new PopStateEvent('popstate')))
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Legal name')).toHaveValue('Current customer after late error'))
 
     await act(async () => {
@@ -2125,6 +2175,7 @@ describe('App', () => {
 
     window.history.pushState({}, '', '/customers/' + secondCustomerId)
     await act(async () => window.dispatchEvent(new PopStateEvent('popstate')))
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Legal name')).toHaveValue('Customer B'))
 
     window.history.pushState({}, '', '/customers/' + firstCustomerId)
@@ -2135,6 +2186,7 @@ describe('App', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Legal name')).toHaveValue('Current A'))
 
     await act(async () => {
@@ -2174,6 +2226,7 @@ describe('App', () => {
 
     window.history.replaceState({}, '', '/customers/' + firstCustomerId)
     render(<App />)
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Legal name')).toHaveValue('Customer before navigation'))
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'Do not save after navigation' } })
     await screen.getByRole('button', { name: 'Save customer' }).click()
@@ -2215,11 +2268,13 @@ describe('App', () => {
 
     window.history.replaceState({}, '', '/customers/' + firstCustomerId)
     render(<App />)
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Commercial Group')).toHaveValue(groupId))
 
     window.history.pushState({}, '', '/customers/' + secondCustomerId)
     await act(async () => window.dispatchEvent(new PopStateEvent('popstate')))
 
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByText('Second customer')).toBeInTheDocument())
     expect(screen.getByLabelText('Commercial Group')).toHaveValue(secondGroupId)
   })
@@ -2253,6 +2308,7 @@ describe('App', () => {
 
     window.history.replaceState({}, '', '/customers/' + firstCustomerId)
     render(<App />)
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('A original notes'))
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'A draft while CSRF is pending' } })
     await screen.getByRole('button', { name: 'Save customer' }).click()
@@ -2271,7 +2327,7 @@ describe('App', () => {
       expect(screen.getByLabelText('Notes')).toHaveValue('A draft while CSRF is pending')
     } else {
       await waitFor(() => expect(window.location.pathname).toBe('/customers/' + secondCustomerId))
-      await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('B notes'))
+      await waitFor(() => expect(screen.getByText('B notes')).toBeInTheDocument())
     }
 
     await act(async () => {
@@ -2312,6 +2368,7 @@ describe('App', () => {
 
     window.history.replaceState({}, '', '/customers/' + firstCustomerId)
     render(<App />)
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('A original notes'))
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'A draft while PATCH is pending' } })
     await screen.getByRole('button', { name: 'Save customer' }).click()
@@ -2335,7 +2392,7 @@ describe('App', () => {
     }
 
     await waitFor(() => expect(window.location.pathname).toBe('/customers/' + secondCustomerId))
-    await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('B notes'))
+    await waitFor(() => expect(screen.getByText('B notes')).toBeInTheDocument())
     await act(async () => {
       resolvePatch(new Response(JSON.stringify(firstCustomer), { status: 200, headers: { ETag: '"customer-a-saved-etag"' } }))
       await Promise.resolve()
@@ -2344,8 +2401,8 @@ describe('App', () => {
 
     expect(patchRequests).toEqual([{ path: '/api/v1/customers/' + firstCustomerId, etag: '"customer-a-etag"', body: expect.stringContaining('A draft while PATCH is pending') }])
     expect(window.location.pathname).toBe('/customers/' + secondCustomerId)
-    expect(screen.getByLabelText('Legal name')).toHaveValue('Customer B')
-    expect(screen.getByLabelText('Notes')).toHaveValue('B notes')
+    expect(screen.getAllByText('Customer B').length).toBeGreaterThan(0)
+    expect(screen.getByText('B notes')).toBeInTheDocument()
   })
 
   it('ignores a failed PATCH from the previous customer after navigation', async () => {
@@ -2377,6 +2434,7 @@ describe('App', () => {
 
     window.history.replaceState({}, '', '/customers/' + firstCustomerId)
     render(<App />)
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('A original notes'))
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'A draft that fails to save' } })
     await screen.getByRole('button', { name: 'Save customer' }).click()
@@ -2387,7 +2445,7 @@ describe('App', () => {
     const dialog = screen.queryByRole('dialog', { name: 'Discard unsaved customer changes?' })
     if (dialog) await within(dialog).getByRole('button', { name: 'Discard changes' }).click()
     await waitFor(() => expect(window.location.pathname).toBe('/customers/' + secondCustomerId))
-    await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('B notes'))
+    await waitFor(() => expect(screen.getByText('B notes')).toBeInTheDocument())
 
     await act(async () => {
       resolvePatch(new Response(JSON.stringify({ title: 'Customer update failed', detail: 'A-specific save failure' }), { status: 409, headers: { 'Content-Type': 'application/problem+json' } }))
@@ -2397,8 +2455,8 @@ describe('App', () => {
 
     expect(patchRequests).toEqual([{ path: '/api/v1/customers/' + firstCustomerId, etag: '"customer-a-etag"', body: expect.stringContaining('A draft that fails to save') }])
     expect(window.location.pathname).toBe('/customers/' + secondCustomerId)
-    expect(screen.getByLabelText('Legal name')).toHaveValue('Customer B')
-    expect(screen.getByLabelText('Notes')).toHaveValue('B notes')
+    expect(screen.getAllByText('Customer B').length).toBeGreaterThan(0)
+    expect(screen.getByText('B notes')).toBeInTheDocument()
     expect(screen.queryByText('A-specific save failure')).not.toBeInTheDocument()
   })
 
@@ -2409,6 +2467,7 @@ describe('App', () => {
 
     window.history.replaceState({}, '', `/customers/${customerId}?tab=general`)
     render(<App />)
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('Original notes'))
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'Draft note must survive' } })
 
@@ -2433,6 +2492,7 @@ describe('App', () => {
 
     window.history.replaceState({}, '', `/customers/${customerId}?tab=general`)
     render(<App />)
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('Original notes'))
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'Draft to discard' } })
 
@@ -2444,6 +2504,7 @@ describe('App', () => {
 
     await screen.getByRole('tab', { name: 'General' }).click()
     await waitFor(() => expect(window.location.search).toBe('?tab=general'))
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByText('General information')).toBeInTheDocument())
     expect(screen.getByLabelText('Notes')).toHaveValue('Original notes')
     expect(patchRequests).toHaveLength(0)
@@ -2456,6 +2517,7 @@ describe('App', () => {
 
     window.history.replaceState({}, '', `/customers/${customerId}?tab=general`)
     render(<App />)
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('Original notes'))
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'First unsaved draft' } })
 
@@ -2464,6 +2526,7 @@ describe('App', () => {
     await within(firstDialog).getByRole('button', { name: 'Discard changes' }).click()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Addresses' })).toBeInTheDocument())
     await screen.getByRole('tab', { name: 'General' }).click()
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('Original notes'))
 
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'Second unsaved draft' } })
@@ -2486,6 +2549,7 @@ describe('App', () => {
 
     window.history.replaceState({}, '', `/customers/${customerId}?tab=general`)
     render(<App />)
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('Original notes'))
 
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'First cycle draft' } })
@@ -2505,6 +2569,7 @@ describe('App', () => {
     await within(discardDialog).getByRole('button', { name: 'Discard changes' }).click()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Addresses' })).toBeInTheDocument())
     await screen.getByRole('tab', { name: 'General' }).click()
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('Original notes'))
 
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'Second cycle draft' } })
@@ -2519,6 +2584,7 @@ describe('App', () => {
     expect(screen.queryByRole('dialog', { name: 'Discard unsaved customer changes?' })).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Addresses' })).toBeInTheDocument())
     await screen.getByRole('tab', { name: 'General' }).click()
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('Original notes'))
 
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'Third cycle draft' } })
@@ -2562,7 +2628,7 @@ describe('App', () => {
           window.history.pushState({}, '', `/customers/${secondCustomerId}`)
           await act(async () => window.dispatchEvent(new PopStateEvent('popstate')))
         },
-        target: async () => { await waitFor(() => expect(screen.getByText('Customer B')).toBeInTheDocument()) },
+        target: async () => { await waitFor(() => expect(screen.getAllByText('Customer B').length).toBeGreaterThan(0)) },
       },
     ]
 
@@ -2570,6 +2636,7 @@ describe('App', () => {
       cleanup()
       window.history.replaceState({}, '', originalPath)
       render(<App />)
+      await openCustomerEditor()
       await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('Original notes'))
       const draft = `Draft for ${navigationCase.name}`
       fireEvent.change(screen.getByLabelText('Notes'), { target: { value: draft } })
@@ -2603,6 +2670,7 @@ describe('App', () => {
 
     window.history.replaceState({}, '', `/customers/${customerId}?tab=general`)
     render(<App />)
+    await openCustomerEditor()
     await waitFor(() => expect(screen.getByLabelText('Notes')).toHaveValue('Original notes'))
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'Draft focus note' } })
     await screen.getByRole('tab', { name: /Addresses/ }).click()
@@ -2696,10 +2764,10 @@ describe('App', () => {
     expect(JSON.parse(contactRequests.find(request => request.method === 'POST')!.body!)).toEqual({ name: 'Created Contact', role: null, email: 'created@example.com', phone: null })
 
     await screen.getByRole('button', { name: 'Edit contact' }).click()
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled())
-    expect(screen.getByRole('tab', { name: 'General' })).toBeDisabled()
-    expect(screen.getByRole('tab', { name: /Addresses/ })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Back to customers' })).toBeDisabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled())
+    expect(screen.getByRole('tab', { name: 'General' })).not.toBeDisabled()
+    expect(screen.getByRole('tab', { name: /Addresses/ })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Back to customers' })).not.toBeDisabled()
     fireEvent.change(screen.getByLabelText('Role / Job title'), { target: { value: 'Director' } })
     await screen.getByRole('button', { name: 'Save contact' }).click()
     await waitFor(() => expect(contactRequests.some(request => request.method === 'PATCH')).toBe(true))
@@ -2767,6 +2835,11 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByText('Persisted person')).toBeInTheDocument())
     await screen.getByRole('button', { name: 'Edit contact' }).click()
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Unsaved person' } })
+
+    await screen.getByRole('button', { name: 'Customers' }).click()
+    const navigationDialog = await screen.findByRole('dialog', { name: 'Discard unsaved customer changes?' })
+    await within(navigationDialog).getByRole('button', { name: 'Cancel' }).click()
+    expect(screen.getByLabelText('Name')).toHaveValue('Unsaved person')
 
     await screen.getByRole('button', { name: 'Cancel' }).click()
     const firstDialog = await screen.findByRole('dialog', { name: 'Discard unsaved customer changes?' })
@@ -3001,8 +3074,12 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The contact could not be saved.'))
     expect(screen.getByLabelText('Name')).toHaveValue('Failed draft')
     expect(screen.getByRole('button', { name: 'Save contact' })).not.toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Back to customers' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Back to customers' })).not.toBeDisabled()
+    await screen.getByRole('button', { name: 'Customers' }).click()
+    const navigationDialog = await screen.findByRole('dialog', { name: 'Discard unsaved customer changes?' })
+    await within(navigationDialog).getByRole('button', { name: 'Cancel' }).click()
+    expect(screen.getByLabelText('Name')).toHaveValue('Failed draft')
   })
 
   it('MVP-006 - debounces contact search and ignores a stale page response', async () => {
@@ -3078,5 +3155,410 @@ describe('App', () => {
     expect(screen.queryByText('Address 1')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Previous' })).not.toBeDisabled()
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+  })
+
+  it('MVP-007 - loads Upcoming and History with one timeline reference and independent cursors', async () => {
+    const upcoming = { id: 'activity-upcoming', customerId: 'customer-1', title: 'Customer visit', type: 'VISIT', status: 'PLANNED', startsAtUtc: '2099-01-02T10:00:00Z', endsAtUtc: null, notes: null, summary: 'Visit', location: null, responsibleUserId: null, responsibleUserDisplayName: null, contactIds: [], createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: null, createdByIntegrationId: null, updatedByUserId: null, updatedByIntegrationId: null }
+    const history = { ...upcoming, id: 'activity-history', status: 'COMPLETED', startsAtUtc: '2025-01-02T10:00:00Z' }
+    const nextUpcoming = { ...upcoming, id: 'activity-upcoming-2', summary: 'Next visit', startsAtUtc: '2099-01-03T10:00:00Z' }
+    const activityRequests: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ id: 'customer-1', legalName: 'Acme', tradeName: null }], total: 1 }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path.startsWith('/api/v1/activities?')) {
+        activityRequests.push(path)
+        const params = new URL(path, 'http://localhost').searchParams
+        if (params.get('section') === 'upcoming' && params.get('cursor') === 'upcoming-cursor') return new Response(JSON.stringify({ items: [nextUpcoming], nextCursor: null, timelineReference: 'ref-1', hasMore: false, asOfUtc: '2026-01-01T00:00:00Z', section: 'upcoming' }), { status: 200 })
+        if (params.get('section') === 'upcoming') return new Response(JSON.stringify({ items: [upcoming], nextCursor: 'upcoming-cursor', timelineReference: 'ref-1', hasMore: true, asOfUtc: '2026-01-01T00:00:00Z', section: 'upcoming' }), { status: 200 })
+        return new Response(JSON.stringify({ items: [history], nextCursor: null, timelineReference: 'ref-1', hasMore: false, asOfUtc: '2026-01-01T00:00:00Z', section: 'history' }), { status: 200 })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', '/activities')
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Activities' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Visit')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('COMPLETED')).toBeInTheDocument())
+    const historyRequest = activityRequests.find(request => new URL(request, 'http://localhost').searchParams.get('section') === 'history')
+    expect(historyRequest).toContain('timelineReference=ref-1')
+    expect(historyRequest).not.toContain('cursor=')
+    await screen.getByRole('button', { name: 'Load more upcoming activities' }).click()
+    await waitFor(() => expect(screen.getByText('Next visit')).toBeInTheDocument())
+    const continuation = activityRequests.find(request => request.includes('cursor=upcoming-cursor'))
+    expect(continuation).toBeDefined()
+    expect(continuation).not.toContain('timelineReference=')
+  })
+
+  it('MVP-007 - renders the activity title and responsible display name without exposing the UUID', async () => {
+    const responsibleId = '00000000-0000-0000-0000-000000000777'
+    const activity = { id: 'activity-labelled', customerId: 'customer-1', title: 'Renewal call', type: 'CALL', status: 'PLANNED', startsAtUtc: '2099-01-02T10:00:00Z', endsAtUtc: null, notes: null, summary: null, location: null, responsibleUserId: responsibleId, responsibleUserDisplayName: 'Morgan Member', contactIds: [], createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: null, createdByIntegrationId: null, updatedByUserId: null, updatedByIntegrationId: null }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ id: 'customer-1', legalName: 'Acme', tradeName: null }], total: 1 }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path === '/api/v1/users/active?page=1&pageSize=100') return new Response(JSON.stringify({ items: [{ id: responsibleId, displayName: 'Morgan Member', email: 'morgan@example.com' }], total: 1 }), { status: 200 })
+      if (path.startsWith('/api/v1/activities?')) {
+        const section = new URL(path, 'http://localhost').searchParams.get('section')
+        return new Response(JSON.stringify({ items: section === 'upcoming' ? [activity] : [], nextCursor: null, timelineReference: 'label-ref', hasMore: false, asOfUtc: '2026-01-01T00:00:00Z', section }), { status: 200 })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', '/activities')
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Renewal call')).toBeInTheDocument())
+    expect(screen.getByText('Responsible: Morgan Member')).toBeInTheDocument()
+    expect(screen.queryByText(responsibleId)).not.toBeInTheDocument()
+  })
+
+  it('MVP-007 - shows the activity title and contact names in the collapsed card', async () => {
+    const contactId = '00000000-0000-0000-0000-000000000778'
+    const activity = { id: 'activity-contact-label', customerId: 'customer-1', title: 'Customer visit', type: 'VISIT', status: 'PLANNED', startsAtUtc: '2099-01-02T10:00:00Z', endsAtUtc: null, notes: null, summary: null, location: null, responsibleUserId: null, responsibleUserDisplayName: null, contactIds: [contactId], createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: null, createdByIntegrationId: null, updatedByUserId: null, updatedByIntegrationId: null }
+    const contact = { id: contactId, customerId: 'customer-1', name: 'Visit contact', role: null, email: 'contact@example.com' }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ id: 'customer-1', legalName: 'Acme', tradeName: null }], total: 1 }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path.startsWith('/api/v1/customers/customer-1/contacts?')) return new Response(JSON.stringify({ items: [contact], page: 1, pageSize: 100, total: 1 }), { status: 200 })
+      if (path.startsWith('/api/v1/activities?')) {
+        const section = new URL(path, 'http://localhost').searchParams.get('section')
+        return new Response(JSON.stringify({ items: section === 'upcoming' ? [activity] : [], nextCursor: null, timelineReference: 'contact-label-ref', hasMore: false, asOfUtc: '2026-01-01T00:00:00Z', section }), { status: 200 })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', '/activities')
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Customer visit')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Contacts: Visit contact')).toBeInTheDocument())
+    expect(screen.queryByText(contactId)).not.toBeInTheDocument()
+    const card = screen.getByText('Customer visit').closest('li') as HTMLElement
+    expect(card.querySelector('.activity-card-title')).toHaveTextContent('Customer visit')
+    expect(card.querySelector('.activity-card-meta')).toHaveTextContent('VISIT')
+    expect(card.querySelector('.activity-card-meta')).toHaveTextContent('PLANNED')
+    expect(card.querySelector('.activity-card-meta time')).toBeInTheDocument()
+    await screen.getByText('Customer visit').click()
+    const details = card.querySelector('.activity-card-details') as HTMLElement
+    expect(within(details).queryByText(/Contacts:/)).not.toBeInTheDocument()
+    expect(screen.getAllByText('Contacts: Visit contact')).toHaveLength(1)
+  })
+
+  it('MVP-007 - does not repeatedly reload responsible users when the selector is focused', async () => {
+    const responsibleRequests: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path.startsWith('/api/v1/users/active')) {
+        responsibleRequests.push(path)
+        return new Response(JSON.stringify({ items: [], totalCount: 0 }), { status: 200 })
+      }
+      if (path.startsWith('/api/v1/activities?')) return new Response(JSON.stringify({ items: [], nextCursor: null, timelineReference: 'responsible-ref', hasMore: false, asOfUtc: '2026-01-01T00:00:00Z', section: 'upcoming' }), { status: 200 })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', '/activities')
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Activities' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'New activity' }).click()
+    expect(screen.getByRole('group', { name: 'Notes' })).toHaveClass('activity-form-notes')
+    expect(screen.getByRole('group', { name: 'Summary' })).toHaveClass('activity-form-summary')
+    await waitFor(() => expect(responsibleRequests).toHaveLength(1))
+
+    fireEvent.focus(screen.getByLabelText('Responsible'))
+    await waitFor(() => expect(responsibleRequests).toHaveLength(2), { timeout: 1_000 })
+    const requestCountAfterSearch = responsibleRequests.length
+    await new Promise(resolve => window.setTimeout(resolve, 700))
+
+    expect(responsibleRequests).toHaveLength(requestCountAfterSearch)
+  })
+
+  it('MVP-007 - carries the commercial group filter from the group list to Activities', async () => {
+    const activityRequests: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
+      if (path === '/api/v1/commercial-groups' || path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([group], 1)
+      if (path.startsWith('/api/v1/activities?')) {
+        activityRequests.push(path)
+        return new Response(JSON.stringify({ items: [], nextCursor: null, timelineReference: 'group-ref', hasMore: false, asOfUtc: '2026-01-01T00:00:00Z', section: new URL(path, 'http://localhost').searchParams.get('section') }), { status: 200 })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', '/commercial-groups')
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Commercial Groups' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(group.name)).toBeInTheDocument())
+    const groupListItem = screen.getByText(group.name).closest('li')
+    expect(groupListItem).not.toBeNull()
+    await within(groupListItem as HTMLElement).getByRole('button', { name: 'Activities' }).click()
+    await waitFor(() => expect(window.location.pathname).toBe('/activities'))
+    await waitFor(() => expect(activityRequests.length).toBeGreaterThanOrEqual(1))
+
+    expect(new URL(activityRequests[0], 'http://localhost').searchParams.get('commercialGroupId')).toBe(group.id)
+    expect(screen.getByRole('combobox', { name: 'Filter activities by commercial group' })).toHaveValue(group.id)
+  })
+
+  it('MVP-007 - creates a customer activity with an explicit type, local-to-UTC conversion and idempotency', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000701'
+    const customer = navigationCustomer(customerId, 'Activity customer')
+    const activityRequests: Array<{ path: string; init?: RequestInit }> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [customer], total: 1 }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"customer-activity-etag"' } })
+      if (path.startsWith(`/api/v1/customers/${customerId}/contacts?`)) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
+      if (path === '/api/v1/users/active?page=1&pageSize=100') return new Response(JSON.stringify({ items: [{ id: 'member', displayName: 'Member', email: 'member@example.com' }], totalCount: 1 }), { status: 200 })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-activity' }), { status: 200 })
+      if (path.startsWith(`/api/v1/customers/${customerId}/activities`) && (!init || init.method === undefined)) return new Response(JSON.stringify({ items: [], nextCursor: null, timelineReference: 'ref-activity', hasMore: false, asOfUtc: '2026-01-01T00:00:00Z', section: path.includes('section=history') ? 'history' : 'upcoming' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/activities` && init?.method === 'POST') { activityRequests.push({ path, init }); return new Response(JSON.stringify({}), { status: 201, headers: { ETag: '"activity-etag"' } }) }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=activities`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Activities' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'New activity' }).click()
+    expect(screen.getByLabelText('Type *')).toHaveValue('')
+    expect(screen.getByPlaceholderText('Search statuses')).toHaveValue('PLANNED')
+    const defaultStart = screen.getByLabelText('Starts *') as HTMLInputElement
+    expect(defaultStart.value).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
+    expect(Math.abs(new Date(defaultStart.value).getTime() - Date.now())).toBeLessThan(61_000)
+    fireEvent.change(screen.getByLabelText('Title *'), { target: { value: 'Customer call' } })
+    fireEvent.change(screen.getByLabelText('Type *'), { target: { value: 'CALL' } })
+    expect(screen.getByPlaceholderText('Search statuses')).toHaveValue('PLANNED')
+    fireEvent.change(screen.getByLabelText('Type *'), { target: { value: 'EMAIL' } })
+    expect(screen.getByPlaceholderText('Search statuses')).toHaveValue('COMPLETED')
+    fireEvent.change(screen.getByPlaceholderText('Search statuses'), { target: { value: 'CANCELLED' } })
+    fireEvent.change(screen.getByLabelText('Type *'), { target: { value: 'MEETING' } })
+    expect(screen.getByPlaceholderText('Search statuses')).toHaveValue('CANCELLED')
+    fireEvent.change(screen.getByLabelText('Type *'), { target: { value: 'CALL' } })
+    fireEvent.change(screen.getByLabelText('Starts *'), { target: { value: '2030-01-02T10:30' } })
+    fireEvent.change(screen.getByLabelText('Duration hours'), { target: { value: '1' } })
+    fireEvent.change(screen.getByLabelText('Duration minutes'), { target: { value: '30' } })
+    await screen.getByRole('button', { name: 'Save activity' }).click()
+    await waitFor(() => expect(activityRequests).toHaveLength(1))
+    const request = activityRequests[0].init
+    expect((request?.headers as Record<string, string>)['Idempotency-Key']).toBeTruthy()
+    expect(JSON.parse(String(request?.body))).toMatchObject({ title: 'Customer call', type: 'CALL', status: 'CANCELLED', startsAtUtc: new Date('2030-01-02T10:30').toISOString(), endsAtUtc: new Date('2030-01-02T12:00').toISOString(), responsibleUserId: 'member' })
+  })
+
+  it('MVP-007 - adds a contact to an existing visit through the edit PATCH', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000704'
+    const activityId = '00000000-0000-0000-0000-000000000705'
+    const contactId = '00000000-0000-0000-0000-000000000706'
+    const customer = navigationCustomer(customerId, 'Visit customer')
+    const contact = { id: contactId, customerId, name: 'Visit contact', role: null, email: 'contact@example.com', phone: null, createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: null, createdByIntegrationId: null, updatedByUserId: null, updatedByIntegrationId: null }
+    const activity = { id: activityId, customerId, title: 'Customer visit', type: 'VISIT', status: 'PLANNED', startsAtUtc: '2026-10-17T10:00:00Z', endsAtUtc: null, notes: null, summary: null, location: null, responsibleUserId: null, responsibleUserDisplayName: null, contactIds: [], createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: null, createdByIntegrationId: null, updatedByUserId: null, updatedByIntegrationId: null }
+    const patchRequests: Array<{ path: string; init?: RequestInit }> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [customer], total: 1 }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"customer-activity-etag"' } })
+      if (path.startsWith(`/api/v1/customers/${customerId}/contacts?`)) return new Response(JSON.stringify({ items: [contact], page: 1, pageSize: 100, total: 1 }), { status: 200 })
+      if (path === `/api/v1/users/active?page=1&pageSize=100`) return new Response(JSON.stringify({ items: [], totalCount: 0 }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/activities/${activityId}` && (!init || init.method === undefined)) return new Response(JSON.stringify(activity), { status: 200, headers: { ETag: '"activity-etag"' } })
+      if (path.startsWith(`/api/v1/customers/${customerId}/activities`) && (!init || init.method === undefined)) {
+        const section = new URL(path, 'http://localhost').searchParams.get('section')
+        return new Response(JSON.stringify({ items: section === 'upcoming' ? [activity] : [], nextCursor: null, timelineReference: 'visit-ref', hasMore: false, asOfUtc: '2026-01-01T00:00:00Z', section }), { status: 200 })
+      }
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-activity-edit' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/activities/${activityId}` && init?.method === 'PATCH') {
+        patchRequests.push({ path, init })
+        return new Response(JSON.stringify({ ...activity, contactIds: [contactId] }), { status: 200, headers: { ETag: '"activity-etag-2"' } })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=activities`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Customer visit')).toBeInTheDocument())
+    await screen.getByText('Customer visit').click()
+    await screen.getByRole('button', { name: 'Edit activity' }).click()
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Edit activity' })).toBeInTheDocument())
+    await screen.getByLabelText('Contacts').click()
+    await screen.getByRole('option', { name: /Visit contact/ }).click()
+    await screen.getByRole('button', { name: 'Save activity' }).click()
+
+    await waitFor(() => expect(patchRequests).toHaveLength(1))
+    expect((patchRequests[0].init?.headers as Record<string, string>)['If-Match']).toBe('"activity-etag"')
+    expect(JSON.parse(String(patchRequests[0].init?.body))).toMatchObject({ type: 'VISIT', contactIds: [contactId] })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('MVP-007 - uses paged server search for customer selection and ignores stale responses', async () => {
+    let resolveOld!: (response: Response) => void
+    let resolveNew!: (response: Response) => void
+    const oldResponse = new Promise<Response>(resolve => { resolveOld = resolve })
+    const newResponse = new Promise<Response>(resolve => { resolveNew = resolve })
+    const customerRequests: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) {
+        customerRequests.push(path)
+        const query = new URL(path, 'http://localhost').searchParams.get('q')
+        if (query === 'old') return oldResponse
+        if (query === 'new') return newResponse
+        return new Response(JSON.stringify({ items: [{ id: 'initial-customer', legalName: 'Initial customer', tradeName: null }], page: 1, pageSize: 100, total: 1 }), { status: 200 })
+      }
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path === '/api/v1/users/active?page=1&pageSize=100') return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
+      if (path.startsWith('/api/v1/activities?')) return new Response(JSON.stringify({ items: [], nextCursor: null, timelineReference: 'search-ref', hasMore: false, asOfUtc: '2026-01-01T00:00:00Z', section: 'upcoming' }), { status: 200 })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', '/activities')
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Activities' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'New activity' }).click()
+    const customerInput = screen.getByPlaceholderText('Search customers')
+    fireEvent.focus(customerInput)
+    fireEvent.change(customerInput, { target: { value: 'old' } })
+    await waitFor(() => expect(customerRequests.some(path => new URL(path, 'http://localhost').searchParams.get('q') === 'old')).toBe(true), { timeout: 1000 })
+    fireEvent.change(customerInput, { target: { value: 'new' } })
+    await waitFor(() => expect(customerRequests.some(path => new URL(path, 'http://localhost').searchParams.get('q') === 'new')).toBe(true), { timeout: 1000 })
+    resolveNew(new Response(JSON.stringify({ items: [{ id: 'new-customer', legalName: 'New customer', tradeName: null }], page: 1, pageSize: 100, total: 1 }), { status: 200 }))
+    await waitFor(() => expect(within(screen.getByRole('listbox')).getByRole('option', { name: 'New customer' })).toBeInTheDocument())
+    resolveOld(new Response(JSON.stringify({ items: [{ id: 'old-customer', legalName: 'Old customer', tradeName: null }], page: 1, pageSize: 100, total: 1 }), { status: 200 }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(within(screen.getByRole('listbox')).getByRole('option', { name: 'New customer' })).toBeInTheDocument()
+    expect(within(screen.getByRole('listbox')).queryByRole('option', { name: 'Old customer' })).not.toBeInTheDocument()
+  })
+
+  it('MVP-007 - proposes a local end on completion but leaves a future-start activity empty', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000703'
+    const customer = navigationCustomer(customerId, 'Completion customer')
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [customer], total: 1 }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"completion-customer-etag"' } })
+      if (path.startsWith(`/api/v1/customers/${customerId}/contacts?`)) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path === '/api/v1/users/active?page=1&pageSize=100') return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
+      if (path.startsWith(`/api/v1/customers/${customerId}/activities`)) return new Response(JSON.stringify({ items: [], nextCursor: null, timelineReference: 'completion-ref', hasMore: false, asOfUtc: '2026-01-01T00:00:00Z', section: path.includes('section=history') ? 'history' : 'upcoming' }), { status: 200 })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', `/customers/${customerId}?tab=activities`)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Activities' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'New activity' }).click()
+    fireEvent.change(screen.getByLabelText('Title *'), { target: { value: 'Past activity' } })
+    fireEvent.change(screen.getByLabelText('Type *'), { target: { value: 'CALL' } })
+    fireEvent.change(screen.getByLabelText('Starts *'), { target: { value: '2020-01-02T10:30' } })
+    fireEvent.change(screen.getByPlaceholderText('Search statuses'), { target: { value: 'COMPLETED' } })
+    await waitFor(() => expect(screen.getByLabelText('Ends')).not.toHaveValue(''))
+
+    await screen.getByRole('button', { name: 'Cancel' }).click()
+    await within(await screen.findByRole('dialog', { name: 'Discard unsaved activity changes?' })).getByRole('button', { name: 'Discard changes' }).click()
+    await screen.getByRole('button', { name: 'New activity' }).click()
+    fireEvent.change(screen.getByLabelText('Title *'), { target: { value: 'Future activity' } })
+    fireEvent.change(screen.getByLabelText('Type *'), { target: { value: 'CALL' } })
+    fireEvent.change(screen.getByLabelText('Starts *'), { target: { value: '2099-01-02T10:30' } })
+    fireEvent.change(screen.getByPlaceholderText('Search statuses'), { target: { value: 'COMPLETED' } })
+    expect(screen.getByLabelText('Ends')).toHaveValue('')
+    expect(screen.getByRole('alert')).toHaveTextContent('future start')
+  })
+
+  it('MVP-007 - protects a clean activity creation form from navigation and preserves it when cancelled', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path.startsWith('/api/v1/activities?')) return new Response(JSON.stringify({ items: [], nextCursor: null, timelineReference: 'ref-clean', hasMore: false, asOfUtc: '2026-01-01T00:00:00Z', section: 'upcoming' }), { status: 200 })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    window.history.replaceState({}, '', '/activities')
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Activities' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'New activity' }).click()
+    await waitFor(() => expect(screen.getByRole('group', { name: 'New activity' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'Customers' }).click()
+    expect(screen.queryByRole('dialog', { name: 'Discard unsaved activity changes?' })).not.toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'New activity' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'New activity' })).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/activities')
+    fireEvent.change(screen.getByLabelText('Type *'), { target: { value: 'CALL' } })
+    await screen.getByRole('button', { name: 'Cancel' }).click()
+    const discardFormDialog = await screen.findByRole('dialog', { name: 'Discard unsaved activity changes?' })
+    expect(screen.getByLabelText('Type *')).toHaveValue('CALL')
+    await within(discardFormDialog).getByRole('button', { name: 'Cancel' }).click()
+    expect(screen.getByLabelText('Type *')).toHaveValue('CALL')
+  })
+
+  it('MVP-007 - blocks navigation without a discard dialog while an activity mutation is pending', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000702'
+    let resolvePost!: (response: Response) => void
+    const pendingPost = new Promise<Response>(resolve => { resolvePost = resolve })
+    let postCalls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ id: customerId, legalName: 'Pending customer', tradeName: null }], total: 1 }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path.startsWith('/api/v1/activities?')) return new Response(JSON.stringify({ items: [], nextCursor: null, timelineReference: 'ref-pending', hasMore: false, asOfUtc: '2026-01-01T00:00:00Z', section: 'upcoming' }), { status: 200 })
+      if (path === '/api/v1/users/active?page=1&pageSize=100') return new Response(JSON.stringify({ items: [], totalCount: 0 }), { status: 200 })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-pending' }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}/activities` && init?.method === 'POST') { postCalls += 1; return pendingPost }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', '/activities')
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Activities' })).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'New activity' }).click()
+    fireEvent.change(screen.getByLabelText('Title *'), { target: { value: 'Pending call' } })
+    fireEvent.change(screen.getByLabelText('Customer *'), { target: { value: customerId } })
+    fireEvent.change(screen.getByLabelText('Type *'), { target: { value: 'CALL' } })
+    fireEvent.change(screen.getByLabelText('Starts *'), { target: { value: '2030-01-02T10:30' } })
+    await screen.getByRole('button', { name: 'Save activity' }).click()
+    await waitFor(() => expect(postCalls).toBe(1))
+    await screen.getByRole('button', { name: 'Customers' }).click()
+    expect(window.location.pathname).toBe('/activities')
+    expect(screen.queryByRole('dialog', { name: 'Discard unsaved activity changes?' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
+    expect(screen.getByText('Finish the activity operation or discard the activity draft to continue.')).toBeInTheDocument()
+    resolvePost(new Response(JSON.stringify({}), { status: 201 }))
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'New activity' })).not.toBeInTheDocument())
   })
 })

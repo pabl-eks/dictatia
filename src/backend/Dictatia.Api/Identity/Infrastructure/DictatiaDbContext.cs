@@ -379,11 +379,12 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             {
                 table.HasCheckConstraint("CK_Activities_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
                 table.HasCheckConstraint("CK_Activities_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
-                table.HasCheckConstraint("CK_Activities_Type", "\"Type\" IN ('VISIT', 'CALL')");
+                table.HasCheckConstraint("CK_Activities_Type", "\"Type\" IN ('VISIT', 'CALL', 'EMAIL', 'MEETING', 'MESSAGE')");
                 table.HasCheckConstraint("CK_Activities_Status", "\"Status\" IN ('PLANNED', 'COMPLETED', 'CANCELLED')");
                 table.HasCheckConstraint("CK_Activities_EndsAtAfterStart", "\"EndsAtUtc\" IS NULL OR \"EndsAtUtc\" >= \"StartsAtUtc\"");
             });
             entity.HasKey(activity => activity.Id);
+            entity.Property(activity => activity.Title).HasMaxLength(200).IsRequired();
             entity.Property(activity => activity.Type).HasConversion<string>().HasMaxLength(16).IsRequired();
             entity.Property(activity => activity.Status).HasConversion<string>().HasMaxLength(16).IsRequired();
             entity.Property(activity => activity.StartsAtUtc).HasColumnType("timestamp with time zone");

@@ -135,6 +135,7 @@ public static class IdentityModule
         services.AddScoped<Dictatia.Api.Contacts.Application.ContactService>();
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityService>();
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityQueryService>();
+        services.AddScoped<Dictatia.Api.Activities.Application.ActivityResponsibleUserLookup>();
         services.AddScoped<Dictatia.Api.Activities.Application.ICustomerActivityReferenceChecker, Dictatia.Api.Activities.Application.ActivityReferenceChecker>();
         services.AddScoped<Dictatia.Api.Activities.Application.IContactActivityReferenceChecker, Dictatia.Api.Activities.Application.ActivityReferenceChecker>();
         services.AddScoped<Dictatia.Api.Activities.Application.IActivityContactReferenceChecker, Dictatia.Api.Contacts.Application.ActivityContactReferenceChecker>();

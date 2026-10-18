@@ -1673,7 +1673,7 @@ paths:
       tags: [Activities]
       summary: Create a shared activity for a customer
       description: >-
-        Creates a shared VISIT or CALL for the customer. Cookie callers
+        Creates a shared VISIT, CALL, EMAIL, MEETING or MESSAGE for the customer. Cookie callers
         require CSRF and Bearer callers require activities.write. The
         Idempotency-Key is scoped to actor, operation, target customer and
         canonical payload for seven days; equivalent concurrent requests
@@ -2020,6 +2020,37 @@ paths:
           $ref: '#/components/responses/PreconditionRequired'
         '429':
           $ref: '#/components/responses/RateLimited'
+  /api/v1/users/active:
+    get:
+      operationId: listActiveUsers
+      tags: [Users]
+      summary: List active workspace users for activity assignment
+      description: >-
+        Returns only active users in the singleton workspace and the minimal
+        display data required by activity responsible-user selectors. Cookie
+        callers require active membership. Bearer callers require
+        activities.read; activities.write does not grant read access.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/ActiveUserQuery'
+      responses:
+        '200':
+          description: A bounded active-user catalogue.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActiveUserListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+
   /api/v1/reference/countries:
     get:
       operationId: listReferenceCountries
@@ -2249,6 +2280,12 @@ components:
       schema:
         type: boolean
     CustomerQuery:
+      name: q
+      in: query
+      schema:
+        type: string
+        maxLength: 100
+    ActiveUserQuery:
       name: q
       in: query
       schema:
@@ -2779,7 +2816,7 @@ components:
           maxLength: 40
     ActivityType:
       type: string
-      enum: [VISIT, CALL]
+      enum: [VISIT, CALL, EMAIL, MEETING, MESSAGE]
     ActivityStatus:
       type: string
       enum: [PLANNED, COMPLETED, CANCELLED]
@@ -2792,6 +2829,7 @@ components:
       required:
         - id
         - customerId
+        - title
         - type
         - status
         - startsAtUtc
@@ -2800,6 +2838,7 @@ components:
         - summary
         - location
         - responsibleUserId
+        - responsibleUserDisplayName
         - contactIds
         - createdAtUtc
         - updatedAtUtc
@@ -2815,6 +2854,11 @@ components:
           type: string
           format: uuid
           description: The immutable Customer association.
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Required human-readable activity title.
         type:
           $ref: '#/components/schemas/ActivityType'
         status:
@@ -2838,6 +2882,9 @@ components:
           type: [string, 'null']
           format: uuid
           description: A current active member at assignment time; an inactive historical reference may remain.
+        responsibleUserDisplayName:
+          type: [string, 'null']
+          description: Resolved display label for the responsible user; null when no label can be resolved.
         contactIds:
           type: array
           maxItems: 100
@@ -2866,15 +2913,20 @@ components:
     CreateActivityRequest:
       type: object
       additionalProperties: false
-      required: [type, startsAtUtc]
+      required: [title, type, startsAtUtc]
       description: >-
-        Creates an Activity. Optional text and relationship fields may be
+        Creates an Activity. Title is required. Optional text and relationship fields may be
         omitted or sent as null; empty strings are valid for the optional text
-        fields and remain empty strings. The UI may suggest the current user,
-        but omission and null responsibleUserId persist no assignment. An
-        empty responsibleUserId is an invalid UUID, not an explicit clear.
-        New responsible-user and Contact references are validated server-side.
+        fields and remain empty strings. The UI preselects the authenticated
+        user only for a new draft; omission and null responsibleUserId persist
+        no assignment. An empty responsibleUserId is an invalid UUID, not an
+        explicit clear. New responsible-user and Contact references are
+        validated server-side.
       properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
         type:
           $ref: '#/components/schemas/ActivityType'
         status:
@@ -2909,8 +2961,11 @@ components:
     ActivityMergePatch:
       type: object
       additionalProperties: false
-      description: RFC 7396 merge patch. Omitted members are preserved; null clears optional members. customerId and identity fields are immutable, and type/status cannot be null.
+      description: RFC 7396 merge patch. Omitted members are preserved; null clears optional members. customerId and identity fields are immutable, and title, type and status cannot be null when supplied.
       properties:
+        title:
+          type: [string, 'null']
+          maxLength: 200
         type:
           $ref: '#/components/schemas/ActivityType'
         status:
@@ -2964,6 +3019,40 @@ components:
           description: Fixed server reference for this cursor sequence.
         section:
           $ref: '#/components/schemas/ActivitySection'
+    ActiveUserResponse:
+      type: object
+      additionalProperties: false
+      required: [id, displayName, email]
+      properties:
+        id:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+          maxLength: 200
+        email:
+          type: string
+          format: email
+          maxLength: 320
+    ActiveUserListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, totalCount]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActiveUserResponse'
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        totalCount:
+          type: integer
+          minimum: 0
     CustomerListResponse:
       type: object
       additionalProperties: false

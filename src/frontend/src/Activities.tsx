@@ -1,0 +1,588 @@
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ConfirmationDialog } from './ConfirmationDialog'
+import { DurationInput } from './DurationInput'
+import { EntityFormDialog } from './EntityFormDialog'
+import { ActivityIcon } from './icons'
+import { SearchableMultiSelect, SearchableSelect } from './SearchableSelect'
+
+export type Activity = {
+  id: string
+  customerId: string
+  title: string
+  type: 'VISIT' | 'CALL' | 'EMAIL' | 'MEETING' | 'MESSAGE'
+  status: 'PLANNED' | 'COMPLETED' | 'CANCELLED'
+  startsAtUtc: string
+  endsAtUtc: string | null
+  notes: string | null
+  summary: string | null
+  location: string | null
+  responsibleUserId: string | null
+  responsibleUserDisplayName: string | null
+  contactIds: string[]
+  createdAtUtc: string
+  updatedAtUtc: string
+  createdByUserId: string | null
+  createdByIntegrationId: string | null
+  updatedByUserId: string | null
+  updatedByIntegrationId: string | null
+}
+
+type TimelineSection = 'upcoming' | 'history'
+type Scope = 'global' | 'customer' | 'group'
+type ActivityDraft = {
+  customerId: string
+  title: string
+  type: '' | Activity['type']
+  status: Activity['status']
+  startsAtLocal: string
+  durationMinutes: number | null
+  originalEndsAtUtc: string | null
+  temporalDirty: boolean
+  location: string
+  notes: string
+  summary: string
+  responsibleUserId: string
+  contactIds: string[]
+}
+type ActiveUser = { id: string; displayName: string; email: string }
+type CustomerOption = { id: string; legalName: string; tradeName: string | null }
+type GroupOption = { id: string; name: string }
+type ContactOption = { id: string; name: string; email: string | null }
+type ContactNameMap = Record<string, string>
+type TimelineResponse = { items: Activity[]; nextCursor: string | null; timelineReference: string; hasMore: boolean; asOfUtc: string; section: TimelineSection }
+type SectionState = { items: Activity[]; nextCursor: string | null; hasMore: boolean; loading: boolean; error: string | null }
+
+const PAGE_SIZE = 25
+const emptySection = (): SectionState => ({ items: [], nextCursor: null, hasMore: false, loading: false, error: null })
+
+async function fetchPaged<T>(path: string, pageSize: number, signal: AbortSignal, query?: string): Promise<T[]> {
+  const querySuffix = query ? `&q=${encodeURIComponent(query)}` : ''
+  const first = await fetch(`${path}${path.includes('?') ? '&' : '?'}page=1&pageSize=${pageSize}${querySuffix}`, { credentials: 'include', cache: 'no-store', signal })
+  if (!first.ok) throw new Error('Catalogue could not be loaded.')
+  const firstValue = await first.json() as { items?: T[]; total?: number; totalCount?: number; pageSize?: number }
+  const items = [...(firstValue.items ?? [])]
+  const actualPageSize = Math.max(1, firstValue.pageSize ?? pageSize)
+  const total = firstValue.total ?? firstValue.totalCount ?? items.length
+  const totalPages = Math.max(1, Math.ceil(total / actualPageSize))
+  for (let page = 2; page <= totalPages; page += 1) {
+    const response = await fetch(`${path}${path.includes('?') ? '&' : '?'}page=${page}&pageSize=${actualPageSize}${querySuffix}`, { credentials: 'include', cache: 'no-store', signal })
+    if (!response.ok) throw new Error('Catalogue could not be loaded.')
+    const value = await response.json() as { items?: T[] }
+    items.push(...(value.items ?? []))
+  }
+  return items
+}
+
+function localDateTimeFromUtc(value: string | null | undefined) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (part: number) => String(part).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function currentLocalDateTime() {
+  return localDateTimeFromUtc(new Date().toISOString())
+}
+
+function utcFromLocalDateTime(value: string) {
+  if (!value) return null
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return null
+  // datetime-local uses the browser's normal local-time interpretation. The
+  // round trip rejects local wall-clock values that do not exist at DST gaps.
+  const roundTrip = localDateTimeFromUtc(date.toISOString())
+  if (roundTrip !== value) return null
+  return date.toISOString()
+}
+
+function emptyDraft(customerId = '', responsibleUserId = ''): ActivityDraft {
+  return { customerId, title: '', type: '', status: 'PLANNED', startsAtLocal: currentLocalDateTime(), durationMinutes: null, originalEndsAtUtc: null, temporalDirty: false, location: '', notes: '', summary: '', responsibleUserId, contactIds: [] }
+}
+
+function durationMinutesFromActivity(activity: Activity) {
+  if (!activity.endsAtUtc) return null
+  return Math.max(0, Math.round((new Date(activity.endsAtUtc).getTime() - new Date(activity.startsAtUtc).getTime()) / 60000))
+}
+
+function endsAtUtcForDraft(draft: ActivityDraft, startsAtUtc: string) {
+  if (!draft.temporalDirty) return draft.originalEndsAtUtc
+  if (draft.durationMinutes === null) return null
+  return new Date(new Date(startsAtUtc).getTime() + draft.durationMinutes * 60000).toISOString()
+}
+
+function draftFromActivity(activity: Activity): ActivityDraft {
+  return {
+    customerId: activity.customerId,
+    title: activity.title,
+    type: activity.type,
+    status: activity.status,
+    startsAtLocal: localDateTimeFromUtc(activity.startsAtUtc),
+    durationMinutes: durationMinutesFromActivity(activity),
+    originalEndsAtUtc: activity.endsAtUtc,
+    temporalDirty: false,
+    location: activity.location ?? '', notes: activity.notes ?? '', summary: activity.summary ?? '',
+    responsibleUserId: activity.responsibleUserId ?? '', contactIds: activity.contactIds
+  }
+}
+
+function displayName(customer: CustomerOption | undefined, fallback: string) {
+  return customer ? `${customer.legalName}${customer.tradeName ? ` (${customer.tradeName})` : ''}` : fallback
+}
+
+function activityErrorMessage(response: Response, fallback: string) {
+  return response.status === 412 ? 'This activity changed on the server. Reload it before saving.'
+    : response.status === 428 ? 'A current activity version is required before saving.'
+      : response.status === 429 ? 'Too many requests. Please wait and try again.' : fallback
+}
+
+function isExpiredReference(response: Response) {
+  return response.clone().json().then((problem: { code?: string }) => problem.code === 'activity_timeline_reference_expired' || problem.code === 'activity_cursor_expired').catch(() => false)
+}
+
+function ActivityCard({ activity, section, customer, responsible, contactNames, expanded, onToggle, onEdit, onDelete }: { activity: Activity; section: TimelineSection; customer?: CustomerOption; responsible?: ActiveUser; contactNames: ContactNameMap; expanded: boolean; onToggle: () => void; onEdit: (trigger: HTMLButtonElement) => void; onDelete: () => void }) {
+  const overdue = section === 'history' && activity.status === 'PLANNED' && new Date(activity.startsAtUtc).getTime() < Date.now()
+  const titleId = `activity-${activity.id}-title`
+  const contactText = activity.contactIds.length
+    ? activity.contactIds.map(id => contactNames[id] ?? 'Unknown contact').join(', ')
+    : 'None'
+  return <li className="record-card activity-card">
+    <button type="button" className="activity-card-toggle" aria-expanded={expanded} aria-controls={`${titleId}-details`} onClick={onToggle}>
+      <span className="activity-card-title"><strong id={titleId}>{activity.title}</strong></span>
+      <span className="activity-card-meta"><span className="activity-card-type"><ActivityIcon name={activity.type} />{activity.type}</span><span className={`status-pill status-${activity.status.toLowerCase()}`}>{activity.status}</span>{overdue && <span className="status-pill status-overdue">Overdue</span>}<time dateTime={activity.startsAtUtc}>{new Date(activity.startsAtUtc).toLocaleString()}</time></span>
+    </button>
+    <div className="activity-card-summary"><span>{displayName(customer, activity.customerId)}</span>{activity.responsibleUserId && <span>Responsible: {activity.responsibleUserDisplayName || responsible?.displayName || 'Unknown user'}</span>}{activity.contactIds.length > 0 && <span>Contacts: {contactText}</span>}{activity.summary && <span>{activity.summary}</span>}</div>
+    {expanded && <div id={`${titleId}-details`} className="activity-card-details">
+      {activity.endsAtUtc && <p><strong>Ends:</strong> {new Date(activity.endsAtUtc).toLocaleString()} <span className="activity-duration">({Math.max(0, Math.round((new Date(activity.endsAtUtc).getTime() - new Date(activity.startsAtUtc).getTime()) / 60000))} min)</span></p>}
+      {activity.location && <p><strong>Location:</strong> {activity.location}</p>}
+      {activity.notes && <p><strong>Notes:</strong> {activity.notes}</p>}
+      <div className="record-actions"><button type="button" onClick={event => onEdit(event.currentTarget)}>Edit activity</button><button type="button" className="danger-action" onClick={onDelete}>Delete activity</button></div>
+    </div>}
+  </li>
+}
+
+export function ActivityTimelinePage({ scope, customerId, customerName, groupId, groupName, currentUserId, readProblem, onEditingChange, onOperationPendingChange, onCreationLockChange }: {
+  scope: Scope
+  customerId?: string
+  customerName?: string
+  groupId?: string
+  groupName?: string
+  currentUserId?: string
+  readProblem: (response: Response) => Promise<string>
+  onEditingChange: (editing: boolean) => void
+  onOperationPendingChange?: (pending: boolean) => void
+  onCreationLockChange?: (locked: boolean) => void
+}) {
+  const [upcoming, setUpcoming] = useState<SectionState>(emptySection())
+  const [history, setHistory] = useState<SectionState>(emptySection())
+  const [timelineReference, setTimelineReference] = useState<string | null>(null)
+  const [timelineError, setTimelineError] = useState<string | null>(null)
+  const [type, setType] = useState('')
+  const [status, setStatus] = useState('')
+  const [fromUtc, setFromUtc] = useState('')
+  const [toUtc, setToUtc] = useState('')
+  const [selectedCustomerId, setSelectedCustomerId] = useState(customerId ?? '')
+  const [selectedGroupId, setSelectedGroupId] = useState(groupId ?? (scope === 'global' ? new URLSearchParams(window.location.search).get('commercialGroupId') ?? '' : ''))
+  const [customers, setCustomers] = useState<CustomerOption[]>([])
+  const [groups, setGroups] = useState<GroupOption[]>([])
+  const [activeUsers, setActiveUsers] = useState<ActiveUser[]>([])
+  const [contacts, setContacts] = useState<ContactOption[]>([])
+  const [activityContactNames, setActivityContactNames] = useState<ContactNameMap>({})
+  const [formOpen, setFormOpen] = useState(false)
+  const [editingActivity, setEditingActivity] = useState<Activity | null>(null)
+  const [draft, setDraft] = useState<ActivityDraft>(emptyDraft(customerId, currentUserId ?? ''))
+  const [formError, setFormError] = useState<string | null>(null)
+  const [formSubmitting, setFormSubmitting] = useState(false)
+  const [discardFormOpen, setDiscardFormOpen] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<Activity | null>(null)
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false)
+  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [etagById, setEtagById] = useState<Record<string, string>>({})
+  const createIdempotencyKey = useRef<string | null>(null)
+  const createIdempotencyFingerprint = useRef<string | null>(null)
+  const statusManuallySelected = useRef(false)
+  const initialDraft = useRef<ActivityDraft>(emptyDraft())
+  const formTriggerRef = useRef<HTMLElement | null>(null)
+  const discardTrigger = useRef<HTMLButtonElement | null>(null)
+  const generation = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
+  const loadingSections = useRef<Record<TimelineSection, number | null>>({ upcoming: null, history: null })
+  const expiredRetry = useRef(false)
+  const sentinelUpcoming = useRef<HTMLDivElement>(null)
+  const sentinelHistory = useRef<HTMLDivElement>(null)
+  const customerSearchGeneration = useRef(0)
+  const responsibleSearchGeneration = useRef(0)
+  const contactSearchGeneration = useRef(0)
+  const customerSearchAbort = useRef<AbortController | null>(null)
+  const responsibleSearchAbort = useRef<AbortController | null>(null)
+  const contactSearchAbort = useRef<AbortController | null>(null)
+
+  const effectiveCustomerId = scope === 'customer' ? customerId ?? '' : selectedCustomerId
+  const effectiveGroupId = scope === 'group' ? groupId ?? '' : selectedGroupId
+  const formCustomerId = scope === 'customer' ? customerId ?? '' : draft.customerId
+  const queryKey = `${scope}|${customerId ?? ''}|${groupId ?? ''}|${selectedCustomerId}|${selectedGroupId}|${type}|${status}|${fromUtc}|${toUtc}`
+  const activityContactCustomerKey = useMemo(() => {
+    const customerIds = new Set<string>()
+    for (const activity of [...upcoming.items, ...history.items]) {
+      if (activity.contactIds.length > 0) customerIds.add(activity.customerId)
+    }
+    return [...customerIds].sort().join('|')
+  }, [history.items, upcoming.items])
+
+  useEffect(() => { setSelectedCustomerId(customerId ?? ''); setSelectedGroupId(groupId ?? '') }, [customerId, groupId, scope])
+
+  useEffect(() => {
+    let cancelled = false
+    const controller = new AbortController()
+    const loadCatalogues = async () => {
+      try {
+        const [customerItems, groupItems] = await Promise.all([
+          fetchPaged<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', 100, controller.signal),
+          fetchPaged<GroupOption>('/api/v1/commercial-groups', 100, controller.signal)
+        ])
+        if (!cancelled) { setCustomers(customerItems); setGroups(groupItems) }
+      } catch { /* Catalogues are optional; the form remains recoverable. */ }
+    }
+    void loadCatalogues()
+    return () => { cancelled = true; controller.abort() }
+  }, [scope])
+
+  useEffect(() => () => {
+    customerSearchAbort.current?.abort()
+    responsibleSearchAbort.current?.abort()
+    contactSearchAbort.current?.abort()
+  }, [])
+
+  const searchCustomers = useCallback((query: string) => {
+    const request = ++customerSearchGeneration.current
+    customerSearchAbort.current?.abort()
+    const controller = new AbortController()
+    customerSearchAbort.current = controller
+    void fetchPaged<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', 100, controller.signal, query)
+      .then(value => { if (customerSearchGeneration.current === request) setCustomers(value) })
+      .catch(() => undefined)
+  }, [])
+  const searchResponsibleUsers = useCallback((query: string) => {
+    const request = ++responsibleSearchGeneration.current
+    responsibleSearchAbort.current?.abort()
+    const controller = new AbortController()
+    responsibleSearchAbort.current = controller
+    void fetchPaged<ActiveUser>('/api/v1/users/active', 100, controller.signal, query)
+      .then(value => { if (responsibleSearchGeneration.current === request) setActiveUsers(value) })
+      .catch(() => undefined)
+  }, [])
+  const searchContacts = useCallback((query: string) => {
+    if (!formCustomerId) return
+    const request = ++contactSearchGeneration.current
+    contactSearchAbort.current?.abort()
+    const controller = new AbortController()
+    contactSearchAbort.current = controller
+    void fetchPaged<ContactOption>(`/api/v1/customers/${formCustomerId}/contacts`, 100, controller.signal, query)
+      .then(value => { if (contactSearchGeneration.current === request) setContacts(value) })
+      .catch(() => undefined)
+  }, [formCustomerId])
+
+  const buildParams = (section: TimelineSection, cursor?: string, reference?: string) => {
+    const params = new URLSearchParams({ section, limit: String(PAGE_SIZE) })
+    if (effectiveCustomerId) params.set(scope === 'customer' ? 'customerId' : 'customerId', effectiveCustomerId)
+    if (effectiveGroupId) params.set('commercialGroupId', effectiveGroupId)
+    if (type) params.set('type', type)
+    if (status) params.set('status', status)
+    if (fromUtc) params.set('fromUtc', new Date(fromUtc).toISOString())
+    if (toUtc) params.set('toUtc', new Date(toUtc).toISOString())
+    if (cursor) params.set('cursor', cursor)
+    else if (reference) params.set('timelineReference', reference)
+    return params
+  }
+
+  const listUrl = (params: URLSearchParams) => scope === 'customer' && customerId
+    ? `/api/v1/customers/${customerId}/activities?${params.toString()}`
+    : `/api/v1/activities?${params.toString()}`
+
+  const setSection = (section: TimelineSection, value: SectionState | ((current: SectionState) => SectionState)) => section === 'upcoming' ? setUpcoming(value) : setHistory(value)
+
+  const loadSection = async (section: TimelineSection, requestGeneration: number, cursor?: string, reference?: string) => {
+    if (loadingSections.current[section] === requestGeneration) return null
+    loadingSections.current[section] = requestGeneration
+    const setter = (update: (current: SectionState) => SectionState) => setSection(section, update)
+    setter(current => ({ ...current, loading: true, error: null }))
+    try {
+      const response = await fetch(listUrl(buildParams(section, cursor, reference)), { credentials: 'include', cache: 'no-store', signal: abortRef.current?.signal })
+      if (generation.current !== requestGeneration) return null
+      if (!response.ok) {
+        if (!expiredRetry.current && await isExpiredReference(response)) { expiredRetry.current = true; restartTimeline(false); return null }
+        const problem = await readProblem(response)
+        setter(current => ({ ...current, loading: false, error: problem }))
+        return null
+      }
+      const result = await response.json() as TimelineResponse
+      if (generation.current !== requestGeneration) return null
+      setter(current => {
+        const existing = new Set(current.items.map(item => item.id))
+        const items = cursor ? [...current.items, ...result.items.filter(item => !existing.has(item.id))] : result.items
+        return { items, nextCursor: result.nextCursor, hasMore: result.hasMore, loading: false, error: null }
+      })
+      return result
+    } catch (reason) {
+      if (generation.current !== requestGeneration || (reason instanceof DOMException && reason.name === 'AbortError')) return null
+      setter(current => ({ ...current, loading: false, error: reason instanceof Error ? reason.message : 'Activities could not be loaded.' }))
+      return null
+    } finally {
+      if (loadingSections.current[section] === requestGeneration) loadingSections.current[section] = null
+    }
+  }
+
+  const restartTimeline = (resetExpiredRetry = true) => {
+    abortRef.current?.abort()
+    abortRef.current = new AbortController()
+    const requestGeneration = ++generation.current
+    if (resetExpiredRetry) expiredRetry.current = false
+    setTimelineError(null); setTimelineReference(null); setUpcoming(emptySection()); setHistory(emptySection())
+    void (async () => {
+      const first = await loadSection('upcoming', requestGeneration)
+      if (!first || generation.current !== requestGeneration) return
+      setTimelineReference(first.timelineReference)
+      const second = await loadSection('history', requestGeneration, undefined, first.timelineReference)
+      if (second && generation.current === requestGeneration) expiredRetry.current = false
+    })()
+  }
+
+  useEffect(() => { restartTimeline(); return () => { generation.current += 1; abortRef.current?.abort() } }, [queryKey])
+
+  const loadMore = (section: TimelineSection) => {
+    const state = section === 'upcoming' ? upcoming : history
+    if (!state.hasMore || state.loading || !state.nextCursor) return
+    void loadSection(section, generation.current, state.nextCursor)
+  }
+
+  useEffect(() => {
+    const observe = (element: HTMLDivElement | null, section: TimelineSection) => {
+      if (!element || typeof IntersectionObserver === 'undefined') return undefined
+      const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) loadMore(section) })
+      observer.observe(element)
+      return () => observer.disconnect()
+    }
+    const cleanUpcoming = observe(sentinelUpcoming.current, 'upcoming')
+    const cleanHistory = observe(sentinelHistory.current, 'history')
+    return () => { cleanUpcoming?.(); cleanHistory?.() }
+  }, [upcoming.hasMore, upcoming.loading, upcoming.nextCursor, history.hasMore, history.loading, history.nextCursor])
+
+  useEffect(() => {
+    if (!formOpen || !formCustomerId) { setContacts([]); return }
+    let cancelled = false
+    const controller = new AbortController()
+    void fetchPaged<ContactOption>(`/api/v1/customers/${formCustomerId}/contacts`, 100, controller.signal)
+      .then(value => { if (!cancelled) setContacts(value) }).catch(() => undefined)
+    return () => { cancelled = true; controller.abort() }
+  }, [formCustomerId, formOpen])
+
+  useEffect(() => {
+    const customerIds = activityContactCustomerKey ? activityContactCustomerKey.split('|') : []
+    if (customerIds.length === 0) { setActivityContactNames({}); return }
+    let cancelled = false
+    const controller = new AbortController()
+    void Promise.all(customerIds.map(customerId => fetchPaged<ContactOption>(`/api/v1/customers/${customerId}/contacts`, 100, controller.signal)))
+      .then(results => {
+        if (cancelled) return
+        const names: ContactNameMap = {}
+        for (const contact of results.flat()) names[contact.id] = contact.name
+        setActivityContactNames(names)
+      })
+      .catch(reason => {
+        if (!cancelled && !(reason instanceof DOMException && reason.name === 'AbortError')) setActivityContactNames({})
+      })
+    return () => { cancelled = true; controller.abort() }
+  }, [activityContactCustomerKey])
+
+  useEffect(() => {
+    if (!formOpen) return
+    let cancelled = false
+    const controller = new AbortController()
+    void fetchPaged<ActiveUser>('/api/v1/users/active', 100, controller.signal)
+      .then(value => { if (!cancelled) setActiveUsers(value) }).catch(() => undefined)
+    return () => { cancelled = true; controller.abort() }
+  }, [formOpen])
+
+  useEffect(() => {
+    const dirtyEdit = formOpen && (!editingActivity || draftIsDirty())
+    onEditingChange(dirtyEdit || formSubmitting || deleteSubmitting)
+    onOperationPendingChange?.(formSubmitting || deleteSubmitting)
+  }, [draft, editingActivity, formOpen, formSubmitting, deleteSubmitting, onEditingChange, onOperationPendingChange])
+
+  // Creation is a strict navigation lock from the moment the form is opened;
+  // editing keeps the existing discard-confirmation policy instead.
+  useEffect(() => {
+    onCreationLockChange?.(formOpen && !editingActivity)
+  }, [formOpen, editingActivity, onCreationLockChange])
+
+  useEffect(() => () => onCreationLockChange?.(false), [onCreationLockChange])
+
+  const openCreate = (trigger?: HTMLElement | null) => {
+    onEditingChange(true)
+    formTriggerRef.current = trigger ?? null
+    createIdempotencyKey.current = null
+    createIdempotencyFingerprint.current = null
+    statusManuallySelected.current = false
+    const nextDraft = emptyDraft(scope === 'customer' ? customerId ?? '' : '', currentUserId ?? '')
+    initialDraft.current = nextDraft
+    setEditingActivity(null)
+    setDraft(nextDraft)
+    setFormError(null)
+    setFormOpen(true)
+  }
+  const openEdit = async (activity: Activity, trigger?: HTMLElement | null) => {
+    onEditingChange(true); setFormError(null); setFormSubmitting(true)
+    statusManuallySelected.current = true
+    formTriggerRef.current = trigger ?? null
+    try {
+      const response = await fetch(`/api/v1/customers/${activity.customerId}/activities/${activity.id}`, { credentials: 'include', cache: 'no-store' })
+      if (!response.ok) { onEditingChange(false); setFormError(await readProblem(response)); return }
+      const detail = await response.json() as Activity
+      const etag = response.headers.get('ETag')
+      if (etag) setEtagById(current => ({ ...current, [activity.id]: etag }))
+      const nextDraft = draftFromActivity(detail)
+      initialDraft.current = nextDraft
+      setEditingActivity(detail); setDraft(nextDraft); setFormOpen(true)
+    } catch (reason) { onEditingChange(false); setFormError(reason instanceof Error ? reason.message : 'Activity could not be loaded.') }
+    finally { setFormSubmitting(false) }
+  }
+  const closeForm = (force = false) => { if (formSubmitting && !force) return; setDiscardFormOpen(false); onEditingChange(false); onCreationLockChange?.(false); setFormOpen(false); setEditingActivity(null); setFormError(null) }
+  const draftIsDirty = () => JSON.stringify(draft) !== JSON.stringify(initialDraft.current)
+  const cancelForm = (trigger: HTMLElement | null) => {
+    if (formSubmitting) return
+    if (!draftIsDirty()) { closeForm(); return }
+    discardTrigger.current = trigger instanceof HTMLButtonElement ? trigger : null
+    setDiscardFormOpen(true)
+  }
+  const updateDraft = <K extends keyof ActivityDraft>(key: K, value: ActivityDraft[K]) => setDraft(current => ({ ...current, [key]: value }))
+  const updateStart = (value: string) => setDraft(current => ({ ...current, startsAtLocal: value, temporalDirty: true }))
+  const updateDuration = (valueMinutes: number | null) => setDraft(current => ({ ...current, durationMinutes: valueMinutes, temporalDirty: true }))
+  const updateType = (value: ActivityDraft['type']) => {
+    setDraft(current => {
+      if (editingActivity || statusManuallySelected.current || !value) return { ...current, type: value }
+      return { ...current, type: value, status: value === 'EMAIL' || value === 'MESSAGE' ? 'COMPLETED' : 'PLANNED' }
+    })
+  }
+  const updateStatus = (value: Activity['status']) => {
+    statusManuallySelected.current = true
+    setDraft(current => {
+      if (value !== 'COMPLETED' || current.durationMinutes !== null || editingActivity || !['VISIT', 'CALL', 'MEETING'].includes(current.type)) return { ...current, status: value }
+      if (current.startsAtLocal && new Date(current.startsAtLocal).getTime() > Date.now()) {
+        setFormError('Choose an end date and time after the future start before completing this activity.')
+        return { ...current, status: value }
+      }
+      const startsAtUtc = utcFromLocalDateTime(current.startsAtLocal)
+      const elapsed = startsAtUtc ? Math.max(0, Math.round((Date.now() - new Date(startsAtUtc).getTime()) / 60000)) : null
+      return { ...current, status: value, durationMinutes: elapsed, temporalDirty: true }
+    })
+  }
+  const openDelete = (activity: Activity) => setDeleteTarget(activity)
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); setFormError(null)
+    if (!draft.customerId || !draft.type || !draft.startsAtLocal) { setFormError('Customer, type and start are required.'); return }
+    const startsAtUtc = utcFromLocalDateTime(draft.startsAtLocal)
+    const endsAtUtc = startsAtUtc ? endsAtUtcForDraft(draft, startsAtUtc) : null
+    if (!startsAtUtc) { setFormError('Enter valid local date and time values.'); return }
+    if (endsAtUtc && new Date(endsAtUtc).getTime() < new Date(startsAtUtc).getTime()) { setFormError('End date and time cannot be earlier than start date and time.'); return }
+    if (!draft.title.trim() || draft.title.trim().length > 200) { setFormError('Title is required and must not exceed 200 characters.'); return }
+    const body = { title: draft.title.trim(), type: draft.type, status: draft.status, startsAtUtc, endsAtUtc, location: draft.location || null, notes: draft.notes || null, summary: draft.summary || null, responsibleUserId: draft.responsibleUserId || null, contactIds: draft.contactIds }
+    setFormSubmitting(true)
+    try {
+      const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
+      if (!csrfResponse.ok) throw new Error('Unable to obtain a CSRF token.')
+      const csrf = await csrfResponse.json() as { token: string }
+      const customerTarget = draft.customerId
+      const path = `/api/v1/customers/${customerTarget}/activities${editingActivity ? `/${editingActivity.id}` : ''}`
+      const fingerprint = JSON.stringify(body)
+      if (!editingActivity && (!createIdempotencyKey.current || createIdempotencyFingerprint.current !== fingerprint)) {
+        createIdempotencyKey.current = crypto.randomUUID()
+        createIdempotencyFingerprint.current = fingerprint
+      }
+      const response = await fetch(path, { method: editingActivity ? 'PATCH' : 'POST', credentials: 'include', headers: { 'Content-Type': editingActivity ? 'application/merge-patch+json' : 'application/json', 'X-CSRF-TOKEN': csrf.token, ...(editingActivity ? { 'If-Match': etagById[editingActivity.id] ?? '' } : { 'Idempotency-Key': createIdempotencyKey.current ?? crypto.randomUUID() }) }, body: JSON.stringify(body), cache: 'no-store' })
+      if (!response.ok) { setFormError(activityErrorMessage(response, await readProblem(response))); return }
+      createIdempotencyKey.current = null; createIdempotencyFingerprint.current = null; closeForm(true); restartTimeline()
+    } catch (reason) { setFormError(reason instanceof Error ? reason.message : 'Activity could not be saved.') }
+    finally { setFormSubmitting(false) }
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return
+    setDeleteSubmitting(true)
+    try {
+      let etag: string | undefined = etagById[deleteTarget.id]
+      if (!etag) {
+        const detailResponse = await fetch(`/api/v1/customers/${deleteTarget.customerId}/activities/${deleteTarget.id}`, { credentials: 'include', cache: 'no-store' })
+        if (!detailResponse.ok) { setTimelineError(await readProblem(detailResponse)); return }
+        etag = detailResponse.headers.get('ETag') ?? undefined
+      }
+      if (!etag) { setTimelineError('A current activity version is required before deleting.'); return }
+      const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
+      if (!csrfResponse.ok) throw new Error('Unable to obtain a CSRF token.')
+      const csrf = await csrfResponse.json() as { token: string }
+      const currentEtag = etag
+      const response = await fetch(`/api/v1/customers/${deleteTarget.customerId}/activities/${deleteTarget.id}`, { method: 'DELETE', credentials: 'include', headers: { 'X-CSRF-TOKEN': csrf.token, 'If-Match': currentEtag } })
+      if (!response.ok) { setTimelineError(activityErrorMessage(response, await readProblem(response))); return }
+      setDeleteTarget(null); restartTimeline()
+    } catch (reason) { setTimelineError(reason instanceof Error ? reason.message : 'Activity could not be deleted.') }
+    finally { setDeleteSubmitting(false) }
+  }
+
+  const activeUserOptions = useMemo(() => {
+    if (draft.responsibleUserId && !activeUsers.some(user => user.id === draft.responsibleUserId)) return [...activeUsers, { id: draft.responsibleUserId, displayName: 'Unknown user', email: '' }]
+    return activeUsers
+  }, [activeUsers, draft.responsibleUserId])
+  const typeOptions = [{ value: 'VISIT', label: 'VISIT' }, { value: 'CALL', label: 'CALL' }, { value: 'EMAIL', label: 'EMAIL' }, { value: 'MEETING', label: 'MEETING' }, { value: 'MESSAGE', label: 'MESSAGE' }]
+  const statusOptions = [{ value: 'PLANNED', label: 'PLANNED' }, { value: 'COMPLETED', label: 'COMPLETED' }, { value: 'CANCELLED', label: 'CANCELLED' }]
+  const derivedEndUtc = draft.startsAtLocal ? (() => {
+    const startsAtUtc = utcFromLocalDateTime(draft.startsAtLocal)
+    return startsAtUtc ? endsAtUtcForDraft(draft, startsAtUtc) : null
+  })() : null
+  const durationActivity = draft.type === 'VISIT' || draft.type === 'CALL' || draft.type === 'MEETING'
+
+  const renderSection = (section: TimelineSection, state: SectionState, sentinel: React.RefObject<HTMLDivElement | null>) => <section className="activity-section" aria-labelledby={`activity-${section}-title`}>
+    <div className="section-heading"><div><h3 id={`activity-${section}-title`}>{section === 'upcoming' ? 'Upcoming' : 'History'}</h3><p className="page-description">{section === 'upcoming' ? 'Planned activities from the shared timeline.' : 'Completed, cancelled and overdue planned activities.'}</p></div></div>
+    {state.loading && <p role="status">Loading {section} activities…</p>}
+    {state.error && <p role="alert" className="feedback error-feedback">{state.error} <button type="button" className="link-button inline-action" onClick={() => {
+      if (section === 'upcoming' || !timelineReference) restartTimeline()
+      else void loadSection(section, generation.current, undefined, timelineReference)
+    }}>Retry {section}</button></p>}
+    {!state.loading && state.items.length === 0 && !state.error && <p role="status" className="empty-state">No {section} activities.</p>}
+     {state.items.length > 0 && <ul className="record-list">{state.items.map(activity => <ActivityCard key={activity.id} activity={activity} section={section} customer={customers.find(item => item.id === activity.customerId) ?? (customerId === activity.customerId && customerName ? { id: activity.customerId, legalName: customerName, tradeName: null } : undefined)} responsible={activeUsers.find(user => user.id === activity.responsibleUserId)} contactNames={activityContactNames} expanded={expandedId === activity.id} onToggle={() => setExpandedId(current => current === activity.id ? null : activity.id)} onEdit={trigger => void openEdit(activity, trigger)} onDelete={() => openDelete(activity)} />)}</ul>}
+    <div ref={sentinel} aria-hidden="true" className="activity-load-sentinel" />
+    {state.hasMore && <button type="button" className="secondary-button activity-load-more" disabled={state.loading} onClick={() => loadMore(section)}>Load more {section} activities</button>}
+  </section>
+
+  return <section className="page-section activities-page" aria-labelledby="activities-title">
+    <div className="page-header"><div><p className="eyebrow">Workspace / Activities</p><h2 id="activities-title">Activities</h2><p className="page-description">Shared visits, calls, emails, meetings and messages across the workspace.</p></div><button type="button" onClick={event => openCreate(event.currentTarget)} disabled={formSubmitting || deleteSubmitting}>New activity</button></div>
+    <div className="customer-filters activity-filters">
+      {scope !== 'customer' && <label>Customer<select aria-label="Filter activities by customer" value={selectedCustomerId} onChange={event => { setSelectedCustomerId(event.target.value); if (event.target.value) setSelectedGroupId('') }} disabled={formOpen || formSubmitting || deleteSubmitting}><option value="">All customers</option>{customers.map(customer => <option key={customer.id} value={customer.id}>{displayName(customer, customer.id)}</option>)}</select></label>}
+      {scope !== 'customer' && <label>Commercial Group<select aria-label="Filter activities by commercial group" value={selectedGroupId} onChange={event => { setSelectedGroupId(event.target.value); if (event.target.value) setSelectedCustomerId('') }} disabled={Boolean(selectedCustomerId) || formOpen || formSubmitting || deleteSubmitting}><option value="">All groups</option>{groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>}
+      <label>Type<select aria-label="Filter activities by type" value={type} onChange={event => setType(event.target.value)} disabled={formOpen || formSubmitting || deleteSubmitting}><option value="">All types</option><option value="VISIT">Visit</option><option value="CALL">Call</option><option value="EMAIL">Email</option><option value="MEETING">Meeting</option><option value="MESSAGE">Message</option></select></label>
+      <label>Status<select aria-label="Filter activities by status" value={status} onChange={event => setStatus(event.target.value)} disabled={formOpen || formSubmitting || deleteSubmitting}><option value="">All statuses</option><option value="PLANNED">Planned</option><option value="COMPLETED">Completed</option><option value="CANCELLED">Cancelled</option></select></label>
+      <label>From<input aria-label="Filter activities from" type="datetime-local" value={fromUtc} onChange={event => setFromUtc(event.target.value)} disabled={formOpen || formSubmitting || deleteSubmitting} /></label><label>To<input aria-label="Filter activities to" type="datetime-local" value={toUtc} onChange={event => setToUtc(event.target.value)} disabled={formOpen || formSubmitting || deleteSubmitting} /></label>
+    </div>
+    {scope === 'customer' && <p className="activity-scope-note">Customer: {customerName ?? customerId}</p>}
+    {timelineError && <p role="alert" className="feedback error-feedback">{timelineError} <button type="button" className="link-button inline-action" onClick={() => restartTimeline()}>Retry timeline</button></p>}
+    <div className="activity-timeline-columns">{renderSection('upcoming', upcoming, sentinelUpcoming)}{renderSection('history', history, sentinelHistory)}</div>
+    <EntityFormDialog open={formOpen} size="lg" title={editingActivity ? 'Edit activity' : 'New activity'} description="Shared activity details for the workspace." isSubmitting={formSubmitting} returnFocus={formTriggerRef.current} onRequestClose={() => cancelForm(formTriggerRef.current)}>
+      {formOpen && <form className="customer-form activity-form" onSubmit={submit}>
+        <fieldset className="activity-form-block activity-form-primary"><legend>{editingActivity ? 'Edit activity details' : 'New activity'}</legend><div className="form-grid">
+          <label>Title *<input required maxLength={200} value={draft.title} data-dialog-autofocus onChange={event => updateDraft('title', event.target.value)} /></label>
+          {scope !== 'customer' ? <SearchableSelect label="Customer *" value={draft.customerId} required placeholder="Search customers" options={customers.map(customer => ({ value: customer.id, label: displayName(customer, customer.id) }))} onQueryChange={searchCustomers} onChange={value => updateDraft('customerId', value)} /> : <label>Customer<input value={customerName ?? customerId} readOnly /></label>}
+          <SearchableSelect label="Type *" value={draft.type} required placeholder="Search types" options={typeOptions} onChange={value => updateType(value as ActivityDraft['type'])} />
+          <SearchableSelect label="Status" value={draft.status} placeholder="Search statuses" options={statusOptions} onChange={value => updateStatus(value as Activity['status'])} />
+          <label>Starts *<input required type="datetime-local" value={draft.startsAtLocal} onChange={event => updateStart(event.target.value)} /></label>
+          {durationActivity && <DurationInput valueMinutes={draft.durationMinutes} onChange={updateDuration} />}
+          <label className="activity-derived-end">Ends<input aria-label="Ends" type="datetime-local" value={localDateTimeFromUtc(derivedEndUtc)} readOnly /></label>
+          <label>Location<input maxLength={500} value={draft.location} onChange={event => updateDraft('location', event.target.value)} /></label><SearchableSelect label="Responsible" value={draft.responsibleUserId} placeholder="Search responsible users" options={[{ value: '', label: 'No responsible user' }, ...activeUserOptions.map(user => ({ value: user.id, label: user.displayName || 'Unknown user' }))]} onQueryChange={searchResponsibleUsers} onChange={value => updateDraft('responsibleUserId', value)} />
+          <SearchableMultiSelect label="Contacts" values={draft.contactIds} options={contacts.map(contact => ({ value: contact.id, label: `${contact.name}${contact.email ? ` (${contact.email})` : ''}` }))} onQueryChange={searchContacts} onChange={values => updateDraft('contactIds', values)} />
+        </div></fieldset>
+        <fieldset className="activity-form-block activity-form-notes"><legend>Notes</legend><label>Notes<textarea className="activity-notes-field" maxLength={20000} value={draft.notes} onChange={event => updateDraft('notes', event.target.value)} /></label></fieldset>
+        <fieldset className="activity-form-block activity-form-summary"><legend>Summary</legend><label>Summary<textarea className="activity-summary-field" maxLength={2000} value={draft.summary} onChange={event => updateDraft('summary', event.target.value)} /></label></fieldset>
+        {formError && <p role="alert" className="feedback error-feedback">{formError}</p>}<div className="record-actions"><button type="submit" disabled={formSubmitting}>{formSubmitting ? 'Saving activity…' : 'Save activity'}</button><button type="button" className="secondary-button" disabled={formSubmitting} onClick={() => cancelForm(formTriggerRef.current)}>Cancel</button></div></form>}
+    </EntityFormDialog>
+    {deleteTarget && <ConfirmationDialog title="Delete activity?" description="This permanently deletes the shared activity. This action cannot be undone." confirmLabel="Delete activity" confirmClassName="danger-action" busyLabel="Deleting…" returnFocus={null} isSubmitting={deleteSubmitting} onCancel={() => { if (!deleteSubmitting) setDeleteTarget(null) }} onConfirm={() => void confirmDelete()} />}
+    {discardFormOpen && <ConfirmationDialog title="Discard unsaved activity changes?" description="Finish editing the activity to continue." confirmLabel="Discard changes" returnFocus={discardTrigger.current} onCancel={() => setDiscardFormOpen(false)} onConfirm={() => closeForm(true)} />}
+  </section>
+}

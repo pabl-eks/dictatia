@@ -71,6 +71,11 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
 
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.Property<string>("Type")
                         .IsRequired()
                         .HasMaxLength(16)
@@ -117,7 +122,7 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
 
                             t.HasCheckConstraint("CK_Activities_Status", "\"Status\" IN ('PLANNED', 'COMPLETED', 'CANCELLED')");
 
-                            t.HasCheckConstraint("CK_Activities_Type", "\"Type\" IN ('VISIT', 'CALL')");
+                            t.HasCheckConstraint("CK_Activities_Type", "\"Type\" IN ('VISIT', 'CALL', 'EMAIL', 'MEETING', 'MESSAGE')");
 
                             t.HasCheckConstraint("CK_Activities_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
                         });

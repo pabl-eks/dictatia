@@ -246,6 +246,50 @@ public sealed class ActivityPersistenceIntegrationTests(IdentityPostgresFixture 
     }
 
     [Fact]
+    public async Task Activity_titles_migration_backfills_existing_rows_deterministically()
+    {
+        await postgres.ResetAsync();
+        await using var db = CreateContext();
+        var migrator = db.Database.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261017085941_ManualActivitiesFoundation");
+        var (userId, customer, _) = await SeedCustomerAndContactAsync(db, "legacy-title@example.com");
+        var activityId = Guid.NewGuid();
+        var startsAtUtc = new DateTime(2026, 10, 17, 10, 30, 0, DateTimeKind.Utc);
+
+        await using (var connection = new NpgsqlConnection(postgres.Container.GetConnectionString()))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO "dictatia"."Activities"
+                    ("Id", "CustomerId", "Type", "Status", "StartsAtUtc", "EndsAtUtc", "Notes", "Summary", "Location",
+                     "ResponsibleUserId", "CreatedAtUtc", "UpdatedAtUtc", "CreatedByUserId", "CreatedByIntegrationId",
+                     "UpdatedByUserId", "UpdatedByIntegrationId", "ConcurrencyToken")
+                VALUES
+                    (@id, @customerId, 'VISIT', 'PLANNED', @startsAtUtc, NULL, NULL, NULL, NULL,
+                     NULL, @createdAtUtc, @updatedAtUtc, @userId, NULL, @userId, NULL, @concurrencyToken)
+                """;
+            command.Parameters.AddWithValue("id", activityId);
+            command.Parameters.AddWithValue("customerId", customer.Id);
+            command.Parameters.AddWithValue("startsAtUtc", startsAtUtc);
+            command.Parameters.AddWithValue("createdAtUtc", startsAtUtc);
+            command.Parameters.AddWithValue("updatedAtUtc", startsAtUtc);
+            command.Parameters.AddWithValue("userId", userId);
+            command.Parameters.AddWithValue("concurrencyToken", Guid.NewGuid());
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await migrator.MigrateAsync();
+
+        await using var verifyContext = CreateContext();
+        var title = await verifyContext.Activities
+            .Where(item => item.Id == activityId)
+            .Select(item => item.Title)
+            .SingleAsync();
+        Assert.Equal("VISIT — 2026-10-17 10:30 UTC", title);
+    }
+
+    [Fact]
     public async Task Migration_down_removes_only_the_activity_tables()
     {
         await postgres.ResetAsync();

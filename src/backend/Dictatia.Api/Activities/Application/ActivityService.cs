@@ -56,12 +56,13 @@ public sealed class ActivityService(
         string idempotencyKey,
         CancellationToken cancellationToken)
     {
-        var errors = ValidateValues(request.Type, request.Status, request.StartsAtUtc, request.EndsAtUtc,
+        var errors = ValidateValues(request.Title, request.Type, request.Status, request.StartsAtUtc, request.EndsAtUtc,
             request.Notes, request.Summary, request.Location, request.ResponsibleUserId, request.ContactIds, out var contacts);
         if (errors.Count > 0) return ActivityCreateResult.Validation(errors);
 
         var fingerprint = CanonicalJson.Fingerprint(JsonSerializer.SerializeToDocument(new
         {
+            title = request.Title,
             type = request.Type.ToString(),
             status = request.Status.ToString(),
             startsAtUtc = request.StartsAtUtc,
@@ -98,7 +99,7 @@ public sealed class ActivityService(
         var referenceErrors = await ValidateReferencesAsync(customerId, contacts, request.ResponsibleUserId, null, cancellationToken);
         if (referenceErrors.Count > 0) return ActivityCreateResult.Validation(referenceErrors);
 
-        var activity = new Activity(customerId, request.Type, request.Status, request.StartsAtUtc,
+        var activity = new Activity(customerId, request.Title!, request.Type, request.Status, request.StartsAtUtc,
             request.EndsAtUtc, request.Notes, request.Summary, request.Location, request.ResponsibleUserId,
             now, actor.UserId, actor.IntegrationId);
         db.Activities.Add(activity);
@@ -152,7 +153,7 @@ public sealed class ActivityService(
         var values = new ActivityPatchValues(activity);
         var errors = ApplyPatch(values, patch);
         if (errors.Count > 0) return ActivityMutationResult.Validation(errors);
-        errors = ValidateValues(values.Type, values.Status, values.StartsAtUtc, values.EndsAtUtc,
+        errors = ValidateValues(values.Title, values.Type, values.Status, values.StartsAtUtc, values.EndsAtUtc,
             values.Notes, values.Summary, values.Location, values.ResponsibleUserId, values.ContactIds, out var contacts);
         if (errors.Count > 0) return ActivityMutationResult.Validation(errors);
         errors = await ValidateReferencesAsync(customerId, contacts, values.ResponsibleUserId, activity.ResponsibleUserId, cancellationToken);
@@ -165,7 +166,7 @@ public sealed class ActivityService(
             return ActivityMutationResult.Success(activity);
         }
 
-        activity.ApplyUpdate(values.Type, values.Status, values.StartsAtUtc, values.EndsAtUtc, values.Notes,
+        activity.ApplyUpdate(values.Title, values.Type, values.Status, values.StartsAtUtc, values.EndsAtUtc, values.Notes,
             values.Summary, values.Location, values.ResponsibleUserId, DateTime.UtcNow, actor.UserId, actor.IntegrationId);
         if (!activity.Contacts.Select(link => link.ContactId).OrderBy(id => id).SequenceEqual(contacts.OrderBy(id => id)))
         {
@@ -238,16 +239,18 @@ public sealed class ActivityService(
         return errors;
     }
 
-    private static Dictionary<string, string[]> ValidateValues(ActivityType type, ActivityStatus status, DateTime startsAtUtc,
+    private static Dictionary<string, string[]> ValidateValues(string? title, ActivityType type, ActivityStatus status, DateTime startsAtUtc,
         DateTime? endsAtUtc, string? notes, string? summary, string? location, Guid? responsibleUserId,
         IReadOnlyList<Guid>? requestedContacts, out IReadOnlyList<Guid> contacts)
     {
         var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
         contacts = requestedContacts?.ToArray() ?? [];
-        if (!Enum.IsDefined(type)) errors["type"] = ["Type must be VISIT or CALL."];
+        var normalizedTitle = title?.Trim() ?? string.Empty;
+        if (normalizedTitle.Length is < 1 or > 200) errors["title"] = ["Title is required and must not exceed 200 characters."];
+        if (!Enum.IsDefined(type)) errors["type"] = ["Type must be VISIT, CALL, EMAIL, MEETING or MESSAGE."];
         if (!Enum.IsDefined(status)) errors["status"] = ["Status must be PLANNED, COMPLETED or CANCELLED."];
         if (startsAtUtc == default) errors["startsAtUtc"] = ["StartsAtUtc is required."];
-        if (endsAtUtc is not null && ToUtc(endsAtUtc.Value) < ToUtc(startsAtUtc)) errors["endsAtUtc"] = ["EndsAtUtc cannot precede StartsAtUtc."];
+        if (endsAtUtc is not null && ToUtc(endsAtUtc.Value) < ToUtc(startsAtUtc)) errors["endsAtUtc"] = ["End date and time cannot be earlier than start date and time."];
         if (notes is not null && notes.Length > 20_000) errors["notes"] = ["Notes must not exceed 20000 characters."];
         if (summary is not null && summary.Length > 2_000) errors["summary"] = ["Summary must not exceed 2000 characters."];
         if (location is not null && location.Length > 500) errors["location"] = ["Location must not exceed 500 characters."];
@@ -267,14 +270,15 @@ public sealed class ActivityService(
             {
                 switch (item.Key)
                 {
+                    case "title": values.Title = ReadRequired<string>(item.Value, item.Key); break;
                     case "type": values.Type = ReadEnum<ActivityType>(item.Value, item.Key); break;
                     case "status": values.Status = ReadEnum<ActivityStatus>(item.Value, item.Key); break;
                     case "startsAtUtc": values.StartsAtUtc = ReadRequired<DateTime>(item.Value, item.Key); break;
-                    case "endsAtUtc": values.EndsAtUtc = ReadNullable<DateTime>(item.Value, item.Key); break;
+                    case "endsAtUtc": values.EndsAtUtc = ReadNullableDateTime(item.Value); break;
                     case "notes": values.Notes = ReadNullable<string>(item.Value, item.Key); break;
                     case "summary": values.Summary = ReadNullable<string>(item.Value, item.Key); break;
                     case "location": values.Location = ReadNullable<string>(item.Value, item.Key); break;
-                    case "responsibleUserId": values.ResponsibleUserId = ReadNullable<Guid>(item.Value, item.Key); break;
+                    case "responsibleUserId": values.ResponsibleUserId = ReadNullableGuid(item.Value); break;
                     case "contactIds": values.ContactIds = ReadRequired<List<Guid>>(item.Value, item.Key); break;
                     case "customerId": errors[item.Key] = ["CustomerId is immutable."]; break;
                     default: errors[item.Key] = ["The field is not writable."]; break;
@@ -288,6 +292,12 @@ public sealed class ActivityService(
     private static T ReadRequired<T>(JsonNode? node, string name) => node is null || node.GetValueKind() == System.Text.Json.JsonValueKind.Null
         ? throw new JsonException(name) : JsonSerializer.Deserialize<T>(node.ToJsonString()) ?? throw new JsonException(name);
     private static T? ReadNullable<T>(JsonNode? node, string name) => node is null || node.GetValueKind() == System.Text.Json.JsonValueKind.Null ? default : JsonSerializer.Deserialize<T>(node.ToJsonString());
+    private static DateTime? ReadNullableDateTime(JsonNode? node) => node is null || node.GetValueKind() == System.Text.Json.JsonValueKind.Null
+        ? null
+        : JsonSerializer.Deserialize<DateTime>(node.ToJsonString());
+    private static Guid? ReadNullableGuid(JsonNode? node) => node is null || node.GetValueKind() == System.Text.Json.JsonValueKind.Null
+        ? null
+        : JsonSerializer.Deserialize<Guid>(node.ToJsonString());
     private static T ReadEnum<T>(JsonNode? node, string name) where T : struct, Enum
     {
         var value = ReadRequired<string>(node, name);
@@ -295,11 +305,12 @@ public sealed class ActivityService(
     }
     private static DateTime ToUtc(DateTime value) => value.Kind == DateTimeKind.Utc ? value : value.ToUniversalTime();
 
-    public sealed record CreateActivityCommand(ActivityType Type, ActivityStatus Status, DateTime StartsAtUtc, DateTime? EndsAtUtc,
+    public sealed record CreateActivityCommand(string? Title, ActivityType Type, ActivityStatus Status, DateTime StartsAtUtc, DateTime? EndsAtUtc,
         string? Notes, string? Summary, string? Location, Guid? ResponsibleUserId, IReadOnlyList<Guid>? ContactIds);
 
     private sealed class ActivityPatchValues(Activity activity)
     {
+        public string Title { get; set; } = activity.Title;
         public ActivityType Type { get; set; } = activity.Type;
         public ActivityStatus Status { get; set; } = activity.Status;
         public DateTime StartsAtUtc { get; set; } = activity.StartsAtUtc;
@@ -310,7 +321,7 @@ public sealed class ActivityService(
         public Guid? ResponsibleUserId { get; set; } = activity.ResponsibleUserId;
         public IReadOnlyList<Guid> ContactIds { get; set; } = activity.Contacts.Select(link => link.ContactId).ToArray();
 
-        public bool EqualsCurrent(Activity value) => Type == value.Type && Status == value.Status && StartsAtUtc == value.StartsAtUtc && EndsAtUtc == value.EndsAtUtc &&
+        public bool EqualsCurrent(Activity value) => Title.Trim() == value.Title && Type == value.Type && Status == value.Status && StartsAtUtc == value.StartsAtUtc && EndsAtUtc == value.EndsAtUtc &&
             Notes == value.Notes && Summary == value.Summary && Location == value.Location && ResponsibleUserId == value.ResponsibleUserId;
     }
 }

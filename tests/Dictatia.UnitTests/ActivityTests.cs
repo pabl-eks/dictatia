@@ -27,6 +27,19 @@ public sealed class ActivityTests
     }
 
     [Fact]
+    public void Activity_title_is_required_trimmed_and_bounded()
+    {
+        var activity = new Activity(CustomerId, "  Customer call  ", ActivityType.CALL, ActivityStatus.PLANNED,
+            DateTime.UtcNow, null, null, null, null, null, DateTime.UtcNow, UserId, null);
+
+        Assert.Equal("Customer call", activity.Title);
+        Assert.Throws<ArgumentException>(() => new Activity(CustomerId, "   ", ActivityType.CALL, ActivityStatus.PLANNED,
+            DateTime.UtcNow, null, null, null, null, null, DateTime.UtcNow, UserId, null));
+        Assert.Throws<ArgumentException>(() => new Activity(CustomerId, new string('t', 201), ActivityType.CALL, ActivityStatus.PLANNED,
+            DateTime.UtcNow, null, null, null, null, null, DateTime.UtcNow, UserId, null));
+    }
+
+    [Fact]
     public void Activity_accepts_past_and_future_dates_and_equal_end()
     {
         var start = DateTime.UtcNow.AddDays(-1);
@@ -52,6 +65,9 @@ public sealed class ActivityTests
     [Theory]
     [InlineData(ActivityType.VISIT, ActivityStatus.PLANNED)]
     [InlineData(ActivityType.CALL, ActivityStatus.COMPLETED)]
+    [InlineData(ActivityType.EMAIL, ActivityStatus.COMPLETED)]
+    [InlineData(ActivityType.MEETING, ActivityStatus.PLANNED)]
+    [InlineData(ActivityType.MESSAGE, ActivityStatus.CANCELLED)]
     [InlineData(ActivityType.VISIT, ActivityStatus.CANCELLED)]
     public void All_approved_types_and_states_are_supported(ActivityType type, ActivityStatus status)
     {

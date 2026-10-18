@@ -131,6 +131,7 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
                      "/api/v1/customers/{customerId}/contacts/{contactId}",
                      "/api/v1/activities",
                      "/api/v1/customers/{customerId}/activities",
+                     "/api/v1/users/active",
                      "/api/v1/commercial-groups",
                      "/api/v1/commercial-groups/{groupId}",
                      "/api/v1/admin/integrations",
@@ -164,6 +165,15 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
             Assert.True(customerActivityTimeline.GetProperty("responses").TryGetProperty(status, out _));
         AssertCookieAndBearerSecurity(customerActivityTimeline);
 
+        var activeUsers = paths.GetProperty("/api/v1/users/active").GetProperty("get");
+        Assert.Equal("listActiveUsers", activeUsers.GetProperty("operationId").GetString());
+        AssertParameter(activeUsers, "page");
+        AssertParameter(activeUsers, "pageSize");
+        AssertParameter(activeUsers, "q");
+        foreach (var status in new[] { "200", "401", "403", "422" })
+            Assert.True(activeUsers.GetProperty("responses").TryGetProperty(status, out _));
+        AssertCookieAndBearerSecurity(activeUsers);
+
         var commercialGroupCollection = paths.GetProperty("/api/v1/commercial-groups");
         Assert.Equal("listCommercialGroups", commercialGroupCollection.GetProperty("get").GetProperty("operationId").GetString());
         Assert.Equal("createCommercialGroup", commercialGroupCollection.GetProperty("post").GetProperty("operationId").GetString());
@@ -196,12 +206,57 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
             Assert.Contains(alternatives, alternative => alternative.TryGetProperty("cookieAuth", out _));
             Assert.Contains(alternatives, alternative => alternative.TryGetProperty("bearerAuth", out _));
         }
+        static IEnumerable<string?> ReadEnumValues(JsonElement schema, JsonElement components)
+        {
+            if (schema.TryGetProperty("enum", out var values))
+            {
+                foreach (var value in values.EnumerateArray()) yield return value.GetString();
+                yield break;
+            }
+            if (schema.TryGetProperty("$ref", out var reference))
+            {
+                var name = reference.GetString()!.Split('/').Last();
+                foreach (var value in ReadEnumValues(components.GetProperty(name), components)) yield return value;
+                yield break;
+            }
+            if (schema.TryGetProperty("oneOf", out var alternatives))
+            {
+                foreach (var alternative in alternatives.EnumerateArray())
+                    foreach (var value in ReadEnumValues(alternative, components)) yield return value;
+            }
+            if (schema.TryGetProperty("allOf", out var allOf))
+            {
+                foreach (var alternative in allOf.EnumerateArray())
+                    foreach (var value in ReadEnumValues(alternative, components)) yield return value;
+            }
+        }
 
         var components = root.GetProperty("components").GetProperty("schemas");
+        var activitySchema = components.GetProperty("Activity");
+        var activityTypeSchema = activitySchema.GetProperty("properties").GetProperty("type");
+        var activityTypeEnum = ReadEnumValues(activityTypeSchema, components).ToArray();
+        Assert.Equal(new[] { "VISIT", "CALL", "EMAIL", "MEETING", "MESSAGE" }, activityTypeEnum);
+        Assert.Equal(200, activitySchema.GetProperty("properties").GetProperty("title").GetProperty("maxLength").GetInt32());
+        Assert.True(activitySchema.GetProperty("properties").TryGetProperty("responsibleUserDisplayName", out _));
+        var createActivitySchema = components.GetProperty("CreateActivityRequest");
+        var createRequired = createActivitySchema.GetProperty("required").EnumerateArray().Select(item => item.GetString()).ToArray();
+        Assert.Contains("title", createRequired);
+        Assert.Equal(JsonValueKind.String, createActivitySchema.GetProperty("properties").GetProperty("title").GetProperty("type").ValueKind);
+        Assert.Equal("string", createActivitySchema.GetProperty("properties").GetProperty("title").GetProperty("type").GetString());
+        Assert.Equal(1, createActivitySchema.GetProperty("properties").GetProperty("title").GetProperty("minLength").GetInt32());
+        Assert.Equal(200, createActivitySchema.GetProperty("properties").GetProperty("title").GetProperty("maxLength").GetInt32());
+        var activityPatchSchema = components.GetProperty("ActivityMergePatch");
+        Assert.Equal(200, activityPatchSchema.GetProperty("properties").GetProperty("title").GetProperty("maxLength").GetInt32());
+        var patchTitleTypes = activityPatchSchema.GetProperty("properties").GetProperty("title").GetProperty("type").EnumerateArray().Select(item => item.GetString()).ToArray();
+        Assert.Contains("string", patchTitleTypes);
+        Assert.Contains("null", patchTitleTypes);
         var activityTimelineSchema = components.GetProperty("ActivityTimelineResponse");
         Assert.Equal(2048, activityTimelineSchema.GetProperty("properties").GetProperty("nextCursor").GetProperty("maxLength").GetInt32());
         Assert.Equal(2048, activityTimelineSchema.GetProperty("properties").GetProperty("timelineReference").GetProperty("maxLength").GetInt32());
         Assert.Equal("#/components/schemas/ActivitySection", activityTimelineSchema.GetProperty("properties").GetProperty("section").GetProperty("$ref").GetString());
+        var activeUserListSchema = components.GetProperty("ActiveUserListResponse");
+        Assert.Equal("#/components/schemas/ActiveUserResponse",
+            activeUserListSchema.GetProperty("properties").GetProperty("items").GetProperty("items").GetProperty("$ref").GetString());
 
         var groupCreate = commercialGroupCollection.GetProperty("post");
         AssertParameter(groupCreate, "X-CSRF-TOKEN");
@@ -266,8 +321,8 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         Assert.Equal(128, idempotency.GetProperty("schema").GetProperty("maxLength").GetInt32());
 
         var createContactSchema = components.GetProperty("CreateContactRequest");
-        var createRequired = createContactSchema.GetProperty("required").EnumerateArray().Select(item => item.GetString()!).ToArray();
-        Assert.Equal(["name"], createRequired);
+        var contactCreateRequired = createContactSchema.GetProperty("required").EnumerateArray().Select(item => item.GetString()!).ToArray();
+        Assert.Equal(["name"], contactCreateRequired);
         Assert.False(createContactSchema.GetProperty("additionalProperties").GetBoolean());
         Assert.Equal("email", createContactSchema.GetProperty("properties").GetProperty("email").GetProperty("format").GetString());
 

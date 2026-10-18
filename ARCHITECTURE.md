@@ -71,7 +71,7 @@ Avoid binding business entities to EF Core types, HTTP request DTOs or provider-
 | Identity | Singleton instance, accounts, memberships, roles, administrative invitations, OTP challenges, password-recovery challenges, sessions, technical integrations, integration credentials and email-delivery ports | Shared security primitives |
 | Customers | Customer profiles, addresses and commercial groups | None for core rules |
 | Contacts | Contacts and customer association | Customers public application contracts |
-| Activities | Planned/completed visits and calls, timeline | Customers, Contacts contracts |
+| Activities | Planned/completed visits, calls, emails, meetings and messages, timeline | Customers, Contacts contracts |
 | Commitments | Actions and completion state | Activities contracts |
 | Recordings | Audio metadata, storage lifecycle | Activities contracts |
 | AI Processing | Jobs, transcripts, extraction drafts, provider adapters | Recordings and Activities contracts |
@@ -159,13 +159,16 @@ Contacts-owned nested customer/contact contract and Contacts tab while
 reusing the existing PWA controls, navigation guards and API client patterns.
 No new UI framework or client-side business API is introduced.
 
-MVP-007 adds an Activities module for shared manual `VISIT` and `CALL`
-records. Activities own their table and the `ActivityContact` join table;
+MVP-007 adds an Activities module for shared manual `VISIT`, `CALL`, `EMAIL`,
+`MEETING` and `MESSAGE` records. Activities own their table and the
+`ActivityContact` join table;
 Customer and Contact existence and object authorization are accessed through
 narrow application contracts rather than another module's `DbSet`. Each
-Activity has one immutable Customer, optional Contacts from that Customer,
-attribution, an optional active responsible member and an opaque concurrency
-token. Commercial Group scope is resolved through the current Customer
+Activity has one immutable Customer, a required trimmed Title (maximum 200
+characters), optional Contacts from that Customer, attribution, an optional
+responsible member and an opaque concurrency token. Historical responsible
+references are resolved to display labels through a least-privilege lookup;
+unresolved labels never expose UUIDs. Commercial Group scope is resolved through the current Customer
 membership; no Activity-to-Group foreign key is introduced.
 
 The runtime API has a read-only global activity query plus nested Customer CRUD
@@ -181,8 +184,23 @@ reference and its last ordering key. Cursor/reference conflicts are `400`,
 while invalid or expired references are generic `422` validation problems.
 Customer/Contact deletion protections use stable 409 reference-conflict codes.
 No Activity-to-Group foreign key, generic pagination framework or background
-worker is added. MVP-007 remains `READY`; Slice 4 PWA and final
-contract/runtime release reconciliation are still pending.
+worker is added. The Activities PWA uses one shared timeline component for
+global, Group and Customer contexts, strict creation navigation locks,
+different dirty-edit confirmation, an accessible searchable-combobox pattern
+and the narrow `GET /api/v1/users/active` catalogue for responsible-user
+selection. MVP-007 remains `READY`; final contract/runtime release
+reconciliation is still pending.
+
+All entity creation and editing forms use the shared `EntityFormDialog` pattern
+unless an explicit architectural exception is documented. The dialog provides
+the common centered overlay, responsive `sm`/`md`/`lg` sizing, body scroll lock,
+internal scrolling with visible actions, initial-focus and focus-trap behavior,
+focus restoration and Escape handling. `ConfirmationDialog` is layered above
+it for dirty-edit decisions. Creation forms use the strict navigation lock;
+clean edits may close, dirty edits require the central discard confirmation,
+and pending mutations block close and navigation. The component contains no
+entity-specific business logic and is reused by Customers, Addresses,
+Contacts, Activities and Commercial Groups.
 
 ## 7. API-first contract
 

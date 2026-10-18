@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 namespace Dictatia.Api.Activities.Api;
 
 public sealed record CreateActivityRequest(
+    string? Title,
     ActivityType Type,
     ActivityStatus? Status,
     DateTime StartsAtUtc,
@@ -17,6 +18,7 @@ public sealed record CreateActivityRequest(
 public sealed record Activity(
     Guid Id,
     Guid CustomerId,
+    string Title,
     ActivityType Type,
     ActivityStatus Status,
     DateTime StartsAtUtc,
@@ -25,6 +27,7 @@ public sealed record Activity(
     string? Summary,
     string? Location,
     Guid? ResponsibleUserId,
+    string? ResponsibleUserDisplayName,
     IReadOnlyList<Guid> ContactIds,
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc,
@@ -35,6 +38,7 @@ public sealed record Activity(
 
 /// <summary>Metadata-only shape for the RFC 7396 merge-patch document.</summary>
 public sealed record ActivityMergePatch(
+    string? Title,
     ActivityType? Type,
     ActivityStatus? Status,
     DateTime? StartsAtUtc,

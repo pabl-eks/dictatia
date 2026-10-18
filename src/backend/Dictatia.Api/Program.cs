@@ -108,6 +108,7 @@ builder.Services.AddOpenApi("v1", options =>
                 var customerOrReference = path.StartsWith("/api/v1/customers", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/activities", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/commercial-groups", StringComparison.Ordinal) ||
+                                           path == "/api/v1/users/active" ||
                                            path == "/api/v1/reference/countries";
                 var customerDelete = path == "/api/v1/customers/{customerId}" && operation.OperationId == "deleteCustomer";
                 var scheme = customerDelete
@@ -245,10 +246,30 @@ builder.Services.AddOpenApi("v1", options =>
 
         if (document.Components is { Schemas: { } activitySchemas })
         {
+            static void SetStringEnum(OpenApiSchema schema, params string[] values)
+            {
+                schema.Type = JsonSchemaType.String;
+                schema.Enum = values.Select(value => (JsonNode)JsonValue.Create(value)!).ToList();
+            }
+
+            if (activitySchemas.TryGetValue("ActivityType", out var activityTypeComponent) && activityTypeComponent is OpenApiSchema activityTypeSchema)
+                SetStringEnum(activityTypeSchema, "VISIT", "CALL", "EMAIL", "MEETING", "MESSAGE");
+            if (activitySchemas.TryGetValue("ActivityStatus", out var activityStatusComponent) && activityStatusComponent is OpenApiSchema activityStatusSchema)
+                SetStringEnum(activityStatusSchema, "PLANNED", "COMPLETED", "CANCELLED");
+
             foreach (var schemaName in new[] { "Activity", "CreateActivityRequest", "ActivityMergePatch" })
             {
                 if (!activitySchemas.TryGetValue(schemaName, out var component) || component is not OpenApiSchema schema || schema.Properties is null)
                     continue;
+                if (schema.Properties.TryGetValue("title", out var title) && title is OpenApiSchema titleSchema)
+                {
+                    titleSchema.MaxLength = 200;
+                    if (!string.Equals(schemaName, "ActivityMergePatch", StringComparison.Ordinal))
+                    {
+                        titleSchema.Type = JsonSchemaType.String;
+                        titleSchema.MinLength = 1;
+                    }
+                }
                 schema.AdditionalPropertiesAllowed = false;
                 if (schema.Properties.TryGetValue("notes", out var notes) && notes is OpenApiSchema notesSchema) notesSchema.MaxLength = 20_000;
                 if (schema.Properties.TryGetValue("summary", out var summary) && summary is OpenApiSchema summarySchema) summarySchema.MaxLength = 2_000;
@@ -262,7 +283,7 @@ builder.Services.AddOpenApi("v1", options =>
 
             if (activitySchemas.TryGetValue("CreateActivityRequest", out var createComponent) && createComponent is OpenApiSchema createSchema)
             {
-                createSchema.Required = new HashSet<string>(["type", "startsAtUtc"], StringComparer.Ordinal);
+                createSchema.Required = new HashSet<string>(["title", "type", "startsAtUtc"], StringComparer.Ordinal);
                 if (createSchema.Properties is { } properties && properties.TryGetValue("status", out var status) && status is OpenApiSchema statusSchema && statusSchema.OneOf is { } alternatives)
                 {
                     var reference = alternatives.FirstOrDefault(alternative => alternative is OpenApiSchemaReference);
@@ -451,6 +472,7 @@ app.MapGet("/health/ready", HealthEndpointHandlers.GetReadiness)
     .ProducesProblem(StatusCodes.Status404NotFound);
 app.MapIdentityEndpoints();
 app.MapInvitationEndpoints();
+app.MapUserCatalogEndpoints();
 app.MapIntegrationEndpoints();
 app.MapCustomerEndpoints();
 app.MapCommercialGroupEndpoints();

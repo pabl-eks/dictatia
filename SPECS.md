@@ -181,23 +181,34 @@ decisions are:
 ### M3. Activities, visits and commitments
 MVP-007 Manual Activities and Timeline is `READY`; its consolidated
 functional and contract decisions are approved. Slices 1-3 implement the
-domain, nested CRUD/security and read-only timeline query runtime subset; the
-Activities PWA and release review remain pending. It defines one
-shared `Activity` entity for `VISIT` and `CALL`, with reversible
+domain, nested CRUD/security and read-only timeline query runtime subset, and
+Slice 4 implements the Activities PWA plus the active responsible-user
+catalogue; final release review remains pending. It defines one
+shared `Activity` entity for `VISIT`, `CALL`, `EMAIL`, `MEETING` and `MESSAGE`, with reversible
 `PLANNED`/`COMPLETED`/`CANCELLED` states, one immutable Customer association,
 optional same-customer Contacts, UTC instants, attribution, an optional active
 responsible user and optimistic concurrency.
 
-- `startsAtUtc` is required; `endsAtUtc` is optional and cannot precede the start.
+- `title` is required for new Activities, cannot be blank after trimming and
+  is displayed as the primary card label. Existing rows are given a
+  deterministic migration title derived from type and UTC start.
+- `startsAtUtc` is required; `endsAtUtc` is optional and cannot precede the start. The PWA exposes a duration editor for VISIT/CALL/MEETING and derives the end instant; EMAIL/MESSAGE are point-in-time activities. No `durationMinutes` field is exposed or persisted.
 - Activities may be past or future and may use any approved state; time never changes state automatically.
 - `notes` and `summary` are the only textual content fields. Both are optional, and an Activity may contain neither. No `description` or `result` field exists. The approved maxima are 20,000 and 2,000 characters; empty strings remain valid empty strings, omitted fields preserve existing values in Merge Patch and `null` clears optional values.
 - `location` is optional free text with a 500-character maximum; maps, geocoding and address selection are out of scope.
-- The responsible user remains nullable. The UI may suggest the current user, but new assignments must target an active member; historical inactive references remain valid until cleared or replaced. Omitted/null means unassigned on create, omission preserves on Merge Patch, null clears, and an empty string is invalid.
+- The responsible user remains nullable. New drafts preselect the authenticated
+  user ID, while edits preserve the existing value until changed. New
+  assignments must target an active member; historical inactive references
+  remain valid and are resolved to a display name for accessible Activities.
+  An unresolved value is shown as `Unknown user`, never as a UUID. Omitted/null
+  means unassigned on create, omission preserves on Merge Patch, null clears,
+  and an empty string is invalid.
 - Activities are shared records; creator, modifier and responsible-user attribution never grants ownership or visibility.
 - `activities.write` authorizes create, update and delete; cookie mutations require CSRF and Activity PATCH/DELETE require a current ETag. The read-only `GET /api/v1/activities` serves global, current Commercial Group and Customer scopes with Upcoming and History sections, overdue planned indicators and independent opaque keyset cursors.
 - `customerId` and `commercialGroupId` are mutually exclusive timeline filters; neither is global, exactly one selects its scope, and both produce a `400` RFC 9457 validation problem. A protected `timelineReference` binds scope and normalized type/status/date filters to one fixed server `asOfUtc` across Upcoming and History for 30 minutes; it is not bound to a section and does not grant access. Each section retains an independent opaque cursor containing the reference and last ordering key. Supplying both `cursor` and `timelineReference` returns `400 activity_cursor_reference_conflict`; invalid, mismatched or expired references are generic `422` validation errors. This is limited consistency rather than a database snapshot.
 - Customer or Contact deletion blocked by Activity references returns `409` with `customer_has_activities` or `contact_has_activities`; these are resource-state conflicts, not validation errors.
-- The PWA edits timestamps in the browser's local zone while the API persists UTC; navigation and pending-mutation protections reuse the existing central mechanisms.
+- The PWA edits timestamps in the browser's local zone while the API persists UTC. Activity creation uses a strict central navigation lock from opening until successful save or explicit Cancel; editing retains dirty-draft confirmation and pending mutations block navigation. Activity forms place Notes before the smaller Summary field, load authorized paged catalogues through `GET /api/v1/users/active` and related endpoints, and use an accessible searchable-combobox pattern. Customer, Contact and responsible-user searches use debounced server-side `q` queries with pagination and stale-response guards; selected values remain available outside the current page. Until a creation status is manually selected, VISIT/CALL/MEETING suggest PLANNED and EMAIL/MESSAGE suggest COMPLETED; edits never auto-suggest. Completing a new elapsed VISIT/CALL/MEETING derives duration to the current instant only when it is not before the start and never overwrites an existing end; future starts remain empty. Friendly date validation avoids exposing internal property names. Historical inactive IDs resolve to display labels or `Unknown user`; UUIDs are not shown. Ambiguous repeated local times use the browser's default interpretation because `datetime-local` has no offset selector; non-existent daylight-saving gap values are rejected when the local/UTC round trip detects them.
+- All entity creation and editing forms use the shared `EntityFormDialog` pattern unless an explicit exception is documented. Customers, Addresses, Contacts, Activities and Commercial Groups use the centered responsive overlay with internal scrolling, visible actions, body scroll lock, initial focus, keyboard trapping, focus restoration and Escape behavior. `ConfirmationDialog` remains the single discard-confirmation layer above it: creation is strictly locked from opening, clean edits may close, dirty edits require confirmation and pending mutations block close and navigation.
 - MVP-007 excludes AI, commitments, reminders, notifications, calendar read models and dashboard aggregation.
 
 MVP-007.1 is a separate future increment: an explicit user action may propose
