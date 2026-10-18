@@ -1,0 +1,284 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Dictatia.Api.Activities.Domain;
+using Dictatia.Api.Identity.Infrastructure;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.EntityFrameworkCore;
+
+namespace Dictatia.Api.Activities.Application;
+
+public enum ActivityTimelineSection
+{
+    Upcoming,
+    History
+}
+
+public sealed record ActivityTimelineQuery(
+    Guid? CustomerId,
+    Guid? CommercialGroupId,
+    ActivityType? Type,
+    ActivityStatus? Status,
+    DateTime? FromUtc,
+    DateTime? ToUtc,
+    ActivityTimelineSection Section,
+    string? Cursor,
+    string? TimelineReference,
+    int Limit,
+    bool RequireCustomer);
+
+public sealed record ActivityTimelineResult(
+    IReadOnlyList<Activity> Items,
+    string? NextCursor,
+    bool HasMore,
+    DateTime AsOfUtc,
+    ActivityTimelineSection Section,
+    string? TimelineReference,
+    Dictionary<string, string[]> Errors,
+    bool CustomerNotFound)
+{
+    public static ActivityTimelineResult Validation(Dictionary<string, string[]> errors) =>
+        new([], null, false, DateTime.UtcNow, ActivityTimelineSection.Upcoming, null, errors, false);
+
+    public static ActivityTimelineResult NotFound(ActivityTimelineSection section) =>
+        new([], null, false, DateTime.UtcNow, section, null, [], true);
+}
+
+/// <summary>
+/// Runs the bounded timeline queries in PostgreSQL. Cursors and timeline
+/// references are protected, query-bound values rather than client-supplied
+/// offsets or access grants.
+/// </summary>
+public sealed class ActivityQueryService(
+    DictatiaDbContext db,
+    IDataProtectionProvider dataProtectionProvider,
+    TimeProvider timeProvider)
+{
+    private const int CursorVersion = 2;
+    private const int TimelineReferenceVersion = 1;
+    private static readonly TimeSpan TimelineReferenceLifetime = TimeSpan.FromMinutes(30);
+    private readonly IDataProtector cursorProtector = dataProtectionProvider.CreateProtector("Dictatia.Activities.TimelineCursor.v1");
+    private readonly IDataProtector timelineReferenceProtector = dataProtectionProvider.CreateProtector("Dictatia.Activities.TimelineReference.v1");
+
+    public async Task<ActivityTimelineResult> ListAsync(ActivityTimelineQuery request, CancellationToken cancellationToken)
+    {
+        if (request.RequireCustomer && request.CustomerId is { } customerId &&
+            !await db.Customers.AsNoTracking().AnyAsync(customer => customer.Id == customerId, cancellationToken))
+            return ActivityTimelineResult.NotFound(request.Section);
+
+        var reference = DecodeTimelineReference(request);
+        if (reference.Errors.Count > 0) return ActivityTimelineResult.Validation(reference.Errors);
+
+        var cursor = DecodeCursor(request);
+        if (cursor.Errors.Count > 0) return ActivityTimelineResult.Validation(cursor.Errors);
+
+        var asOfUtc = cursor.Value?.AsOfUtcValue ?? reference.Value?.AsOfUtcValue ?? UtcNow();
+        var timelineReference = request.TimelineReference ?? cursor.Value?.TimelineReference;
+        if (string.IsNullOrWhiteSpace(timelineReference))
+            timelineReference = EncodeTimelineReference(request, asOfUtc);
+        var query = db.Activities.AsNoTracking().AsQueryable();
+        if (request.CustomerId is { } scopedCustomerId)
+            query = query.Where(activity => activity.CustomerId == scopedCustomerId);
+        if (request.CommercialGroupId is { } groupId)
+            query = query.Where(activity => db.Customers.Any(customer =>
+                customer.Id == activity.CustomerId && customer.CommercialGroupId == groupId));
+        if (request.Type is { } type) query = query.Where(activity => activity.Type == type);
+        if (request.Status is { } status) query = query.Where(activity => activity.Status == status);
+        if (request.FromUtc is { } fromUtc) query = query.Where(activity => activity.StartsAtUtc >= fromUtc);
+        if (request.ToUtc is { } toUtc) query = query.Where(activity => activity.StartsAtUtc <= toUtc);
+
+        query = request.Section == ActivityTimelineSection.Upcoming
+            ? query.Where(activity => activity.Status == ActivityStatus.PLANNED && activity.StartsAtUtc >= asOfUtc)
+            : query.Where(activity => activity.Status != ActivityStatus.PLANNED || activity.StartsAtUtc < asOfUtc);
+
+        if (cursor.Value is { } position)
+        {
+            query = request.Section == ActivityTimelineSection.Upcoming
+                ? query.Where(activity => activity.StartsAtUtc > position.LastStartsAtUtcValue ||
+                    (activity.StartsAtUtc == position.LastStartsAtUtcValue && activity.Id.CompareTo(position.LastIdValue) > 0))
+                : query.Where(activity => activity.StartsAtUtc < position.LastStartsAtUtcValue ||
+                    (activity.StartsAtUtc == position.LastStartsAtUtcValue && activity.Id.CompareTo(position.LastIdValue) < 0));
+        }
+
+        var ordered = request.Section == ActivityTimelineSection.Upcoming
+            ? query.OrderBy(activity => activity.StartsAtUtc).ThenBy(activity => activity.Id)
+            : query.OrderByDescending(activity => activity.StartsAtUtc).ThenByDescending(activity => activity.Id);
+        var rows = await ordered.Include(activity => activity.Contacts).Take(request.Limit + 1).ToListAsync(cancellationToken);
+        var hasMore = rows.Count > request.Limit;
+        if (hasMore) rows.RemoveAt(rows.Count - 1);
+
+        var nextCursor = hasMore && rows.Count > 0
+            ? EncodeCursor(request, asOfUtc, rows[^1].StartsAtUtc, rows[^1].Id, timelineReference)
+            : null;
+        return new ActivityTimelineResult(rows, nextCursor, hasMore, asOfUtc, request.Section, timelineReference, [], false);
+    }
+
+    private (TimelineReferencePayload? Value, Dictionary<string, string[]> Errors) DecodeTimelineReference(ActivityTimelineQuery request)
+    {
+        if (string.IsNullOrWhiteSpace(request.TimelineReference)) return (null, []);
+        if (request.TimelineReference.Length > 2048) return ReferenceError("Timeline reference exceeds the maximum length.");
+
+        try
+        {
+            var protectedText = Encoding.UTF8.GetString(Base64UrlDecode(request.TimelineReference));
+            var json = timelineReferenceProtector.Unprotect(protectedText);
+            var reference = JsonSerializer.Deserialize<TimelineReferencePayload>(json);
+            if (reference is null || reference.Version != TimelineReferenceVersion ||
+                !DateTime.TryParse(reference.AsOfUtc, null, System.Globalization.DateTimeStyles.RoundtripKind, out _) ||
+                !DateTime.TryParse(reference.ExpiresAtUtc, null, System.Globalization.DateTimeStyles.RoundtripKind, out _))
+                return ReferenceError("Timeline reference is invalid.");
+
+            var now = UtcNow();
+            var expiresAt = DateTime.SpecifyKind(DateTime.Parse(reference.ExpiresAtUtc, null, System.Globalization.DateTimeStyles.RoundtripKind), DateTimeKind.Utc);
+            if (expiresAt <= now) return ReferenceError("Timeline reference has expired.");
+
+            var expectedCustomer = request.CustomerId?.ToString("D");
+            var expectedGroup = request.CommercialGroupId?.ToString("D");
+            if (!string.Equals(reference.CustomerId, expectedCustomer, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(reference.CommercialGroupId, expectedGroup, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(reference.Type, request.Type?.ToString(), StringComparison.Ordinal) ||
+                !string.Equals(reference.Status, request.Status?.ToString(), StringComparison.Ordinal) ||
+                !string.Equals(reference.FromUtc, FormatDate(request.FromUtc), StringComparison.Ordinal) ||
+                !string.Equals(reference.ToUtc, FormatDate(request.ToUtc), StringComparison.Ordinal))
+                return ReferenceError("Timeline reference does not match the requested filters.");
+
+            var asOf = DateTime.SpecifyKind(DateTime.Parse(reference.AsOfUtc, null, System.Globalization.DateTimeStyles.RoundtripKind), DateTimeKind.Utc);
+            return (reference with { AsOfUtcValue = asOf }, []);
+        }
+        catch (Exception exception) when (exception is FormatException or CryptographicException or JsonException or InvalidOperationException)
+        {
+            return ReferenceError("Timeline reference is invalid.");
+        }
+    }
+
+    private (TimelineCursor? Value, Dictionary<string, string[]> Errors) DecodeCursor(ActivityTimelineQuery request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Cursor)) return (null, []);
+        if (request.Cursor.Length > 2048) return CursorError("Cursor exceeds the maximum length.");
+
+        try
+        {
+            var protectedText = Encoding.UTF8.GetString(Base64UrlDecode(request.Cursor));
+            var json = cursorProtector.Unprotect(protectedText);
+            var cursor = JsonSerializer.Deserialize<TimelineCursor>(json);
+            if (cursor is null || (cursor.Version != 1 && cursor.Version != CursorVersion) ||
+                !Guid.TryParse(cursor.LastId, out _) ||
+                !DateTime.TryParse(cursor.AsOfUtc, null, System.Globalization.DateTimeStyles.RoundtripKind, out _) ||
+                !DateTime.TryParse(cursor.LastStartsAtUtc, null, System.Globalization.DateTimeStyles.RoundtripKind, out _))
+                return CursorError("Cursor is invalid.");
+
+            var expectedCustomer = request.CustomerId?.ToString("D");
+            var expectedGroup = request.CommercialGroupId?.ToString("D");
+            if (!string.Equals(cursor.CustomerId, expectedCustomer, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(cursor.CommercialGroupId, expectedGroup, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(cursor.Type, request.Type?.ToString(), StringComparison.Ordinal) ||
+                !string.Equals(cursor.Status, request.Status?.ToString(), StringComparison.Ordinal) ||
+                !string.Equals(cursor.FromUtc, FormatDate(request.FromUtc), StringComparison.Ordinal) ||
+                !string.Equals(cursor.ToUtc, FormatDate(request.ToUtc), StringComparison.Ordinal) ||
+                !string.Equals(cursor.Section, request.Section.ToString(), StringComparison.Ordinal))
+                return CursorError("Cursor does not match the requested filters.");
+
+            var asOf = DateTime.SpecifyKind(DateTime.Parse(cursor.AsOfUtc, null, System.Globalization.DateTimeStyles.RoundtripKind), DateTimeKind.Utc);
+            var lastStarts = DateTime.SpecifyKind(DateTime.Parse(cursor.LastStartsAtUtc, null, System.Globalization.DateTimeStyles.RoundtripKind), DateTimeKind.Utc);
+            return (cursor with { AsOfUtcValue = asOf, LastStartsAtUtcValue = lastStarts, LastIdValue = Guid.Parse(cursor.LastId) }, []);
+        }
+        catch (Exception exception) when (exception is FormatException or CryptographicException or JsonException)
+        {
+            return CursorError("Cursor is invalid.");
+        }
+    }
+
+    private string EncodeCursor(ActivityTimelineQuery request, DateTime asOfUtc, DateTime lastStartsAtUtc, Guid lastId, string timelineReference)
+    {
+        var cursor = new TimelineCursor(
+            CursorVersion,
+            request.CustomerId?.ToString("D"),
+            request.CommercialGroupId?.ToString("D"),
+            request.Type?.ToString(),
+            request.Status?.ToString(),
+            FormatDate(request.FromUtc),
+            FormatDate(request.ToUtc),
+            request.Section.ToString(),
+            FormatDate(asOfUtc)!,
+            FormatDate(lastStartsAtUtc)!,
+            lastId.ToString("D"),
+            timelineReference);
+        var protectedText = cursorProtector.Protect(JsonSerializer.Serialize(cursor));
+        return Base64UrlEncode(Encoding.UTF8.GetBytes(protectedText));
+    }
+
+    private string EncodeTimelineReference(ActivityTimelineQuery request, DateTime asOfUtc)
+    {
+        var reference = new TimelineReferencePayload(
+            TimelineReferenceVersion,
+            request.CustomerId?.ToString("D"),
+            request.CommercialGroupId?.ToString("D"),
+            request.Type?.ToString(),
+            request.Status?.ToString(),
+            FormatDate(request.FromUtc),
+            FormatDate(request.ToUtc),
+            FormatDate(asOfUtc)!,
+            FormatDate(UtcNow().Add(TimelineReferenceLifetime))!);
+        var protectedText = timelineReferenceProtector.Protect(JsonSerializer.Serialize(reference));
+        return Base64UrlEncode(Encoding.UTF8.GetBytes(protectedText));
+    }
+
+    private static (TimelineCursor? Value, Dictionary<string, string[]> Errors) CursorError(string message) =>
+        (null, new Dictionary<string, string[]>(StringComparer.Ordinal) { ["cursor"] = [message] });
+
+    private static (TimelineReferencePayload? Value, Dictionary<string, string[]> Errors) ReferenceError(string message) =>
+        (null, new Dictionary<string, string[]>(StringComparer.Ordinal) { ["timelineReference"] = [message] });
+
+    private DateTime UtcNow() => timeProvider.GetUtcNow().UtcDateTime;
+
+    private static string? FormatDate(DateTime? value) => value is null ? null : FormatDate(value.Value);
+    private static string FormatDate(DateTime value) => value.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string Base64UrlEncode(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static byte[] Base64UrlDecode(string value)
+    {
+        var base64 = value.Replace('-', '+').Replace('_', '/');
+        base64 = base64.PadRight(base64.Length + (4 - base64.Length % 4) % 4, '=');
+        return Convert.FromBase64String(base64);
+    }
+
+    private sealed record TimelineCursor(
+        int Version,
+        string? CustomerId,
+        string? CommercialGroupId,
+        string? Type,
+        string? Status,
+        string? FromUtc,
+        string? ToUtc,
+        string Section,
+        string AsOfUtc,
+        string LastStartsAtUtc,
+        string LastId,
+        string? TimelineReference = null)
+    {
+        [System.Text.Json.Serialization.JsonIgnore]
+        public DateTime AsOfUtcValue { get; init; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public DateTime LastStartsAtUtcValue { get; init; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public Guid LastIdValue { get; init; }
+    }
+
+    private sealed record TimelineReferencePayload(
+        int Version,
+        string? CustomerId,
+        string? CommercialGroupId,
+        string? Type,
+        string? Status,
+        string? FromUtc,
+        string? ToUtc,
+        string AsOfUtc,
+        string ExpiresAtUtc)
+    {
+        [System.Text.Json.Serialization.JsonIgnore]
+        public DateTime AsOfUtcValue { get; init; }
+    }
+}

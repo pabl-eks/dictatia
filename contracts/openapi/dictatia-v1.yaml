@@ -1582,15 +1582,16 @@ paths:
         Commercial Group or the selected Customer. Neither customerId nor
         commercialGroupId selects the global scope; exactly one selects its
         scope and supplying both returns 400. Upcoming and History use the
-        server's fixed asOfUtc reference for the cursor sequence. Cursors are
-        opaque keyset cursors bound to the scope, filters, section, reference
-        and last ordering key. Upcoming orders startsAtUtc ascending then UUID;
+        server's protected timelineReference fixes one asOfUtc across both
+        sections. Each section then uses its own opaque keyset cursor bound to
+        the scope, filters, section, reference and last ordering key. Upcoming orders startsAtUtc ascending then UUID;
         History orders startsAtUtc descending then UUID. This is limited
         consistency rather than a strict database snapshot. Group membership
         is resolved through the current Customer relationship. Cookie callers
         need active membership; Bearer callers need activities.read. An
-        invalid or query-incompatible cursor returns the standard 422
-        validation Problem Details response.
+        invalid or query-incompatible reference or cursor returns the standard
+        422 validation Problem Details response. Supplying both cursor and
+        timelineReference returns 400.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -1603,6 +1604,7 @@ paths:
         - $ref: '#/components/parameters/ActivityToUtc'
         - $ref: '#/components/parameters/ActivitySection'
         - $ref: '#/components/parameters/ActivityCursor'
+        - $ref: '#/components/parameters/ActivityTimelineReference'
         - $ref: '#/components/parameters/ActivityLimit'
       responses:
         '200':
@@ -1629,10 +1631,11 @@ paths:
       summary: List a customer's shared activities
       description: >-
         Lists the selected Customer scope using the same timeline ordering,
-        section classification, fixed asOfUtc reference and opaque keyset
+        section classification, protected timelineReference and opaque keyset
         cursor rules as the global endpoint. Cookie callers need active
         membership; Bearer callers need activities.read. An invalid or
-        query-incompatible cursor returns 422 validation Problem Details.
+        query-incompatible reference or cursor returns 422 validation Problem
+        Details. Supplying both cursor and timelineReference returns 400.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -1644,6 +1647,7 @@ paths:
         - $ref: '#/components/parameters/ActivityToUtc'
         - $ref: '#/components/parameters/ActivitySection'
         - $ref: '#/components/parameters/ActivityCursor'
+        - $ref: '#/components/parameters/ActivityTimelineReference'
         - $ref: '#/components/parameters/ActivityLimit'
       responses:
         '200':
@@ -1652,6 +1656,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ActivityTimelineResponse'
+        '400':
+          $ref: '#/components/responses/ActivityCursorReferenceConflict'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1667,7 +1673,7 @@ paths:
       tags: [Activities]
       summary: Create a shared activity for a customer
       description: >-
-        Creates a shared VISIT or CALL for the customer. Cookie callers
+        Creates a shared VISIT, CALL, EMAIL, MEETING or MESSAGE for the customer. Cookie callers
         require CSRF and Bearer callers require activities.write. The
         Idempotency-Key is scoped to actor, operation, target customer and
         canonical payload for seven days; equivalent concurrent requests
@@ -2014,6 +2020,37 @@ paths:
           $ref: '#/components/responses/PreconditionRequired'
         '429':
           $ref: '#/components/responses/RateLimited'
+  /api/v1/users/active:
+    get:
+      operationId: listActiveUsers
+      tags: [Users]
+      summary: List active workspace users for activity assignment
+      description: >-
+        Returns only active users in the singleton workspace and the minimal
+        display data required by activity responsible-user selectors. Cookie
+        callers require active membership. Bearer callers require
+        activities.read; activities.write does not grant read access.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/ActiveUserQuery'
+      responses:
+        '200':
+          description: A bounded active-user catalogue.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActiveUserListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+
   /api/v1/reference/countries:
     get:
       operationId: listReferenceCountries
@@ -2248,6 +2285,12 @@ components:
       schema:
         type: string
         maxLength: 100
+    ActiveUserQuery:
+      name: q
+      in: query
+      schema:
+        type: string
+        maxLength: 100
     CustomerLocality:
       name: locality
       in: query
@@ -2351,6 +2394,13 @@ components:
       schema:
         type: string
         maxLength: 2048
+    ActivityTimelineReference:
+      name: timelineReference
+      in: query
+      description: Opaque protected reference that fixes asOfUtc for both Upcoming and History in one scope and filter sequence. It is mutually exclusive with cursor and does not grant access.
+      schema:
+        type: string
+        maxLength: 2048
     ActivityLimit:
       name: limit
       in: query
@@ -2448,7 +2498,13 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     ActivityFilterConflict:
-      description: The global activity query received both customerId and commercialGroupId. The scope selectors are mutually exclusive.
+      description: The activity query received mutually exclusive scope selectors or cursor/reference parameters. customerId and commercialGroupId, and cursor and timelineReference, cannot be supplied together.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ActivityCursorReferenceConflict:
+      description: The activity query supplied both cursor and timelineReference. Choose one continuation mechanism.
       content:
         application/problem+json:
           schema:
@@ -2760,7 +2816,7 @@ components:
           maxLength: 40
     ActivityType:
       type: string
-      enum: [VISIT, CALL]
+      enum: [VISIT, CALL, EMAIL, MEETING, MESSAGE]
     ActivityStatus:
       type: string
       enum: [PLANNED, COMPLETED, CANCELLED]
@@ -2773,6 +2829,7 @@ components:
       required:
         - id
         - customerId
+        - title
         - type
         - status
         - startsAtUtc
@@ -2781,6 +2838,7 @@ components:
         - summary
         - location
         - responsibleUserId
+        - responsibleUserDisplayName
         - contactIds
         - createdAtUtc
         - updatedAtUtc
@@ -2796,6 +2854,11 @@ components:
           type: string
           format: uuid
           description: The immutable Customer association.
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Required human-readable activity title.
         type:
           $ref: '#/components/schemas/ActivityType'
         status:
@@ -2819,6 +2882,9 @@ components:
           type: [string, 'null']
           format: uuid
           description: A current active member at assignment time; an inactive historical reference may remain.
+        responsibleUserDisplayName:
+          type: [string, 'null']
+          description: Resolved display label for the responsible user; null when no label can be resolved.
         contactIds:
           type: array
           maxItems: 100
@@ -2847,15 +2913,20 @@ components:
     CreateActivityRequest:
       type: object
       additionalProperties: false
-      required: [type, startsAtUtc]
+      required: [title, type, startsAtUtc]
       description: >-
-        Creates an Activity. Optional text and relationship fields may be
+        Creates an Activity. Title is required. Optional text and relationship fields may be
         omitted or sent as null; empty strings are valid for the optional text
-        fields and remain empty strings. The UI may suggest the current user,
-        but omission and null responsibleUserId persist no assignment. An
-        empty responsibleUserId is an invalid UUID, not an explicit clear.
-        New responsible-user and Contact references are validated server-side.
+        fields and remain empty strings. The UI preselects the authenticated
+        user only for a new draft; omission and null responsibleUserId persist
+        no assignment. An empty responsibleUserId is an invalid UUID, not an
+        explicit clear. New responsible-user and Contact references are
+        validated server-side.
       properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
         type:
           $ref: '#/components/schemas/ActivityType'
         status:
@@ -2890,8 +2961,11 @@ components:
     ActivityMergePatch:
       type: object
       additionalProperties: false
-      description: RFC 7396 merge patch. Omitted members are preserved; null clears optional members. customerId and identity fields are immutable, and type/status cannot be null.
+      description: RFC 7396 merge patch. Omitted members are preserved; null clears optional members. customerId and identity fields are immutable, and title, type and status cannot be null when supplied.
       properties:
+        title:
+          type: [string, 'null']
+          maxLength: 200
         type:
           $ref: '#/components/schemas/ActivityType'
         status:
@@ -2924,7 +2998,7 @@ components:
     ActivityTimelineResponse:
       type: object
       additionalProperties: false
-      required: [items, nextCursor, hasMore, asOfUtc, section]
+      required: [items, nextCursor, timelineReference, hasMore, asOfUtc, section]
       properties:
         items:
           type: array
@@ -2933,6 +3007,10 @@ components:
         nextCursor:
           type: [string, 'null']
           maxLength: 2048
+        timelineReference:
+          type: string
+          maxLength: 2048
+          description: Opaque protected scope/filter reference shared by Upcoming and History. It fixes asOfUtc for its bounded lifetime and does not grant access.
         hasMore:
           type: boolean
         asOfUtc:
@@ -2941,6 +3019,40 @@ components:
           description: Fixed server reference for this cursor sequence.
         section:
           $ref: '#/components/schemas/ActivitySection'
+    ActiveUserResponse:
+      type: object
+      additionalProperties: false
+      required: [id, displayName, email]
+      properties:
+        id:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+          maxLength: 200
+        email:
+          type: string
+          format: email
+          maxLength: 320
+    ActiveUserListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, totalCount]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActiveUserResponse'
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        totalCount:
+          type: integer
+          minimum: 0
     CustomerListResponse:
       type: object
       additionalProperties: false

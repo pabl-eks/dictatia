@@ -23,6 +23,134 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Dictatia.Api.Activities.Domain.Activity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ConcurrencyToken")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CreatedByIntegrationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CustomerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("EndsAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Location")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(20000)
+                        .HasColumnType("character varying(20000)");
+
+                    b.Property<Guid?>("ResponsibleUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("StartsAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Summary")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UpdatedByIntegrationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("UpdatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasAlternateKey("Id", "CustomerId")
+                        .HasName("AK_Activities_Id_CustomerId");
+
+                    b.HasIndex("CreatedByIntegrationId");
+
+                    b.HasIndex("CreatedByUserId");
+
+                    b.HasIndex("ResponsibleUserId");
+
+                    b.HasIndex("StartsAtUtc")
+                        .HasDatabaseName("IX_Activities_StartsAtUtc");
+
+                    b.HasIndex("Status")
+                        .HasDatabaseName("IX_Activities_Status");
+
+                    b.HasIndex("UpdatedByIntegrationId");
+
+                    b.HasIndex("UpdatedByUserId");
+
+                    b.HasIndex("CustomerId", "StartsAtUtc", "Id")
+                        .HasDatabaseName("IX_Activities_CustomerTimeline");
+
+                    b.ToTable("Activities", "dictatia", t =>
+                        {
+                            t.HasCheckConstraint("CK_Activities_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
+
+                            t.HasCheckConstraint("CK_Activities_EndsAtAfterStart", "\"EndsAtUtc\" IS NULL OR \"EndsAtUtc\" >= \"StartsAtUtc\"");
+
+                            t.HasCheckConstraint("CK_Activities_Status", "\"Status\" IN ('PLANNED', 'COMPLETED', 'CANCELLED')");
+
+                            t.HasCheckConstraint("CK_Activities_Type", "\"Type\" IN ('VISIT', 'CALL', 'EMAIL', 'MEETING', 'MESSAGE')");
+
+                            t.HasCheckConstraint("CK_Activities_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
+                        });
+                });
+
+            modelBuilder.Entity("Dictatia.Api.Activities.Domain.ActivityContact", b =>
+                {
+                    b.Property<Guid>("ActivityId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ContactId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CustomerId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("ActivityId", "ContactId");
+
+                    b.HasIndex("ContactId")
+                        .HasDatabaseName("IX_ActivityContacts_ContactId");
+
+                    b.HasIndex("ActivityId", "CustomerId");
+
+                    b.HasIndex("ContactId", "CustomerId");
+
+                    b.ToTable("ActivityContacts", "dictatia");
+                });
+
             modelBuilder.Entity("Dictatia.Api.Contacts.Domain.Contact", b =>
                 {
                     b.Property<Guid>("Id")
@@ -72,6 +200,9 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasAlternateKey("Id", "CustomerId")
+                        .HasName("AK_Contacts_Id_CustomerId");
 
                     b.HasIndex("CreatedByIntegrationId");
 
@@ -1029,6 +1160,57 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                     b.ToTable("AspNetUserTokens", "dictatia");
                 });
 
+            modelBuilder.Entity("Dictatia.Api.Activities.Domain.Activity", b =>
+                {
+                    b.HasOne("Dictatia.Api.Identity.Domain.Integration", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedByIntegrationId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Dictatia.Api.Identity.Domain.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Dictatia.Api.Customers.Domain.Customer", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Dictatia.Api.Identity.Domain.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("ResponsibleUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Dictatia.Api.Identity.Domain.Integration", null)
+                        .WithMany()
+                        .HasForeignKey("UpdatedByIntegrationId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Dictatia.Api.Identity.Domain.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UpdatedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("Dictatia.Api.Activities.Domain.ActivityContact", b =>
+                {
+                    b.HasOne("Dictatia.Api.Activities.Domain.Activity", null)
+                        .WithMany("Contacts")
+                        .HasForeignKey("ActivityId", "CustomerId")
+                        .HasPrincipalKey("Id", "CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Dictatia.Api.Contacts.Domain.Contact", null)
+                        .WithMany()
+                        .HasForeignKey("ContactId", "CustomerId")
+                        .HasPrincipalKey("Id", "CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Dictatia.Api.Contacts.Domain.Contact", b =>
                 {
                     b.HasOne("Dictatia.Api.Identity.Domain.Integration", null)
@@ -1245,6 +1427,11 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Dictatia.Api.Activities.Domain.Activity", b =>
+                {
+                    b.Navigation("Contacts");
                 });
 
             modelBuilder.Entity("Dictatia.Api.Customers.Domain.Customer", b =>

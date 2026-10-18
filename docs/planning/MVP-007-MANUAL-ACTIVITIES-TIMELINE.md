@@ -1,6 +1,6 @@
 # MVP-007 - Manual Activities and Timeline
 
-**Status:** `READY - approved for implementation; runtime not implemented`
+**Status:** `READY - Slice 4 PWA implemented; final release review pending`
 **Scope:** MVP-007 only
 **Depends on:** MVP-006 Shared Contacts (`DONE`)
 **Owner module:** Activities, with narrow Customers and Contacts application contracts
@@ -8,10 +8,14 @@
 
 This document consolidates the approved functional and contract decisions for
 manual commercial activities and the cross-customer timeline. The explicit
-human approval of the transition moves MVP-007 to `READY`; it does not
-implement endpoints, create a migration or make runtime paths available. The
-authoritative OpenAPI document stages the reviewed contract; those paths remain
-unavailable until runtime implementation and contract/runtime reconciliation.
+human approval of the transition moves MVP-007 to `READY`. The explicit Slice
+1, Slice 2 and Slice 3 implementation tasks have now added the domain,
+persistence, nested CRUD/security and read-only timeline query foundation,
+including the protected shared `timelineReference` anchor. Slice 4 now adds
+the shared Activities timeline and forms to the PWA, plus the active-member
+responsible-user catalogue endpoint. Final runtime/contract reconciliation,
+full validation and manual release review remain pending; MVP-007.1 is not
+included.
 
 ## 1. Planning evidence and governance
 
@@ -33,12 +37,13 @@ frontend framework.
 
 The following 24 decisions are consolidated from the approved MVP-007
 definition rounds. They are the functional baseline. Additional approved
-transport and policy decisions D25-D31 are recorded below.
+transport and policy decisions D25-D35 are recorded below.
 
 ### D-01 - One Activity entity
 
-Visits and calls use one `Activity` entity with a `type` value of `VISIT` or
-`CALL`. Separate Visit and Call tables are not introduced.
+Visits, calls, emails, meetings and messages use one `Activity` entity with a
+`type` value of `VISIT`, `CALL`, `EMAIL`, `MEETING` or `MESSAGE`. Separate
+tables are not introduced.
 
 ### D-02 - Opaque identity
 
@@ -57,7 +62,8 @@ attribution or responsibility data, not ownership or visibility boundaries.
 
 ### D-05 - Activity types
 
-The only activity types in MVP-007 are `VISIT` and `CALL`.
+The approved activity types are `VISIT`, `CALL`, `EMAIL`, `MEETING` and
+`MESSAGE`. They share the same API and persistence model.
 
 ### D-06 - Activity states
 
@@ -108,13 +114,13 @@ a customer address, map, geocoding or a location provider.
 
 ### D-15 - Optional responsible user
 
-The responsible user is optional and persisted as nullable. The UI may suggest
-the current user in a new draft, but that suggestion is not a server default.
-On create, omission and explicit `null` both leave the persisted value empty;
-an explicit UUID assigns an active workspace member. On merge patch, omission
-preserves the current value, `null` clears it and a UUID replaces it only when
-the target member is active. If a responsible user is later deactivated, the
-historical reference remains and can be reassigned.
+The responsible user is optional and persisted as nullable. A new draft
+preselects the authenticated user ID, while the server remains the authority
+and accepts an explicit `null`. Editing an existing Activity preserves its
+responsible user until the user changes it. On merge patch, omission preserves
+the current value, `null` clears it and a UUID replaces it only when the target
+member is active. If a responsible user is later deactivated, the historical
+reference remains and can be reassigned.
 
 ### D-16 - Multiple same-customer contacts
 
@@ -178,11 +184,15 @@ passes without automatic state mutation.
 ### D-24 - Integrated editing and navigation protection
 
 Create and edit forms are integrated into the timeline cards or Activities
-tab, not separate edit pages. The existing central navigation guard protects
-section, Customer, Group and filter changes from the moment a form is opened,
-preserves drafts when navigation is cancelled, blocks navigation during a
-pending mutation and uses a custom accessible confirmation rather than a
-native browser dialog.
+tab, not separate edit pages. Activity creation uses the central strict
+navigation lock from the moment the clean form opens until a successful save or
+explicit Cancel; it disables route, Customer, Group, filter, menu and history
+navigation without opening a discard dialog. Activity editing retains the
+existing dirty-draft confirmation, while any pending mutation blocks all
+navigation. All confirmations are custom accessible dialogs, never native
+browser dialogs. The browser cannot prevent a user from closing the tab or
+typing a new URL; `beforeunload` remains the last-resort protection where
+applicable.
 
 ### D-25 - Text bounds and patch semantics
 
@@ -197,12 +207,15 @@ text field. The limits are explicit `maxLength` constraints in OpenAPI.
 
 ### D-26 - Responsible-user assignment
 
-The UI suggests the current active user for convenience, but the API keeps the
-assignment nullable. New assignments and replacements must target an active
-member. Existing historical references to inactive members remain visible and
-can be cleared or replaced. The omitted/null semantics are those defined in
-D-15 and are identical for cookie and Bearer callers; an empty string is an
-invalid UUID and is not treated as an explicit clear.
+The UI preselects the current authenticated user only for a new draft, but the
+API keeps the assignment nullable and edits preserve existing values. New
+assignments and replacements must target an active member. Historical
+references are resolved to a display name through a least-privilege lookup
+for the IDs referenced by accessible Activities; an unresolved value is shown
+as `Unknown user`, never as a UUID. Existing historical references can be
+cleared or replaced. The omitted/null semantics are those defined in D-15 and
+are identical for cookie and Bearer callers; an empty string is an invalid UUID
+and is not treated as an explicit clear.
 
 ### D-27 - Activity mutation permissions and deletion
 
@@ -247,6 +260,64 @@ Conflict` with RFC 9457 Problem Details and the stable code
 resource-state conflicts, distinct from `422` input validation errors. No
 Activity links are silently cleared or cascaded.
 
+### D-32 - Shared timeline reference
+
+Each successful timeline response returns an opaque protected
+`timelineReference` (bounded to 2,048 characters), including the first page and cursor continuations. When
+neither a cursor nor a reference is supplied, the server creates a new
+reference with a bounded 30-minute lifetime and fixes `asOfUtc` for that
+scope and normalized filter set. A client may reuse the same reference for
+Upcoming and History; the reference is deliberately not bound to a section.
+It is bound to Customer/Group scope and the type, status and date filters.
+Each section still has an independent cursor. `cursor` and
+`timelineReference` are mutually exclusive and produce the stable
+`activity_cursor_reference_conflict` `400` Problem Details response. Invalid,
+tampered, truncated, context-mismatched or expired references are generic
+`422` validation errors. Possessing a reference never bypasses authentication,
+active-membership or integration-scope checks.
+
+### D-33 - Required Activity title
+
+Every new Activity requires a trimmed, non-blank `title` of at most 200
+characters. It is the primary identifier shown on cards and appears first in
+create and edit forms. Existing rows are backfilled deterministically from
+their type and UTC start (`TYPE — yyyy-MM-dd HH:mm UTC`) before the column is
+made non-null; the migration does not overwrite other fields.
+
+### D-34 - Creation UX and searchable selectors
+
+Business-entity creation forms use the central strict creation lock, including
+Customers, Contacts, Addresses, Commercial Groups and Activities. Invitations,
+Users and Integrations remain administration workflows: their mutation state
+blocks duplicate submits and preserves errors, while their existing admin
+navigation behavior is unchanged. Activity selectors use the shared accessible
+combobox pattern. Static enums are filtered locally; customer, Contact and
+responsible-user catalogues use authorized paged endpoints and load every page
+needed to avoid silently hiding options. Typing uses the same endpoints' bounded
+server-side `q` search with debounce, pagination and stale-response guards;
+selected values remain available when they fall outside the current result page.
+The initial full-catalogue load remains a documented trade-off, while the
+interactive search path avoids limiting users to the first 100 options.
+
+### D-35 - Activity types and duration UX
+
+`VISIT`, `CALL` and `MEETING` expose a required start and an optional duration
+editor in the PWA. `EMAIL` and `MESSAGE` are point-in-time activities and do
+not require a duration. The API and database persist only `startsAtUtc` and
+nullable `endsAtUtc`; duration is derived from those UTC instants and is not a
+wire or persistence field. A duration change recalculates the end from the
+start, while editing non-temporal fields preserves the exact existing end
+instant, including sub-minute precision. Clearing duration sends a null end.
+
+New creation forms start without a selected type. Until the user manually
+selects a status, `VISIT`/`CALL`/`MEETING` suggest `PLANNED` and
+`EMAIL`/`MESSAGE` suggest `COMPLETED`; editing never applies this suggestion.
+Completing a new elapsed activity without a duration proposes elapsed time to
+the current instant. A future start leaves duration empty and reports a clear
+validation message; email and message activities never receive this proposal.
+The backend accepts every status/type combination and remains the final
+validation authority.
+
 ## 3. Approved Activity model
 
 The domain model contains only fields required by the approved behavior:
@@ -255,27 +326,31 @@ The domain model contains only fields required by the approved behavior:
 |---|---|
 | `id` | Server-generated UUID |
 | `customerId` | Required and immutable UUID |
-| `type` | `VISIT` or `CALL` |
+| `title` | Required trimmed text, maximum 200 characters |
+| `type` | `VISIT`, `CALL`, `EMAIL`, `MEETING` or `MESSAGE` |
 | `status` | `PLANNED`, `COMPLETED` or `CANCELLED` |
 | `startsAtUtc` | Required UTC instant |
 | `endsAtUtc` | Nullable UTC instant, not before start |
 | `notes` | Nullable text, maximum 20,000 characters |
 | `summary` | Nullable text, maximum 2,000 characters |
 | `location` | Nullable text, maximum 500 characters |
-| `responsibleUserId` | Nullable active-member reference; historical values remain after deactivation |
+| `responsibleUserId` | Nullable active-member reference; historical values remain after deactivation and resolve to a display label |
 | attribution | Existing actor-XOR creator/modifier fields |
 | `createdAtUtc` / `updatedAtUtc` | Server-generated UTC timestamps |
 | `concurrencyToken` | Opaque strong-concurrency token |
 
 `ActivityContact(ActivityId, ContactId)` is the only additional relationship
-required for the approved multiple-contact behavior. It has a duplicate-
-preventing composite key and references Contacts restrictively.
+required for the approved multiple-contact behavior. The join row also stores
+the non-public `CustomerId` integrity discriminator. Its duplicate-preventing
+primary key remains `(ActivityId, ContactId)`, while composite foreign keys
+`(ActivityId, CustomerId)` and `(ContactId, CustomerId)` bind both references
+to the same Customer.
 
 ## 4. Reviewed contract staged for implementation
 
-The following paths are approved and staged in the authoritative OpenAPI
-document. They remain unavailable at runtime until MVP-007 is implemented and
-the generated contract is reconciled:
+The following paths are approved in the authoritative OpenAPI document. The
+read-only timeline paths, nested CRUD/detail paths and active-user catalogue
+are runtime-implemented; the PWA consumes these same versioned operations.
 
 ```text
 GET    /api/v1/activities
@@ -284,6 +359,7 @@ POST   /api/v1/customers/{customerId}/activities
 GET    /api/v1/customers/{customerId}/activities/{activityId}
 PATCH  /api/v1/customers/{customerId}/activities/{activityId}
 DELETE /api/v1/customers/{customerId}/activities/{activityId}
+GET    /api/v1/users/active
 ```
 
 The global GET is read-only. Creation from the global UI selects a Customer
@@ -301,6 +377,7 @@ fromUtc
 toUtc
 section=upcoming|history
 cursor
+timelineReference
 limit
 ```
 
@@ -310,10 +387,12 @@ both returns `400 Bad Request` with a stable RFC 9457 validation problem. The
 Customer-nested endpoint derives its scope from the parent identifier and does
 not permit a conflicting filter.
 
-A successful list response should contain `items`, `nextCursor`, `hasMore`
-and the server `asOfUtc` reference. Each section has its own cursor. The
-cursor is opaque and binds section, filters, `asOfUtc` and the last ordering
-tuple; no generic cursor framework is required.
+A successful list response contains `items`, `nextCursor`,
+`timelineReference`, `hasMore`, `asOfUtc` and `section`. The same protected
+reference can initialize either section, while each section has its own
+opaque cursor. A cursor continuation returns the same reference and binds
+section, filters, `asOfUtc` and the last ordering tuple; no generic cursor
+framework is required. References expire after 30 minutes.
 
 Mutation headers and responses follow existing API conventions:
 
@@ -328,11 +407,13 @@ Mutation headers and responses follow existing API conventions:
 - RFC 9457 responses for `401`, `403`, `404`, `409`, `412`, `422`, `428` and
   `429` as applicable.
 
-Stable conflict codes are `idempotency_conflict`, `customer_has_activities`
-and `contact_has_activities`. Invalid assignees, foreign Contacts, malformed
-filters and invalid cursor context are `422` validation errors. The global
-filter conflict (`customerId` plus `commercialGroupId`) is the documented
-`400` validation problem.
+Stable conflict codes are `idempotency_conflict`, `customer_has_activities`,
+`contact_has_activities` and `activity_cursor_reference_conflict`. Invalid
+assignees, foreign Contacts, malformed filters and invalid cursor/reference
+context are `422` validation errors. The global filter conflict
+(`customerId` plus `commercialGroupId`) and the mutually exclusive
+`cursor`/`timelineReference` combination are documented `400` validation
+problems.
 
 ## 5. Authorization and integrity baseline
 
@@ -358,10 +439,20 @@ Activities are owned by the Activities module. Customer and Contact existence
 and access use narrow application contracts; Activities does not reach into
 another module's `DbSet` or UI state.
 
+`GET /api/v1/users/active` is the minimal responsible-user catalogue. Active
+cookie members may read it, and Bearer callers require `activities.read`;
+`activities.write` alone does not imply read access. It returns only active
+workspace users with identifier, display name and email. Activity responses
+also resolve only the responsible IDs referenced by the returned Activities
+through an authorized, least-privilege lookup that includes retained inactive
+user rows. During loading the UI uses a neutral placeholder; an unresolved
+value is displayed as `Unknown user`, never as a UUID, and is never silently
+reassigned.
+
 ## 6. Timeline and PWA behavior
 
-The main navigation gains an `Activities` entry only when the increment is
-implemented. The same timeline component is parameterized by scope:
+The main navigation includes an `Activities` entry. The same timeline component
+is parameterized by scope:
 
 - global scope identifies the Customer on every card;
 - Group scope shows the current Group filter and Customer on every card;
@@ -374,10 +465,12 @@ Appending a page never duplicates an existing UUID. Changing scope, filters,
 Customer, Group or section clears both loaded sequences and starts fresh
 cursors.
 
-Cards show type, status, local date/time, Customer where relevant, Summary or
-an excerpt of Notes, responsible user when present, linked Contacts and an
-overdue indicator. Expanding a card reveals full Notes and Summary without
-creating a separate edit page.
+Cards show the required Title as the primary label, plus a type-specific
+Lucide icon, status, local date/time, Customer where relevant, Summary or an
+excerpt of Notes, responsible user when present, linked Contacts and an
+overdue indicator. A duration is shown only when both instants exist.
+Expanding a card reveals full Notes and Summary without creating a separate
+edit page.
 
 The create form uses the existing Contacts form patterns. From a Customer
 scope the Customer is fixed; from global or Group scope a Customer is selected
@@ -386,23 +479,62 @@ Customer association.
 
 The form protects all exits using the existing central navigation mechanism:
 tab changes, Customer and Group selection, filter changes, list navigation,
-logout and other actions that would unmount the draft. A pending save blocks
-navigation until completion. No native `alert` or `confirm` is introduced.
+logout and other actions that would unmount the draft. Activity creation is
+strictly locked from opening (even while clean) until a successful save or an
+explicit Cancel; controls are disabled and no discard dialog is opened for
+blocked navigation. Activity editing retains the dirty-draft confirmation.
+A pending save blocks navigation and cancellation until the mutation reaches
+a safe state. No native `alert` or `confirm` is introduced.
+
+All MVP-007 entity creation and editing forms use the shared frontend
+`EntityFormDialog` pattern also used by Customers, Addresses, Contacts and
+Commercial Groups. It provides the centered responsive overlay, `sm`/`md`/`lg`
+variants, body scroll lock, an internally scrollable form body with visible
+actions, initial focus, keyboard trapping, focus restoration and Escape
+handling. `ConfirmationDialog` is the single higher-priority layer for dirty
+discard decisions. Creation remains strictly locked from opening; clean edits
+may close, dirty edits require confirmation and pending mutations block close
+and navigation. This is a UI convention only and does not change Activity API,
+persistence or authorization behavior.
+
+When a new `VISIT`, `CALL` or `MEETING` transitions to `COMPLETED` with no
+duration, the UI proposes elapsed time to the current instant if it is not
+before the start; an existing end value is preserved exactly. A future start
+leaves the duration/end blank and shows a clear validation message. `EMAIL` and
+`MESSAGE` never receive a duration proposal. The server remains free of
+automatic completion behavior.
+
+The PWA edits `datetime-local` values in the browser's local time zone and
+persists UTC instants. The browser's default interpretation is used for the
+ambiguous repeated hour at a daylight-saving transition; `datetime-local`
+cannot select between the two occurrences. A local time that does not exist in
+a daylight-saving gap is rejected when the browser round-trip detects it.
 
 ## 7. Persistence and migration proposal
 
 The additive migration should create, in dependency order:
 
-1. `Activities` with bounded fields, UUID key, timestamps, attribution and
-   concurrency token;
+1. `Activities` with the required bounded `Title` (maximum 200 characters),
+   UUID key, timestamps, attribution and concurrency token. Existing rows are
+   deterministically backfilled from `Type` and `StartsAtUtc` before the
+   column becomes non-null;
 2. restrictive Customer foreign key and indexes for timeline ordering;
-3. `ActivityContacts` with a composite key and restrictive Contact foreign
-   key;
+3. `ActivityContacts` with its duplicate-preventing composite key, technical
+   CustomerId discriminator and restrictive composite foreign keys to both
+   Activity and Contact ownership keys;
 4. indexes for Customer, Contact, type, status and start time.
 
-No direct Activity-to-CommercialGroup foreign key, denormalized group ID or
-automatic data backfill is introduced. A reverse migration removes only the
-new tables and indexes in dependency order.
+The incremental `ActivityTypes` migration expands the existing PostgreSQL type
+check constraint to the five approved values without changing existing rows or
+adding a duration column.
+
+No direct Activity-to-CommercialGroup foreign key or automatic data backfill is
+introduced. CustomerId on `ActivityContacts` is an integrity discriminator,
+not a public relationship or a second Activity ownership model. The composite
+foreign keys use restrictive/no-action deletion and update behavior: a direct
+CustomerId change on an Activity or Contact referenced by a link is rejected.
+A reverse migration removes only the new tables, constraints and indexes in
+dependency order.
 
 ## 8. Implementation plan by vertical slice
 
@@ -451,7 +583,31 @@ Customers or Contacts `DbSet` from Activities. The slice finishes only when
 module boundaries, migration `Up`/`Down`, indexes and rollback behavior are
 verified against PostgreSQL and no runtime endpoint is exposed prematurely.
 
+**Implementation record (2026-10-17):** Slice 1 is implemented in the
+Activities domain and Identity persistence boundary. `Activity` and
+`ActivityContact` enforce the approved value bounds, UTC instants, immutable
+Customer identity, reversible type/status values, actor-XOR attribution and
+duplicate-safe association identity. `ActivityContact.CustomerId` is a
+technical discriminator. `DictatiaDbContext` maps composite alternate keys
+and restrictive composite foreign keys so PostgreSQL, rather than
+caller-supplied IDs alone, is the final cross-customer integrity authority.
+Direct updates to the CustomerId of a referenced Activity or Contact are
+rejected by the restrictive composite keys. Migration
+`20261017085941_ManualActivitiesFoundation` is additive and reversible.
+Activities does not query Customers or Contacts `DbSet`s. Unit and PostgreSQL
+integration tests cover the domain limits, migration upgrade, persistence,
+duplicate and missing references, direct SQL and EF cross-customer rejection,
+restrictive deletion and update behavior, optimistic concurrency and
+concurrent association/reference changes. No HTTP endpoint, authorization
+handler, idempotency operation or frontend path is runtime available in this
+slice.
+
 ### Slice 2 - CRUD, references and security
+
+**Status:** Implemented; pending human review. The nested create, detail,
+update and delete operations are runtime-available. The two collection GET
+operations were intentionally deferred to Slice 3 and are now implemented by
+the timeline query foundation described below.
 
 **Objective:** deliver the complete nested Activity lifecycle with shared
 authorization, idempotent creation and optimistic concurrency.
@@ -465,7 +621,7 @@ Bearer-vs-cookie precedence.
 
 **Endpoints and schemas:**
 
-- `GET|POST /api/v1/customers/{customerId}/activities`;
+- `POST /api/v1/customers/{customerId}/activities`;
 - `GET|PATCH|DELETE /api/v1/customers/{customerId}/activities/{activityId}`;
 - `CreateActivityRequest`, `ActivityMergePatch` and `Activity`;
 - `Idempotency-Key` for POST, `ETag` on reads/mutations and required
@@ -495,6 +651,23 @@ creator attribution. The slice finishes when all nested lifecycle paths pass
 the contract and PostgreSQL integration matrix without exposing PII or SQL
 constraint text.
 
+**Implementation record:** `Activities/Application/ActivityService.cs` owns
+the transaction boundary, contact-reference validation and idempotent create;
+`Activities/Api/ActivityEndpoints.cs` maps cookie and Bearer authorization,
+CSRF, Problem Details and strong ETags. Activity references reuse the existing
+Customers idempotency operation store with the `activity.create` operation
+scope. Composite `ActivityContact` foreign keys remain the final
+cross-customer integrity guarantee. Customer and Contact deletion checks now
+return `customer_has_activities` and `contact_has_activities` without
+cascading links. Runtime OpenAPI metadata is reconciled for the implemented
+mutation/detail and collection GET operations. Activity scalar and
+Contact-association changes share
+the same persisted `ConcurrencyToken`: contact-only replacements rotate the
+strong ETag in the Activity transaction, and stale updates or deletes are
+rejected without partial changes. PostgreSQL integration coverage exercises
+exclusive replacement, concurrent Member updates, scalar/contact ordering and
+stale mixed-patch atomicity.
+
 ### Slice 3 - Timeline queries and cursor consistency
 
 **Objective:** expose one reusable query implementation for global, Customer
@@ -503,8 +676,9 @@ and current Commercial Group timelines with deterministic incremental loading.
 **Scope and affected modules:** add `Activities/Application/ActivityQueryService.cs`
 and query contracts; implement the read-only global route and the nested
 Customer list route using one query pipeline. Add filters for type, status and
-UTC date range, Upcoming/History classification, fixed server `asOfUtc`,
-opaque query-bound keyset cursors and stable UUID tie-break ordering.
+UTC date range, Upcoming/History classification, a protected shared
+`timelineReference`, opaque query-bound keyset cursors and stable UUID
+tie-break ordering.
 
 **Endpoints and schemas:**
 
@@ -512,7 +686,8 @@ opaque query-bound keyset cursors and stable UUID tie-break ordering.
   `commercialGroupId`;
 - `GET /api/v1/customers/{customerId}/activities` with equivalent timeline
   semantics;
-- `ActivityTimelineResponse`, `ActivitySection` and cursor/filter parameters.
+- `ActivityTimelineResponse` with `timelineReference`, `ActivitySection` and
+  cursor/filter parameters.
 
 **Dependencies:** Slices 1-2, indexed Activity/Contact/Customer data and the
 Commercial Group membership application contract; no Activity-to-Group FK.
@@ -523,35 +698,56 @@ not before `asOfUtc`; History contains all other records, including overdue
 planned Activities. Ordering is deterministic, each section has independent
 cursors, and cursor reuse with changed scope/filter/section is rejected.
 Concurrent inserts, deletes, status/date/group changes are documented as
-limited consistency; explicit refresh starts a new sequence.
+limited consistency; explicit refresh starts a new sequence. A shared
+reference can initialize both sections while section cursors remain
+independent.
 
 **Tests and validation:** query unit tests for filter exclusion, classification
 and ordering; PostgreSQL pagination and index tests; global/customer/group
 object-authorization and empty-state tests; cursor tamper/context mismatch,
 late-response and duplicate-prevention tests; concurrent mutation tests;
-Redocly and contract/runtime comparison checks (runtime comparison remains
-blocked until this slice is implemented).
+Redocly and contract/runtime comparison checks; runtime comparison is now
+covered for the implemented query and mutation/detail subset.
 
 **Risks and finish condition:** keyset cursor encoding must remain opaque and
 must not leak persistence details. The slice finishes when both endpoints use
 the same query semantics and all cursor, scope and concurrent-change tests are
 green.
 
-### Slice 4 - Activities PWA experience
+**Implementation record:** `Activities/Application/ActivityQueryService.cs`
+executes both timeline routes through one PostgreSQL query pipeline. It applies
+Customer and current Commercial Group scope filters, type/status/date filters,
+Upcoming/History classification and keyset predicates before materialization.
+Cursors and timeline references are versioned, query-bound and protected with
+separate ASP.NET Data Protection purposes. A reference carries the fixed
+`asOfUtc`, normalized scope/filters and a bounded 30-minute expiry; it is not
+bound to a section. Cursors carry the reference and their last
+`(StartsAtUtc, Id)` position. The response fetches at most `limit + 1` rows,
+never uses OFFSET, and returns an opaque continuation cursor when more rows
+exist. Independent section cursors remain separate, while requests using one
+reference preserve the same `asOfUtc` across Upcoming and History. Invalid,
+tampered, context-mismatched and expired references are generic validation
+errors; authentication and scope checks run on every request. No migration or
+new index was needed:
+the existing Activity `(CustomerId, StartsAtUtc, Id)`, `StartsAtUtc` and status
+indexes, together with the Commercial Group customer index, support the
+bounded predicates without materializing the collection or introducing an
+Activity-to-Group relation.
+
+### Slice 4 - Activities PWA experience (implemented; release review pending)
 
 **Objective:** make the approved Activity lifecycle and timeline usable from
 the same API without introducing a second business path or navigation model.
 
-**Scope and affected modules:** extend `src/frontend/src/App.tsx` and
-`styles.css` with the main Activities entry, Customer Activities tab,
-reusable timeline/cards, integrated create/edit forms, filters and independent
-Upcoming/History infinite loading. Reuse `apiFetch`, existing custom dialogs,
-central navigation guards, focus management, local/UTC conversion and shared
-icon/accessibility conventions.
+**Scope and affected modules:** `src/frontend/src/Activities.tsx` provides the
+shared timeline/cards and integrated create/edit/delete forms; `App.tsx` and
+`styles.css` add the main Activities entry, Customer Activities tab, filters
+and independent Upcoming/History loading. It reuses the existing navigation,
+CSRF/ETag/idempotency, focus and icon/accessibility conventions.
 
-**Endpoints and schemas:** consume only the staged/runtime-reconciled global
-and nested Activity routes plus the Activity schemas; the browser sends opaque
-IDs, ETags, If-Match, CSRF and Idempotency-Key headers and never performs
+**Endpoints and schemas:** consume only the runtime-reconciled global and
+nested Activity routes plus `GET /api/v1/users/active`; the browser sends
+opaque IDs, ETags, If-Match, CSRF and Idempotency-Key headers and never performs
 authorization decisions locally.
 
 **Dependencies:** Slices 2-3, existing Customers/Contacts/Groups UI and
@@ -565,17 +761,18 @@ the correct draft and route. Changing scope, filters or customer resets both
 cursor sequences; pending saves block navigation and late responses cannot
 overwrite another Customer's Activity.
 
-**Tests and validation:** React Testing Library/Vitest coverage for all scopes,
-both sections, filters, cursor append/reset, duplicate submits, stale ETags,
-reference conflicts, navigation cancellation/confirmation, keyboard/focus
-behavior, local/UTC conversion and late responses; `npm run lint`, `npm test`
-and `npm run build`; responsive manual demo with fictional data.
+**Tests and validation:** focused React Testing Library/Vitest coverage covers
+the shared timeline reference, independent cursor loading, activity creation,
+type/date handling and navigation protection; the remaining release matrix
+must also run `npm run lint`, `npm test`, `npm run build`, backend/contract
+checks and a responsive manual demo with fictional data.
 
-**Risks and finish condition:** the primary risk is draft or response
-contamination between Customer routes. The slice finishes when frontend tests,
-accessibility checks, backend contract checks and manual responsive verification
-pass without changing Customers, Contacts, Addresses or Commercial Groups
-behavior.
+**Implementation record:** the PWA code and focused regression tests are
+implemented on the feature branch. The primary remaining risk is draft or
+response contamination between Customer routes; release acceptance still
+requires the full backend/integration/contract/frontend matrix and manual
+responsive verification without changing Customers, Contacts, Addresses or
+Commercial Groups behavior.
 
 ### Cross-slice release gate
 
@@ -588,59 +785,74 @@ summaries or Dashboard/Home Overview.
 
 ## 9. Approved acceptance criteria
 
-These criteria are the review target for implementation; they are not runtime
-claims today.
+These criteria are the approved release-review target. Slices 1-4 now provide
+the corresponding runtime and PWA paths; the final gate still requires the
+documented contract comparison, full checks and human review before `DONE`.
 
 1. Active Admins and Members can create, list, retrieve, update and delete
-   manual `VISIT` and `CALL` activities according to the approved deletion
-   matrix.
+   manual `VISIT`, `CALL`, `EMAIL`, `MEETING` and `MESSAGE` activities
+   according to the approved deletion matrix.
 2. A second active Member sees and updates an Activity created by the first.
 3. Type and status values are bounded, and all approved status transitions are
    reversible.
-4. `startsAtUtc` is required; `endsAtUtc`, when present, is not earlier than
+4. The PWA derives optional duration from UTC start/end instants for
+   VISIT/CALL/MEETING, treats EMAIL/MESSAGE as point-in-time activities,
+   preserves exact existing ends on non-temporal edits and adds no duration
+   field to the API or database.
+5. `title` is required, trimmed, non-blank and at most 200 characters; it is
+   visible as the primary Activity label and existing rows receive a
+   deterministic migration title.
+6. `startsAtUtc` is required; `endsAtUtc`, when present, is not earlier than
    the start; past and future dates are accepted.
-5. UTC persistence and local browser editing handle daylight-saving,
+7. UTC persistence and local browser editing handle daylight-saving,
    ambiguous and non-existent local times without changing the stored instant.
-6. Activities may be created with empty Notes and Summary; no Description or
+8. Activities may be created with empty Notes and Summary; no Description or
    Result field exists.
-7. Notes, Summary and Location enforce maxima of 20,000, 2,000 and 500
+9. Notes, Summary and Location enforce maxima of 20,000, 2,000 and 500
    characters respectively, with the approved omitted/null/empty semantics.
-8. Responsible users are nullable; the UI may suggest the current user, and
-   new assignments require an active member while inactive historical values
-   remain valid.
-9. Multiple Contacts can be attached only when every Contact belongs to the
+10. Responsible users are nullable; creation preselects the authenticated user,
+   editing preserves the existing value, and new assignments require an active
+   member while inactive historical values resolve to a display name.
+11. Multiple Contacts can be attached only when every Contact belongs to the
    Activity's Customer; invalid references produce no partial write.
-10. Global, Group and Customer timelines use the same reusable component and
+12. Global, Group and Customer timelines use the same reusable component and
     reflect current Customer-to-Group membership.
-11. Upcoming and History classify activities using the server reference
+13. Upcoming and History classify activities using the server reference
     instant; overdue planned activities remain planned and are visibly marked.
-12. Upcoming ordering is ascending and History ordering is descending, each
+14. Upcoming ordering is ascending and History ordering is descending, each
     with a UUID tie-break.
-13. Each section supports bounded independent cursor loading, retry, end state,
+15. Each section supports bounded independent cursor loading, retry, end state,
     duplicate prevention and stale-response isolation.
-14. Changing filters, Customer, Group or section resets cursors and loaded
+16. Changing filters, Customer, Group or section resets cursors and loaded
     state without leaking another scope's activities.
-15. Cursor sequences retain a fixed server `asOfUtc` reference per sequence,
-    are opaque and query-bound, and document limited (not snapshot) behavior
-    under concurrent inserts, deletes and mutations.
-16. POST creation is actor-isolated and idempotent; an equivalent replay does
+17. Timeline references retain a fixed server `asOfUtc` across both sections
+    for the same scope and normalized filters, expire after a bounded lifetime,
+    are opaque and query-bound, and do not grant access.
+18. Cursor sequences remain independent per section, retain the shared
+    reference and last ordering key, and document limited (not snapshot)
+    behavior under concurrent inserts, deletes and mutations.
+19. POST creation is actor-isolated and idempotent; an equivalent replay does
     not create a duplicate and a conflicting fingerprint returns `409`.
-17. PATCH and DELETE require the current strong ETag and reject missing or
+20. PATCH and DELETE require the current strong ETag and reject missing or
     stale tags without side effects.
-18. Cookie mutations require CSRF; Bearer read and write scopes remain
+21. Cookie mutations require CSRF; Bearer read and write scopes remain
     independent; inactive, anonymous and insufficient callers are denied.
-19. Customer and Contact protected-reference rules return `409` with
+22. Customer and Contact protected-reference rules return `409` with
     `customer_has_activities` or `contact_has_activities` and prevent silent
     cascades or orphaned Activity links.
-20. Creator, modifier and responsible-user attribution is retained without
+23. Creator, modifier and responsible-user attribution is retained without
     becoming an authorization boundary.
-21. The PWA provides integrated creation/editing, accessible expandable cards,
-    responsive layouts, navigation guards and custom deletion confirmation.
-22. Customers, Contacts, Addresses, Commercial Groups, sidebar behavior and
+24. The PWA provides integrated creation/editing, required Title cards,
+    Notes before the smaller Summary field, accessible expandable cards,
+    responsive layouts, strict creation locks, differentiated edit confirmation
+    and custom deletion confirmation. Selectors expose the shared accessible
+    searchable-combobox behavior.
+25. Customers, Contacts, Addresses, Commercial Groups, sidebar behavior and
     session reset behavior have no regressions.
-23. Empty, loading, validation, authorization, network, stale-ETag and rate
-    limit states are exposed through RFC 9457-compatible UI handling.
-24. Runtime OpenAPI, PostgreSQL migrations, backend tests, frontend tests and
+26. Empty, loading, validation, authorization, network, stale-ETag and rate
+    limit states are exposed through RFC 9457-compatible UI handling, including
+    the friendly end-date validation message.
+27. Runtime OpenAPI, PostgreSQL migrations, backend tests, frontend tests and
     the documented manual demonstration match the approved contract.
 
 ## 10. Required test matrix
@@ -708,14 +920,16 @@ themselves.
 
 MVP-007 is now `READY` for implementation because the functional and contract
 decisions are approved and the staged contract passed the available CI
-validation. This document does not authorize implementation by itself; a
-subsequent implementation task must be explicitly started.
+validation. Slices 1-4 have been explicitly authorized and implemented; the
+increment remains in `READY` pending final release review.
 
-Until implementation begins:
+While final release review is pending:
 
-- this document is planning only;
-- the authoritative OpenAPI document stages the reviewed contract but is not
-  runtime-available;
-- no migration or runtime endpoint exists;
+- this document remains the scope and acceptance baseline;
+- the authoritative OpenAPI document is reconciled with the implemented
+  Slice 2 mutation/detail endpoints, Slice 3 timeline queries and Slice 4 PWA;
+- the Slice 1 migration, Slice 2 runtime mutation/detail endpoints, Slice 3
+  global/customer timeline queries and Slice 4 Activities PWA exist;
+- the final release matrix and manual review remain pending;
 - MVP-007.1 and the Dashboard remain future planning items;
 - MVP-007 remains `READY`.

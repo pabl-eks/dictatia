@@ -369,6 +369,110 @@ public sealed class OpenApiContractTests
         Assert.Contains("contacts.write", permissions);
     }
 
+    [Fact]
+    public void Mvp007_slice_two_contract_defines_nested_activity_mutations_and_independent_permissions()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var components = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]);
+        var schemas = Mapping(components, "schemas");
+        var collection = Mapping(paths, "/api/v1/customers/{customerId}/activities");
+        var detail = Mapping(paths, "/api/v1/customers/{customerId}/activities/{activityId}");
+        Assert.Equal("createCustomerActivity", Scalar(Mapping(collection, "post"), "operationId"));
+        Assert.Equal("getCustomerActivity", Scalar(Mapping(detail, "get"), "operationId"));
+        Assert.Equal("updateCustomerActivity", Scalar(Mapping(detail, "patch"), "operationId"));
+        Assert.Equal("deleteCustomerActivity", Scalar(Mapping(detail, "delete"), "operationId"));
+
+        var createParameters = Sequence(Mapping(collection, "post"), "parameters");
+        Assert.Contains(createParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/ActivityIdempotencyKey");
+        var patchParameters = Sequence(Mapping(detail, "patch"), "parameters");
+        Assert.Contains(patchParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/ActivityIfMatch");
+        var deleteParameters = Sequence(Mapping(detail, "delete"), "parameters");
+        Assert.Contains(deleteParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/ActivityIfMatch");
+
+        var activityProperties = Mapping(Mapping(schemas, "Activity"), "properties");
+        Assert.Equal("200", Scalar(Mapping(activityProperties, "title"), "maxLength"));
+        Assert.Contains("title", Sequence(Mapping(schemas, "CreateActivityRequest"), "required").Children.Select(node => node.ToString()));
+        Assert.Contains("responsibleUserDisplayName", activityProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.Equal("20000", Scalar(Mapping(activityProperties, "notes"), "maxLength"));
+        Assert.Equal("2000", Scalar(Mapping(activityProperties, "summary"), "maxLength"));
+        Assert.Equal("500", Scalar(Mapping(activityProperties, "location"), "maxLength"));
+        var permissions = Sequence(Mapping(schemas, "IntegrationPermission"), "enum").Children.Select(node => node.ToString()).ToArray();
+        Assert.Contains("activities.read", permissions);
+        Assert.Contains("activities.write", permissions);
+        var activityTypes = Sequence(Mapping(schemas, "ActivityType"), "enum").Children.Select(node => node.ToString()).ToArray();
+        Assert.Equal(["VISIT", "CALL", "EMAIL", "MEETING", "MESSAGE"], activityTypes);
+        Assert.Equal("#/components/responses/ActivityConflict", Scalar(Assert.IsType<YamlMappingNode>(Mapping(Mapping(detail, "delete"), "responses")[new YamlScalarNode("409")]), "$ref"));
+    }
+
+    [Fact]
+    public void Mvp007_slice_three_contract_defines_global_and_customer_timeline_queries()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var components = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]);
+        var schemas = Mapping(components, "schemas");
+
+        var global = Mapping(paths, "/api/v1/activities");
+        var customer = Mapping(paths, "/api/v1/customers/{customerId}/activities");
+        Assert.Equal("listActivities", Scalar(Mapping(global, "get"), "operationId"));
+        Assert.Equal("listCustomerActivities", Scalar(Mapping(customer, "get"), "operationId"));
+
+        var globalParameters = Sequence(Mapping(global, "get"), "parameters").Children
+            .Select(node => Scalar(Assert.IsType<YamlMappingNode>(node), "$ref"))
+            .ToArray();
+        Assert.Contains("#/components/parameters/ActivityCustomerIdFilter", globalParameters);
+        Assert.Contains("#/components/parameters/ActivityCommercialGroupIdFilter", globalParameters);
+        Assert.Contains("#/components/parameters/ActivityCursor", globalParameters);
+        Assert.Contains("#/components/parameters/ActivityTimelineReference", globalParameters);
+        Assert.Contains("#/components/parameters/ActivityLimit", globalParameters);
+        var customerParameters = Sequence(Mapping(customer, "get"), "parameters").Children
+            .Select(node => Scalar(Assert.IsType<YamlMappingNode>(node), "$ref"))
+            .ToArray();
+        Assert.Contains("#/components/parameters/CustomerId", customerParameters);
+        Assert.Contains("#/components/parameters/ActivityTimelineReference", customerParameters);
+        Assert.DoesNotContain("#/components/parameters/ActivityCustomerIdFilter", customerParameters);
+
+        var timeline = Mapping(schemas, "ActivityTimelineResponse");
+        var required = Sequence(timeline, "required").Children.Select(node => node.ToString()).ToArray();
+        Assert.Equal(["items", "nextCursor", "timelineReference", "hasMore", "asOfUtc", "section"], required);
+        var timelineProperties = Mapping(timeline, "properties");
+        Assert.Equal("2048", Scalar(Mapping(timelineProperties, "nextCursor"), "maxLength"));
+        Assert.Equal("2048", Scalar(Mapping(timelineProperties, "timelineReference"), "maxLength"));
+        Assert.Equal("#/components/schemas/ActivitySection", Scalar(Mapping(timelineProperties, "section"), "$ref"));
+        var responses = Mapping(components, "responses");
+        Assert.NotNull(responses[new YamlScalarNode("ActivityCursorReferenceConflict")]);
+        Assert.Equal("#/components/responses/ActivityCursorReferenceConflict",
+            Scalar(Mapping(Mapping(Mapping(customer, "get"), "responses"), "400"), "$ref"));
+    }
+
+    [Fact]
+    public void Mvp007_slice_four_contract_defines_active_responsible_user_catalogue()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var components = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]);
+        var schemas = Mapping(components, "schemas");
+        var operation = Mapping(Mapping(paths, "/api/v1/users/active"), "get");
+
+        Assert.Equal("listActiveUsers", Scalar(operation, "operationId"));
+        var security = Sequence(operation, "security");
+        Assert.Contains(security.Children, requirement =>
+            Assert.IsType<YamlMappingNode>(requirement).Children.Keys.Any(key => key.ToString() == "cookieAuth"));
+        Assert.Contains(security.Children, requirement =>
+            Assert.IsType<YamlMappingNode>(requirement).Children.Keys.Any(key => key.ToString() == "bearerAuth"));
+        Assert.Contains(Sequence(operation, "parameters").Children,
+            parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/ActiveUserQuery");
+
+        var activeUser = Mapping(schemas, "ActiveUserResponse");
+        var activeUserProperties = Mapping(activeUser, "properties");
+        Assert.Contains("displayName", activeUserProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.Contains("email", activeUserProperties.Children.Keys.Select(key => key.ToString()));
+        var listSchema = Mapping(schemas, "ActiveUserListResponse");
+        Assert.Equal("#/components/schemas/ActiveUserResponse",
+            Scalar(Mapping(Mapping(Mapping(listSchema, "properties"), "items"), "items"), "$ref"));
+    }
+
     private static YamlMappingNode LoadContract()
     {
         var root = FindRepositoryRoot();
