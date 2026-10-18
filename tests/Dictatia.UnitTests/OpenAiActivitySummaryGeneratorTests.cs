@@ -102,6 +102,7 @@ public sealed class OpenAiActivitySummaryGeneratorTests
 
     [Theory]
     [InlineData("{\"status\":\"incomplete\",\"output\":[]}")]
+    [InlineData("{\"output_text\":\"Summary without terminal status\"}")]
     [InlineData("{\"status\":\"completed\",\"output\":[]}")]
     [InlineData("{\"status\":\"completed\",\"output\":[{\"content\":[{\"type\":\"refusal\",\"text\":\"no\"}]}]}")]
     [InlineData("not-json")]

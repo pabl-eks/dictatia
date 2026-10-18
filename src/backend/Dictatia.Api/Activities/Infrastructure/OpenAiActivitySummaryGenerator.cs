@@ -162,9 +162,9 @@ public sealed class OpenAiActivitySummaryGenerator : IActivitySummaryGenerator, 
         if (root.ValueKind != JsonValueKind.Object)
             return null;
 
-        if (root.TryGetProperty("status", out var status) &&
-            (status.ValueKind != JsonValueKind.String ||
-             !string.Equals(status.GetString(), "completed", StringComparison.OrdinalIgnoreCase)))
+        if (!root.TryGetProperty("status", out var status) ||
+            status.ValueKind != JsonValueKind.String ||
+            !string.Equals(status.GetString(), "completed", StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }

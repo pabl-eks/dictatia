@@ -231,7 +231,7 @@ and concurrency rules.
 
 ### MVP-007.1 - AI-generated Activity Summaries
 
-- **Status:** IN_PROGRESS (Slices 1-3 API, application boundary, OpenAI adapter and Activity-form UX)
+- **Status:** DONE (Slices 1-4 implemented, validated and human-approved)
 - **Value:** Reduce manual summarization while keeping the user in control of persisted CRM content.
 - **Detailed plan:** [MVP-007.1 - AI-Assisted Activity Summaries](MVP-007.1-AI-ACTIVITY-SUMMARIES.md), with the approved draft-based decision recorded in [ADR-005](../adr/ADR-005-ai-assisted-activity-summaries.md). Slices 1-3 implement the bounded non-persisted proposal endpoint, optional `length` selection, capability disclosure, provider port, default-disabled behavior, authorization, rate limiting, server-only OpenAI Responses API adapter and the explicit Activity-form preview/acceptance flow.
 - **Scope:** An explicit user action proposes `Summary` from the current Notes in a new or existing Activity, including unsaved Notes; the user reviews, edits, accepts or discards the proposal and the normal Activity POST/PATCH persists any accepted value.
@@ -240,7 +240,7 @@ and concurrency rules.
 - **Dependencies:** MVP-007 DONE; provider deployment parameters and the v1
   OpenAPI update are implementation prerequisites, not a separate product
   increment.
-- **Implementation:** Slices 1-3 are implemented and tested with simulated provider HTTP and frontend mocks. MVP-007 remains DONE; Slice 4 release hardening and final review remain pending, so MVP-007.1 is IN PROGRESS.
+- **Implementation:** Slices 1-3 are implemented and tested with simulated provider HTTP and frontend mocks. Slice 4 hardening passed the build, unit, contract, frontend, format, diff and runtime OpenAPI checks; the adapter now requires a terminal provider `status: "completed"` before accepting output. PostgreSQL/Testcontainers and the fictional-data real-provider validation were completed and confirmed during human review. MVP-007.1 is DONE.
 
 ### MVP-008 — Commitments
 
@@ -392,3 +392,5 @@ and concurrency rules.
 | 2026-10-18 | Approved the MVP-007.1 draft-based generation decision: the independent AI-summary endpoint may process current unsaved Notes for new or existing Activities, never persists during generation, and uses existing workspace/CSRF/`activities.write` controls. Added ADR-005 and moved MVP-007.1 to `READY`; runtime, OpenAPI and provider implementation remain pending. |
 | 2026-10-18 | Implemented MVP-007.1 Slice 1: reviewed OpenAPI proposal endpoint, provider-neutral application port, default-disabled safe generator, active-membership/`activities.write` authorization, CSRF, dedicated rate limiting, RFC 9457 errors and unit/contract/integration coverage. No provider, persistence, migration or frontend work was started; MVP-007.1 is `IN PROGRESS`. |
 | 2026-10-18 | Implemented MVP-007.1 Slice 2: server-only OpenAI Responses API adapter via `IHttpClientFactory`, minimized Notes/type payload, versioned prompt, `store=false`, no tools/retries, timeout/cancellation, concurrency bound, safe configuration validation and simulated-HTTP tests. AI remains disabled by default; Activity form/PWA and final hardening remain pending. |
+| 2026-10-18 | Audited MVP-007.1 Slice 4: verified security/privacy boundaries, runtime OpenAPI parity, frontend and backend checks; corrected acceptance of provider `output_text` without terminal `status: "completed"` and added a regression test. Docker-backed PostgreSQL/Testcontainers and the manual fictional-data run with a real provider remain pending, so the increment stays `IN_PROGRESS`. |
+| 2026-10-18 | Human confirmation recorded for the PostgreSQL/Testcontainers checks and the fictional-data real-provider validation. Slice 4 was accepted and MVP-007.1 moved to `DONE`. |

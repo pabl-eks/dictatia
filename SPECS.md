@@ -211,13 +211,14 @@ responsible user and optimistic concurrency.
 - All entity creation and editing forms use the shared `EntityFormDialog` pattern unless an explicit exception is documented. Customers, Addresses, Contacts, Activities and Commercial Groups use the centered responsive overlay with internal scrolling, visible actions, body scroll lock, initial focus, keyboard trapping, focus restoration and Escape behavior. `ConfirmationDialog` remains the single discard-confirmation layer above it: creation is strictly locked from opening, clean edits may close, dirty edits require confirmation and pending mutations block close and navigation.
 - MVP-007 excludes AI, commitments, reminders, notifications, calendar read models and dashboard aggregation.
 
-MVP-007.1 is a separate future increment: an explicit user action may propose
+MVP-007.1 is a separate completed increment: an explicit user action may propose
 `summary` from the current form `notes`, including unsaved notes, but the user
 must review and accept any value before the normal Activity POST/PATCH. AI
 never writes an Activity automatically.
 The planning baseline is documented in
-`docs/planning/MVP-007.1-AI-ACTIVITY-SUMMARIES.md`; it is `IN PROGRESS` after
-Slices 1-3. The independent proposal operation
+`docs/planning/MVP-007.1-AI-ACTIVITY-SUMMARIES.md`; it is `DONE` after the
+Slice 4 automated hardening review, Docker-backed integration and manual
+real-provider validation. The independent proposal operation
 `POST /api/v1/ai/activity-summary` is now implemented with the reviewed
 OpenAPI contract, provider-neutral application port, default-disabled safe
 behavior, active-membership/`activities.write` authorization, cookie CSRF and
@@ -231,8 +232,9 @@ requires an API key only when enabled. Generation never persists an Activity
 or Summary; final persistence remains the normal Activity POST/PATCH with
 existing ETag, CSRF and navigation protections. The Activity form now exposes
 the explicit preview, edit, accept, discard, regenerate and replacement-
-confirmation flow; Slice 4 release hardening remains pending, and MVP-007.1
-does not change the existing Activity persistence contract.
+confirmation flow; provider responses must report terminal `status: "completed"`
+before their text is accepted. MVP-007.1 does not change the existing Activity
+persistence contract.
 
 - Commitments remain a later increment with description, responsibility category/user, due date, status and originating Activity.
 - A future Dashboard/Home Overview may summarize activities and commitments; it is not part of MVP-007 or MVP-007.1.

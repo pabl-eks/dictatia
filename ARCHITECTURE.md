@@ -203,8 +203,9 @@ proposal is returned as untrusted data and will be persisted only when an
 authorized human accepts it through the existing Activity POST/PATCH and ETag
 flow. AI remains disabled by default, provider input is minimized to approved
 Activity Notes/context, and integration credentials cannot confirm AI output.
-The Activity form now owns the explicit preview/acceptance flow; Slice 4
-release hardening remains pending.
+The Activity form now owns the explicit preview/acceptance flow. Slice 4
+automated hardening, runtime OpenAPI parity, Docker-backed integration and
+manual real-provider validation were completed and human-approved.
 The approved policy permits current unsaved Notes, including new Activities,
 through an independent proposal endpoint; only the normal Activity POST/PATCH
 persists accepted text. Cookie calls retain CSRF and Bearer calls use the
