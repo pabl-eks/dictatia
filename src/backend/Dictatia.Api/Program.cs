@@ -108,7 +108,7 @@ builder.Services.AddOpenApi("v1", options =>
                 var customerOrReference = path.StartsWith("/api/v1/customers", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/activities", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/commercial-groups", StringComparison.Ordinal) ||
-                                           path == "/api/v1/ai/activity-summary" ||
+                                           path.StartsWith("/api/v1/ai/activity-summary", StringComparison.Ordinal) ||
                                            path == "/api/v1/users/active" ||
                                            path == "/api/v1/reference/countries";
                 var customerDelete = path == "/api/v1/customers/{customerId}" && operation.OperationId == "deleteCustomer";
@@ -348,6 +348,14 @@ builder.Services.AddOpenApi("v1", options =>
         // invoking the provider port.
         if (document.Components is { Schemas: { } summarySchemas })
         {
+            if (summarySchemas.TryGetValue("ActivitySummaryLength", out var lengthComponent) &&
+                lengthComponent is OpenApiSchema lengthSchema)
+            {
+                lengthSchema.Type = JsonSchemaType.String;
+                lengthSchema.Enum = new[] { "SHORT", "MEDIUM", "LONG" }
+                    .Select(value => (JsonNode)JsonValue.Create(value)!).ToList();
+            }
+
             if (summarySchemas.TryGetValue("GenerateActivitySummaryRequest", out var requestComponent) &&
                 requestComponent is OpenApiSchema requestSchema && requestSchema.Properties is { } requestProperties)
             {
@@ -367,6 +375,14 @@ builder.Services.AddOpenApi("v1", options =>
                     {
                         AllOf = [new OpenApiSchemaReference("ActivityType", document)],
                         Description = "Optional Activity type context. It may be omitted for a new form before a type is selected."
+                    };
+
+                if (requestProperties.ContainsKey("length"))
+                    requestProperties["length"] = new OpenApiSchema
+                    {
+                        AllOf = [new OpenApiSchemaReference("ActivitySummaryLength", document)],
+                        Default = JsonValue.Create("MEDIUM"),
+                        Description = "Requested detail target. Omitting it uses MEDIUM."
                     };
             }
 

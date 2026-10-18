@@ -217,14 +217,22 @@ must review and accept any value before the normal Activity POST/PATCH. AI
 never writes an Activity automatically.
 The planning baseline is documented in
 `docs/planning/MVP-007.1-AI-ACTIVITY-SUMMARIES.md`; it is `IN PROGRESS` after
-Slice 1. The independent proposal operation
+Slices 1-3. The independent proposal operation
 `POST /api/v1/ai/activity-summary` is now implemented with the reviewed
 OpenAPI contract, provider-neutral application port, default-disabled safe
 behavior, active-membership/`activities.write` authorization, cookie CSRF and
-dedicated rate limiting. Generation never persists an Activity or Summary;
-final persistence remains the normal Activity POST/PATCH with existing ETag,
-CSRF and navigation protections. Provider, frontend and final hardening work
-remain pending, and MVP-007.1 does not change the existing Activity contract.
+dedicated rate limiting. Slice 2 adds a server-only OpenAI Responses API
+adapter using `IHttpClientFactory`; it sends only Notes and optional
+ActivityType with `store=false` and no tools, retries or persistence. The
+request may include the optional `length` value `SHORT`, `MEDIUM` or `LONG`,
+defaulting to `MEDIUM`; the non-secret capability endpoint only reports whether
+the feature is enabled. AI remains disabled by default and startup validation
+requires an API key only when enabled. Generation never persists an Activity
+or Summary; final persistence remains the normal Activity POST/PATCH with
+existing ETag, CSRF and navigation protections. The Activity form now exposes
+the explicit preview, edit, accept, discard, regenerate and replacement-
+confirmation flow; Slice 4 release hardening remains pending, and MVP-007.1
+does not change the existing Activity persistence contract.
 
 - Commitments remain a later increment with description, responsibility category/user, due date, status and originating Activity.
 - A future Dashboard/Home Overview may summarize activities and commitments; it is not part of MVP-007 or MVP-007.1.

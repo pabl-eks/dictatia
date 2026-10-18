@@ -3,6 +3,7 @@ import { NavigationIcon, type NavigationIconName } from './icons'
 import { ActivityTimelinePage } from './Activities'
 import { ConfirmationDialog, type ConfirmationDialogConfig } from './ConfirmationDialog'
 import { EntityFormDialog } from './EntityFormDialog'
+import { SearchableSelect } from './SearchableSelect'
 
 type Screen = 'checking' | 'unavailable' | 'bootstrap' | 'login' | 'invite-request' | 'invite-accept' | 'password-recovery-request' | 'password-recovery-confirm' | 'change-password' | 'authenticated'
 type User = { id: string; email: string; displayName: string; role: 'ADMIN' | 'MEMBER' }
@@ -429,6 +430,9 @@ export default function App() {
     if (problem.code === 'commercial_group_in_use') return 'This commercial group cannot be deleted because customers are still assigned to it.'
     if (problem.code === 'commercial_group_not_found') return 'The selected commercial group is no longer available. Refresh the group list and try again.'
     if (problem.code === 'idempotency_conflict') return 'This create operation conflicted with an earlier request. Review the form and try again.'
+    if (problem.code === 'activity_ai_unavailable') return 'AI summary generation is not available. You can enter a Summary manually.'
+    if (problem.code === 'activity_ai_timeout') return 'AI summary generation timed out. Your activity draft is unchanged; try again or enter a Summary manually.'
+    if (problem.code === 'activity_ai_invalid_response') return 'AI summary generation failed. Your activity draft is unchanged; try again or enter a Summary manually.'
     if (response.status === 401 && !problem.code && !problem.title && !problem.detail) return 'Your session has expired. Sign in again to continue.'
     if (response.status === 403 && !problem.code && !problem.title && !problem.detail) return 'You are not authorized to perform this action.'
     if (response.status === 412 && !problem.code && !problem.title && !problem.detail && !problem.errors) return 'This record changed elsewhere. Reload it before saving your changes.'
@@ -1148,8 +1152,11 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
   const [etag, setEtag] = useState<string | null>(null)
   const [countries, setCountries] = useState<{ code: string; name: string }[]>([])
   const [commercialGroups, setCommercialGroups] = useState<CommercialGroup[]>([])
+  const [commercialGroupFilterOptions, setCommercialGroupFilterOptions] = useState<CommercialGroup[]>([])
   const [commercialGroupsLoading, setCommercialGroupsLoading] = useState(false)
   const [commercialGroupsError, setCommercialGroupsError] = useState<string | null>(null)
+  const [commercialGroupFilterLoading, setCommercialGroupFilterLoading] = useState(false)
+  const [commercialGroupFilterError, setCommercialGroupFilterError] = useState<string | null>(null)
   const [groupCatalogReload, setGroupCatalogReload] = useState(0)
   const [detailTab, setDetailTab] = useState<CustomerTab>('general')
   const [generalFormOpen, setGeneralFormOpen] = useState(false)
@@ -1179,6 +1186,8 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
   const customerCreateInFlight = useRef(false)
   const customerUpdateInFlight = useRef(false)
   const groupCatalogRequestId = useRef(0)
+  const commercialGroupFilterRequestId = useRef(0)
+  const commercialGroupFilterAbort = useRef<AbortController | null>(null)
   const customerLoadRequestId = useRef(0)
   const contactsRequestId = useRef(0)
   const selectedCustomerRef = useRef<Customer | null>(null)
@@ -1416,6 +1425,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
 
         if (groupCatalogRequestId.current !== requestId) return
         setCommercialGroups(groups)
+        setCommercialGroupFilterOptions(groups.slice(0, 25))
         setCommercialGroupsLoading(false)
       } catch (reason) {
         if (groupCatalogRequestId.current !== requestId) return
@@ -1598,6 +1608,34 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
   }
 
   const retryCommercialGroups = () => setGroupCatalogReload(value => value + 1)
+
+  const searchCommercialGroupFilters = useCallback((query: string) => {
+    const requestId = ++commercialGroupFilterRequestId.current
+    commercialGroupFilterAbort.current?.abort()
+    const controller = new AbortController()
+    commercialGroupFilterAbort.current = controller
+    setCommercialGroupFilterLoading(true)
+    setCommercialGroupFilterError(null)
+    const params = new URLSearchParams({ page: '1', pageSize: '25' })
+    if (query.trim()) params.set('query', query.trim())
+    void fetch(`/api/v1/commercial-groups?${params.toString()}`, { credentials: 'include', cache: 'no-store', signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error(await readProblem(response))
+        return await response.json() as { items?: CommercialGroup[] }
+      })
+      .then(result => {
+        if (commercialGroupFilterRequestId.current !== requestId) return
+        setCommercialGroupFilterOptions(result.items ?? [])
+        setCommercialGroupFilterLoading(false)
+      })
+      .catch(reason => {
+        if (commercialGroupFilterRequestId.current !== requestId || (reason instanceof DOMException && reason.name === 'AbortError')) return
+        setCommercialGroupFilterLoading(false)
+        setCommercialGroupFilterError(reason instanceof Error ? reason.message : 'Commercial groups could not be searched.')
+      })
+  }, [readProblem])
+
+  useEffect(() => () => commercialGroupFilterAbort.current?.abort(), [])
 
   const groupSelectionError = (groupId: string | null, currentGroupId?: string | null) => {
     if (!groupId) return null
@@ -1883,6 +1921,9 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
   const visibleAddresses = selected?.addresses.slice((addressesPage - 1) * DETAIL_PAGE_SIZE, addressesPage * DETAIL_PAGE_SIZE) ?? []
   const editingAddress = selected?.addresses.find(address => address.id === editingAddressId) ?? null
   const detailControlsBlocked = navigationBlocked || addressEditActive
+  const selectedGroupFilterOption = groupFilter && groupFilter !== WITHOUT_GROUP_FILTER
+    ? commercialGroups.find(group => group.id === groupFilter) ?? commercialGroupFilterOptions.find(group => group.id === groupFilter) ?? { id: groupFilter, name: 'Selected group', description: null }
+    : undefined
 
   useEffect(() => {
     setAddressesPage(current => Math.min(current, addressPageCount))
@@ -1890,7 +1931,14 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
 
   if (isList) return <section className="page-section customer-page" aria-labelledby="customers-title">
     <div className="page-header"><div><p className="eyebrow">Workspace</p><h2 id="customers-title">Customers</h2><p className="page-description">Shared customer records for your workspace.</p></div><button type="button" onClick={() => navigate('/customers/new')}>New customer</button></div>
-     <div className="customer-filters"><label>Search customers<input aria-label="Search customers" value={query} maxLength={100} onChange={event => updateListQuery('q', event.target.value)} /></label><label>City<input aria-label="Filter by city" value={locality} maxLength={120} onChange={event => updateListQuery('locality', event.target.value)} /></label><label>Status<select aria-label="Filter by status" value={activeFilter} onChange={event => updateListQuery('isActive', event.target.value)}><option value="">All statuses</option><option value="true">Active</option><option value="false">Inactive</option></select></label><label>Country<select aria-label="Filter by country" value={countryCode} onChange={event => updateListQuery('countryCode', event.target.value)}><option value="">All countries</option>{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label>Commercial Group<select aria-label="Filter by commercial group" value={groupFilter} onChange={event => updateListQuery('commercialGroup', event.target.value)}><option value="">All groups</option><option value={WITHOUT_GROUP_FILTER}>Without group</option>{groupFilter && groupFilter !== WITHOUT_GROUP_FILTER && !commercialGroups.some(group => group.id === groupFilter) && <option value={groupFilter}>Selected group</option>}{commercialGroups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label><label>Sort<select aria-label="Sort customers" value={sort} onChange={event => updateListQuery('sort', event.target.value)}><option value="legalName">Name</option><option value="updatedAt">Recently updated</option></select></label></div>
+     <div className="customer-filters">
+       <label>Search customers<input aria-label="Search customers" value={query} maxLength={100} onChange={event => updateListQuery('q', event.target.value)} /></label>
+       <label>City<input aria-label="Filter by city" value={locality} maxLength={120} onChange={event => updateListQuery('locality', event.target.value)} /></label>
+       <SearchableSelect label="Status" ariaLabel="Filter by status" value={activeFilter} options={[{ value: '', label: 'All statuses' }, { value: 'true', label: 'Active' }, { value: 'false', label: 'Inactive' }]} onChange={value => updateListQuery('isActive', value)} />
+       <SearchableSelect label="Country" ariaLabel="Filter by country" value={countryCode} options={[{ value: '', label: 'All countries' }, ...countries.map(country => ({ value: country.code, label: `${country.name} (${country.code})` }))]} onChange={value => updateListQuery('countryCode', value)} />
+       <SearchableSelect label="Commercial Group" ariaLabel="Filter by commercial group" value={groupFilter} selectedOption={selectedGroupFilterOption ? { value: selectedGroupFilterOption.id, label: selectedGroupFilterOption.name } : undefined} options={[{ value: '', label: 'All groups' }, { value: WITHOUT_GROUP_FILTER, label: 'Without group' }, ...(groupFilter && groupFilter !== WITHOUT_GROUP_FILTER && !commercialGroupFilterOptions.some(group => group.id === groupFilter) && selectedGroupFilterOption ? [{ value: selectedGroupFilterOption.id, label: selectedGroupFilterOption.name }] : []), ...commercialGroupFilterOptions.map(group => ({ value: group.id, label: group.name }))]} loading={commercialGroupFilterLoading} error={commercialGroupFilterError} placeholder="Search groups" emptyLabel="No matching groups." onQueryChange={searchCommercialGroupFilters} onChange={value => updateListQuery('commercialGroup', value)} />
+       <SearchableSelect label="Sort" ariaLabel="Sort customers" value={sort} options={[{ value: 'legalName', label: 'Name' }, { value: 'updatedAt', label: 'Recently updated' }]} onChange={value => updateListQuery('sort', value)} />
+     </div>
      {commercialGroupsError && <p role="alert" className="feedback error-feedback">{commercialGroupsError} <button type="button" className="link-button inline-action" onClick={retryCommercialGroups}>Retry loading groups</button></p>}
      {loading && <p role="status">Loading customers…</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{!loading && items.length === 0 && <p role="status" className="empty-state">No customers found.</p>}
     {items.length > 0 && <><div className="customer-table-wrap"><table className="customer-table"><caption className="visually-hidden">Customer list</caption><thead><tr><th scope="col">Customer</th><th scope="col">Tax identifier</th><th scope="col">Contact</th><th scope="col">Status</th></tr></thead><tbody>{items.map(item => <tr key={item.id}><td><button type="button" className="customer-link" onClick={() => navigate(`/customers/${item.id}`)}><strong>{item.legalName}</strong>{item.tradeName && <small>{item.tradeName}</small>}</button></td><td>{item.taxIdentifier ?? '—'}</td><td>{item.email ?? item.phone ?? '—'}</td><td><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{item.isActive ? 'Active' : 'Inactive'}</span></td></tr>)}</tbody></table></div><div className="customer-cards" aria-label="Customer cards">{items.map(item => <a href={`/customers/${item.id}`} className="customer-card" key={item.id} onClick={event => { event.preventDefault(); navigate(`/customers/${item.id}`) }}><span><strong>{item.legalName}</strong><small>{item.tradeName ?? item.taxIdentifier ?? 'No additional identification'}</small></span><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{item.isActive ? 'Active' : 'Inactive'}</span></a>)}</div></>}

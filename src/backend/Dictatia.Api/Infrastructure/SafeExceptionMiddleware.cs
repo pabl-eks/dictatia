@@ -10,7 +10,7 @@ public sealed class SafeExceptionMiddleware(RequestDelegate next, ILogger<SafeEx
         }
         catch (Exception exception) when (!context.Response.HasStarted)
         {
-            logger.LogError("Unhandled request failure of type {ExceptionType}", exception.GetType().Name);
+            logger.LogError(exception, "Unhandled request failure of type {ExceptionType}", exception.GetType().Name);
             await ProblemDetailsResponse.WriteAsync(
                 context,
                 StatusCodes.Status500InternalServerError,

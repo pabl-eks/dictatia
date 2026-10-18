@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Dictatia.Api.Activities.Application;
 using Dictatia.Api.Activities.Domain;
+using Dictatia.Api.Activities.Infrastructure;
 using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Identity.Infrastructure;
 using Microsoft.AspNetCore.Hosting;
@@ -53,10 +54,58 @@ public sealed class ActivitySummaryIntegrationTests(IdentityPostgresFixture post
         Assert.Equal("Generated proposal", (await response.Content.ReadFromJsonAsync<SummaryResponse>())!.Summary);
         Assert.Equal("Notes that have not been saved", generator.Input!.Notes);
         Assert.Equal(ActivityType.VISIT, generator.Input.ActivityType);
+        Assert.Equal(ActivitySummaryLength.MEDIUM, generator.Input.Length);
 
         var timeline = await client.GetFromJsonAsync<TimelineResponse>("/api/v1/activities?section=upcoming");
         Assert.NotNull(timeline);
         Assert.Empty(timeline!.Items);
+    }
+
+    [Fact]
+    public async Task Configured_openai_provider_supports_consecutive_requests_without_disposing_shared_generator()
+    {
+        await postgres.ResetAsync();
+        string? requestBody = null;
+        var providerCallCount = 0;
+        using var handler = new RecordingHttpMessageHandler(async request =>
+        {
+            providerCallCount++;
+            requestBody = await request.Content!.ReadAsStringAsync();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Provider draft\"}]}]}",
+                    Encoding.UTF8,
+                    "application/json")
+            };
+        });
+
+        using var factory = CreateFactory(enabled: true, openAiHandler: handler);
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+
+        var response = await PostSummaryAsync(client, "Unsaved provider notes", csrf, "VISIT", "LONG");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("Provider draft", (await response.Content.ReadFromJsonAsync<SummaryResponse>())!.Summary);
+
+        var secondResponse = await PostSummaryAsync(client, "Unsaved provider notes", csrf, "VISIT", "LONG");
+
+        Assert.Equal(HttpStatusCode.OK, secondResponse.StatusCode);
+        Assert.Equal("Provider draft", (await secondResponse.Content.ReadFromJsonAsync<SummaryResponse>())!.Summary);
+        Assert.Equal(2, providerCallCount);
+        Assert.NotNull(requestBody);
+        using var requestDocument = JsonDocument.Parse(requestBody!);
+        var requestRoot = requestDocument.RootElement;
+        Assert.Equal("gpt-4.1-mini", requestRoot.GetProperty("model").GetString());
+        Assert.False(requestRoot.GetProperty("store").GetBoolean());
+        Assert.False(requestRoot.GetProperty("stream").GetBoolean());
+        Assert.Empty(requestRoot.GetProperty("tools").EnumerateArray());
+        Assert.Contains("Unsaved provider notes", requestRoot.GetProperty("input").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Requested detail: LONG", requestRoot.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("customerId", requestBody, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty((await client.GetFromJsonAsync<TimelineResponse>("/api/v1/activities?section=upcoming"))!.Items);
     }
 
     [Fact]
@@ -101,6 +150,30 @@ public sealed class ActivitySummaryIntegrationTests(IdentityPostgresFixture post
         var invalidType = await PostSummaryAsync(client, "Notes", csrf, "UNKNOWN");
         Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidType.StatusCode);
         Assert.Contains("activityType", await invalidType.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+        var invalidLength = await PostSummaryAsync(client, "Notes", csrf, null, "EXTREME");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidLength.StatusCode);
+        Assert.Contains("length", await invalidLength.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Summary_capability_reports_configuration_without_provider_details()
+    {
+        await postgres.ResetAsync();
+        using var disabledFactory = CreateFactory(enabled: false);
+        using var disabledClient = disabledFactory.CreateClient();
+        await BootstrapAsync(disabledClient);
+        var disabled = await disabledClient.GetAsync("/api/v1/ai/activity-summary/capability");
+        Assert.Equal(HttpStatusCode.OK, disabled.StatusCode);
+        Assert.False((await disabled.Content.ReadFromJsonAsync<CapabilityResponse>())!.Available);
+
+        await postgres.ResetAsync();
+        using var enabledFactory = CreateFactory(new RecordingGenerator(_ => "Summary"), enabled: true);
+        using var enabledClient = enabledFactory.CreateClient();
+        await BootstrapAsync(enabledClient);
+        var enabled = await enabledClient.GetAsync("/api/v1/ai/activity-summary/capability");
+        Assert.Equal(HttpStatusCode.OK, enabled.StatusCode);
+        Assert.True((await enabled.Content.ReadFromJsonAsync<CapabilityResponse>())!.Available);
     }
 
     [Fact]
@@ -143,7 +216,10 @@ public sealed class ActivitySummaryIntegrationTests(IdentityPostgresFixture post
         Assert.Contains("rate_limited", await limited.Content.ReadAsStringAsync(), StringComparison.Ordinal);
     }
 
-    private WebApplicationFactory<Program> CreateFactory(IActivitySummaryGenerator? generator = null, bool enabled = false) =>
+    private WebApplicationFactory<Program> CreateFactory(
+        IActivitySummaryGenerator? generator = null,
+        bool enabled = false,
+        HttpMessageHandler? openAiHandler = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
@@ -151,13 +227,23 @@ public sealed class ActivitySummaryIntegrationTests(IdentityPostgresFixture post
             {
                 ["ConnectionStrings:Postgres"] = postgres.Container.GetConnectionString(),
                 ["Database:ApplyMigrations"] = "true",
-                ["AI:ActivitySummaries:Enabled"] = enabled.ToString()
+                ["AI:ActivitySummaries:Enabled"] = enabled.ToString(),
+                ["AI:ActivitySummaries:ApiKey"] = "test-only-key"
             }));
-            if (generator is not null)
+            if (generator is not null || openAiHandler is not null)
                 builder.ConfigureTestServices(services =>
                 {
-                    services.RemoveAll<IActivitySummaryGenerator>();
-                    services.AddSingleton(generator);
+                    if (generator is not null)
+                    {
+                        services.RemoveAll<IActivitySummaryGenerator>();
+                        services.AddSingleton(generator);
+                    }
+
+                    if (openAiHandler is not null)
+                    {
+                        services.AddHttpClient(OpenAiActivitySummaryGenerator.HttpClientName)
+                            .ConfigurePrimaryHttpMessageHandler(() => openAiHandler);
+                    }
                 });
         });
 
@@ -168,11 +254,12 @@ public sealed class ActivitySummaryIntegrationTests(IdentityPostgresFixture post
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
     }
 
-    private static async Task<HttpResponseMessage> PostSummaryAsync(HttpClient client, string notes, string? csrf, string? activityType = null)
+    private static async Task<HttpResponseMessage> PostSummaryAsync(HttpClient client, string notes, string? csrf, string? activityType = null, string? length = null)
     {
         var typeJson = activityType is null ? string.Empty : $",\"activityType\":{JsonSerializer.Serialize(activityType)}";
+        var lengthJson = length is null ? string.Empty : $",\"length\":{JsonSerializer.Serialize(length)}";
         return await SendJsonAsync(client, HttpMethod.Post, "/api/v1/ai/activity-summary",
-            $"{{\"notes\":{JsonSerializer.Serialize(notes)}{typeJson}}}", csrf);
+            $"{{\"notes\":{JsonSerializer.Serialize(notes)}{typeJson}{lengthJson}}}", csrf);
     }
 
     private static async Task<string> GetCsrfAsync(HttpClient client) =>
@@ -212,7 +299,13 @@ public sealed class ActivitySummaryIntegrationTests(IdentityPostgresFixture post
 
     private sealed record CsrfToken(string Token);
     private sealed record SummaryResponse(string Summary);
+    private sealed record CapabilityResponse(bool Available);
     private sealed record TimelineResponse(TimelineActivity[] Items);
     private sealed record TimelineActivity(Guid Id);
     private sealed record IntegrationCredentialSecretResponse(string Secret);
+
+    private sealed class RecordingHttpMessageHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> callback) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => callback(request);
+    }
 }

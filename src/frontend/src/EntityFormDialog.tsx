@@ -5,6 +5,7 @@ type EntityFormDialogProps = {
   title: string
   description?: string
   size?: 'sm' | 'md' | 'lg'
+  className?: string
   isSubmitting?: boolean
   returnFocus?: HTMLElement | null
   children: ReactNode
@@ -26,6 +27,7 @@ export function EntityFormDialog({
   title,
   description,
   size = 'md',
+  className,
   isSubmitting = false,
   returnFocus,
   children,
@@ -103,7 +105,7 @@ export function EntityFormDialog({
   }}>
     <div
       ref={dialogRef}
-      className={`entity-form-dialog entity-form-dialog-${size}`}
+      className={`entity-form-dialog entity-form-dialog-${size}${className ? ` ${className}` : ''}`}
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}

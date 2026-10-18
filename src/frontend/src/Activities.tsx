@@ -29,6 +29,14 @@ export type Activity = {
 
 type TimelineSection = 'upcoming' | 'history'
 type Scope = 'global' | 'customer' | 'group'
+type ActivitySummaryLength = 'SHORT' | 'MEDIUM' | 'LONG'
+type ActivitySummaryProposal = {
+  text: string
+  length: ActivitySummaryLength
+  notesSnapshot: string
+  activityTypeSnapshot: ActivityDraft['type']
+  stale: boolean
+}
 type ActivityDraft = {
   customerId: string
   title: string
@@ -53,6 +61,25 @@ type TimelineResponse = { items: Activity[]; nextCursor: string | null; timeline
 type SectionState = { items: Activity[]; nextCursor: string | null; hasMore: boolean; loading: boolean; error: string | null }
 
 const PAGE_SIZE = 25
+const SUMMARY_LENGTH_OPTIONS: Array<{ value: ActivitySummaryLength; label: string }> = [
+  { value: 'SHORT', label: 'Short' },
+  { value: 'MEDIUM', label: 'Medium' },
+  { value: 'LONG', label: 'Long' },
+]
+const ACTIVITY_TYPE_FILTER_OPTIONS = [
+  { value: '', label: 'All types' },
+  { value: 'VISIT', label: 'Visit' },
+  { value: 'CALL', label: 'Call' },
+  { value: 'EMAIL', label: 'Email' },
+  { value: 'MEETING', label: 'Meeting' },
+  { value: 'MESSAGE', label: 'Message' },
+]
+const ACTIVITY_STATUS_FILTER_OPTIONS = [
+  { value: '', label: 'All statuses' },
+  { value: 'PLANNED', label: 'Planned' },
+  { value: 'COMPLETED', label: 'Completed' },
+  { value: 'CANCELLED', label: 'Cancelled' },
+]
 const emptySection = (): SectionState => ({ items: [], nextCursor: null, hasMore: false, loading: false, error: null })
 
 async function fetchPaged<T>(path: string, pageSize: number, signal: AbortSignal, query?: string): Promise<T[]> {
@@ -71,6 +98,15 @@ async function fetchPaged<T>(path: string, pageSize: number, signal: AbortSignal
     items.push(...(value.items ?? []))
   }
   return items
+}
+
+async function fetchFirstPage<T>(path: string, pageSize: number, signal: AbortSignal, query?: string): Promise<T[]> {
+  const params = new URLSearchParams({ page: '1', pageSize: String(pageSize) })
+  if (query?.trim()) params.set(path.includes('/commercial-groups') ? 'query' : 'q', query.trim())
+  const response = await fetch(`${path}${path.includes('?') ? '&' : '?'}${params.toString()}`, { credentials: 'include', cache: 'no-store', signal })
+  if (!response.ok) throw new Error('Catalogue could not be loaded.')
+  const value = await response.json() as { items?: T[] }
+  return value.items ?? []
 }
 
 function localDateTimeFromUtc(value: string | null | undefined) {
@@ -184,8 +220,15 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   const [selectedCustomerId, setSelectedCustomerId] = useState(customerId ?? '')
   const [selectedGroupId, setSelectedGroupId] = useState(groupId ?? (scope === 'global' ? new URLSearchParams(window.location.search).get('commercialGroupId') ?? '' : ''))
   const [customers, setCustomers] = useState<CustomerOption[]>([])
+  const [customerSearchOptions, setCustomerSearchOptions] = useState<CustomerOption[]>([])
   const [groups, setGroups] = useState<GroupOption[]>([])
+  const [groupSearchOptions, setGroupSearchOptions] = useState<GroupOption[]>([])
+  const [customerSearchError, setCustomerSearchError] = useState<string | null>(null)
+  const [groupSearchError, setGroupSearchError] = useState<string | null>(null)
+  const [customerSearchLoading, setCustomerSearchLoading] = useState(false)
+  const [groupSearchLoading, setGroupSearchLoading] = useState(false)
   const [activeUsers, setActiveUsers] = useState<ActiveUser[]>([])
+  const [activeUserSearchOptions, setActiveUserSearchOptions] = useState<ActiveUser[]>([])
   const [contacts, setContacts] = useState<ContactOption[]>([])
   const [activityContactNames, setActivityContactNames] = useState<ContactNameMap>({})
   const [formOpen, setFormOpen] = useState(false)
@@ -193,6 +236,13 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   const [draft, setDraft] = useState<ActivityDraft>(emptyDraft(customerId, currentUserId ?? ''))
   const [formError, setFormError] = useState<string | null>(null)
   const [formSubmitting, setFormSubmitting] = useState(false)
+  const [aiSummaryAvailable, setAiSummaryAvailable] = useState<boolean | null>(null)
+  const [summaryLength, setSummaryLength] = useState<ActivitySummaryLength>('MEDIUM')
+  const [summaryProposal, setSummaryProposal] = useState<ActivitySummaryProposal | null>(null)
+  const [summaryError, setSummaryError] = useState<string | null>(null)
+  const [summaryGenerating, setSummaryGenerating] = useState(false)
+  const [summaryDialogOpen, setSummaryDialogOpen] = useState(false)
+  const [replaceSummaryOpen, setReplaceSummaryOpen] = useState(false)
   const [discardFormOpen, setDiscardFormOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Activity | null>(null)
   const [deleteSubmitting, setDeleteSubmitting] = useState(false)
@@ -203,6 +253,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   const statusManuallySelected = useRef(false)
   const initialDraft = useRef<ActivityDraft>(emptyDraft())
   const formTriggerRef = useRef<HTMLElement | null>(null)
+  const summaryTriggerRef = useRef<HTMLButtonElement | null>(null)
   const discardTrigger = useRef<HTMLButtonElement | null>(null)
   const generation = useRef(0)
   const abortRef = useRef<AbortController | null>(null)
@@ -211,11 +262,21 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   const sentinelUpcoming = useRef<HTMLDivElement>(null)
   const sentinelHistory = useRef<HTMLDivElement>(null)
   const customerSearchGeneration = useRef(0)
+  const groupSearchGeneration = useRef(0)
   const responsibleSearchGeneration = useRef(0)
   const contactSearchGeneration = useRef(0)
   const customerSearchAbort = useRef<AbortController | null>(null)
+  const groupSearchAbort = useRef<AbortController | null>(null)
   const responsibleSearchAbort = useRef<AbortController | null>(null)
   const contactSearchAbort = useRef<AbortController | null>(null)
+  const summaryAbort = useRef<AbortController | null>(null)
+  const summaryRequest = useRef(0)
+  const summaryContext = useRef(0)
+  const draftRef = useRef(draft)
+  const summaryLengthRef = useRef(summaryLength)
+
+  draftRef.current = draft
+  summaryLengthRef.current = summaryLength
 
   const effectiveCustomerId = scope === 'customer' ? customerId ?? '' : selectedCustomerId
   const effectiveGroupId = scope === 'group' ? groupId ?? '' : selectedGroupId
@@ -229,6 +290,19 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     return [...customerIds].sort().join('|')
   }, [history.items, upcoming.items])
 
+  const cancelSummaryGeneration = useCallback(() => {
+    summaryRequest.current += 1
+    summaryAbort.current?.abort()
+    summaryAbort.current = null
+    setSummaryGenerating(false)
+  }, [])
+
+  const markSummaryStale = useCallback(() => {
+    cancelSummaryGeneration()
+    setSummaryError(null)
+    setSummaryProposal(current => current ? { ...current, stale: true } : null)
+  }, [cancelSummaryGeneration])
+
   useEffect(() => { setSelectedCustomerId(customerId ?? ''); setSelectedGroupId(groupId ?? '') }, [customerId, groupId, scope])
 
   useEffect(() => {
@@ -240,7 +314,12 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
           fetchPaged<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', 100, controller.signal),
           fetchPaged<GroupOption>('/api/v1/commercial-groups', 100, controller.signal)
         ])
-        if (!cancelled) { setCustomers(customerItems); setGroups(groupItems) }
+        if (!cancelled) {
+          setCustomers(customerItems)
+          setCustomerSearchOptions(customerItems.slice(0, 25))
+          setGroups(groupItems)
+          setGroupSearchOptions(groupItems.slice(0, 25))
+        }
       } catch { /* Catalogues are optional; the form remains recoverable. */ }
     }
     void loadCatalogues()
@@ -249,6 +328,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
 
   useEffect(() => () => {
     customerSearchAbort.current?.abort()
+    groupSearchAbort.current?.abort()
     responsibleSearchAbort.current?.abort()
     contactSearchAbort.current?.abort()
   }, [])
@@ -258,17 +338,46 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     customerSearchAbort.current?.abort()
     const controller = new AbortController()
     customerSearchAbort.current = controller
-    void fetchPaged<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', 100, controller.signal, query)
-      .then(value => { if (customerSearchGeneration.current === request) setCustomers(value) })
-      .catch(() => undefined)
+    setCustomerSearchLoading(true)
+    setCustomerSearchError(null)
+    void fetchFirstPage<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', 25, controller.signal, query)
+      .then(value => {
+        if (customerSearchGeneration.current !== request) return
+        setCustomerSearchOptions(value)
+        setCustomerSearchLoading(false)
+      })
+      .catch(reason => {
+        if (customerSearchGeneration.current !== request || (reason instanceof DOMException && reason.name === 'AbortError')) return
+        setCustomerSearchLoading(false)
+        setCustomerSearchError(reason instanceof Error ? reason.message : 'Customers could not be searched.')
+      })
+  }, [])
+  const searchActivityGroups = useCallback((query: string) => {
+    const request = ++groupSearchGeneration.current
+    groupSearchAbort.current?.abort()
+    const controller = new AbortController()
+    groupSearchAbort.current = controller
+    setGroupSearchLoading(true)
+    setGroupSearchError(null)
+    void fetchFirstPage<GroupOption>('/api/v1/commercial-groups', 25, controller.signal, query)
+      .then(value => {
+        if (groupSearchGeneration.current !== request) return
+        setGroupSearchOptions(value)
+        setGroupSearchLoading(false)
+      })
+      .catch(reason => {
+        if (groupSearchGeneration.current !== request || (reason instanceof DOMException && reason.name === 'AbortError')) return
+        setGroupSearchLoading(false)
+        setGroupSearchError(reason instanceof Error ? reason.message : 'Commercial groups could not be searched.')
+      })
   }, [])
   const searchResponsibleUsers = useCallback((query: string) => {
     const request = ++responsibleSearchGeneration.current
     responsibleSearchAbort.current?.abort()
     const controller = new AbortController()
     responsibleSearchAbort.current = controller
-    void fetchPaged<ActiveUser>('/api/v1/users/active', 100, controller.signal, query)
-      .then(value => { if (responsibleSearchGeneration.current === request) setActiveUsers(value) })
+    void fetchFirstPage<ActiveUser>('/api/v1/users/active', 25, controller.signal, query)
+      .then(value => { if (responsibleSearchGeneration.current === request) setActiveUserSearchOptions(value) })
       .catch(() => undefined)
   }, [])
   const searchContacts = useCallback((query: string) => {
@@ -377,6 +486,28 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   }, [formCustomerId, formOpen])
 
   useEffect(() => {
+    if (!formOpen || aiSummaryAvailable !== null) return
+    let cancelled = false
+    const controller = new AbortController()
+    void fetch('/api/v1/ai/activity-summary/capability', { credentials: 'include', cache: 'no-store', signal: controller.signal })
+      .then(async response => {
+        if (cancelled) return
+        if (!response.ok) { setAiSummaryAvailable(false); return }
+        const capability = await response.json() as { available?: boolean }
+        setAiSummaryAvailable(capability.available === true)
+      })
+      .catch(reason => {
+        if (!cancelled && !(reason instanceof DOMException && reason.name === 'AbortError')) setAiSummaryAvailable(false)
+      })
+    return () => { cancelled = true; controller.abort() }
+  }, [aiSummaryAvailable, formOpen])
+
+  useEffect(() => () => {
+    summaryAbort.current?.abort()
+    summaryRequest.current += 1
+  }, [])
+
+  useEffect(() => {
     const customerIds = activityContactCustomerKey ? activityContactCustomerKey.split('|') : []
     if (customerIds.length === 0) { setActivityContactNames({}); return }
     let cancelled = false
@@ -399,15 +530,15 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     let cancelled = false
     const controller = new AbortController()
     void fetchPaged<ActiveUser>('/api/v1/users/active', 100, controller.signal)
-      .then(value => { if (!cancelled) setActiveUsers(value) }).catch(() => undefined)
+      .then(value => { if (!cancelled) { setActiveUsers(value); setActiveUserSearchOptions(value) } }).catch(() => undefined)
     return () => { cancelled = true; controller.abort() }
   }, [formOpen])
 
   useEffect(() => {
-    const dirtyEdit = formOpen && (!editingActivity || draftIsDirty())
-    onEditingChange(dirtyEdit || formSubmitting || deleteSubmitting)
-    onOperationPendingChange?.(formSubmitting || deleteSubmitting)
-  }, [draft, editingActivity, formOpen, formSubmitting, deleteSubmitting, onEditingChange, onOperationPendingChange])
+    const dirtyEdit = formOpen && (!editingActivity || draftIsDirty() || Boolean(summaryProposal))
+    onEditingChange(dirtyEdit || formSubmitting || deleteSubmitting || summaryGenerating)
+    onOperationPendingChange?.(formSubmitting || deleteSubmitting || summaryGenerating)
+  }, [draft, editingActivity, formOpen, formSubmitting, deleteSubmitting, summaryGenerating, summaryProposal, onEditingChange, onOperationPendingChange])
 
   // Creation is a strict navigation lock from the moment the form is opened;
   // editing keeps the existing discard-confirmation policy instead.
@@ -417,8 +548,19 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
 
   useEffect(() => () => onCreationLockChange?.(false), [onCreationLockChange])
 
+  const resetSummaryState = useCallback(() => {
+    summaryContext.current += 1
+    cancelSummaryGeneration()
+    setSummaryProposal(null)
+    setSummaryError(null)
+    setSummaryDialogOpen(false)
+    setReplaceSummaryOpen(false)
+    setSummaryLength('MEDIUM')
+  }, [cancelSummaryGeneration])
+
   const openCreate = (trigger?: HTMLElement | null) => {
     onEditingChange(true)
+    resetSummaryState()
     formTriggerRef.current = trigger ?? null
     createIdempotencyKey.current = null
     createIdempotencyFingerprint.current = null
@@ -431,7 +573,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     setFormOpen(true)
   }
   const openEdit = async (activity: Activity, trigger?: HTMLElement | null) => {
-    onEditingChange(true); setFormError(null); setFormSubmitting(true)
+    onEditingChange(true); resetSummaryState(); setFormError(null); setFormSubmitting(true)
     statusManuallySelected.current = true
     formTriggerRef.current = trigger ?? null
     try {
@@ -446,18 +588,52 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     } catch (reason) { onEditingChange(false); setFormError(reason instanceof Error ? reason.message : 'Activity could not be loaded.') }
     finally { setFormSubmitting(false) }
   }
-  const closeForm = (force = false) => { if (formSubmitting && !force) return; setDiscardFormOpen(false); onEditingChange(false); onCreationLockChange?.(false); setFormOpen(false); setEditingActivity(null); setFormError(null) }
-  const draftIsDirty = () => JSON.stringify(draft) !== JSON.stringify(initialDraft.current)
+  const closeSummaryDialog = () => {
+    if (summaryGenerating) return
+    setSummaryDialogOpen(false)
+    setSummaryProposal(null)
+    setSummaryError(null)
+  }
+  const openSummaryDialog = (trigger: HTMLButtonElement) => {
+    if (!draft.notes.trim()) {
+      setSummaryError('Enter Notes before generating an AI summary.')
+      return
+    }
+    if (aiSummaryAvailable !== true) {
+      setSummaryError('AI summary generation is not available. Enter a Summary manually.')
+      return
+    }
+    summaryTriggerRef.current = trigger
+    setSummaryError(null)
+    setSummaryDialogOpen(true)
+  }
+  const closeForm = (force = false) => {
+    if (formSubmitting && !force) return
+    resetSummaryState()
+    setDiscardFormOpen(false)
+    onEditingChange(false)
+    onCreationLockChange?.(false)
+    setFormOpen(false)
+    setEditingActivity(null)
+    setFormError(null)
+  }
+  const draftIsDirty = () => JSON.stringify(draft) !== JSON.stringify(initialDraft.current) || Boolean(summaryProposal)
   const cancelForm = (trigger: HTMLElement | null) => {
     if (formSubmitting) return
+    if (summaryGenerating) cancelSummaryGeneration()
     if (!draftIsDirty()) { closeForm(); return }
     discardTrigger.current = trigger instanceof HTMLButtonElement ? trigger : null
     setDiscardFormOpen(true)
   }
   const updateDraft = <K extends keyof ActivityDraft>(key: K, value: ActivityDraft[K]) => setDraft(current => ({ ...current, [key]: value }))
+  const updateNotes = (value: string) => {
+    if (value !== draft.notes) markSummaryStale()
+    updateDraft('notes', value)
+  }
   const updateStart = (value: string) => setDraft(current => ({ ...current, startsAtLocal: value, temporalDirty: true }))
   const updateDuration = (valueMinutes: number | null) => setDraft(current => ({ ...current, durationMinutes: valueMinutes, temporalDirty: true }))
   const updateType = (value: ActivityDraft['type']) => {
+    if (value !== draft.type) markSummaryStale()
     setDraft(current => {
       if (editingActivity || statusManuallySelected.current || !value) return { ...current, type: value }
       return { ...current, type: value, status: value === 'EMAIL' || value === 'MESSAGE' ? 'COMPLETED' : 'PLANNED' }
@@ -476,6 +652,101 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
       return { ...current, status: value, durationMinutes: elapsed, temporalDirty: true }
     })
   }
+
+  const generateSummary = async (requestedLength?: ActivitySummaryLength) => {
+    if (summaryGenerating) return
+    const notesSnapshot = draft.notes
+    const activityTypeSnapshot = draft.type
+    const lengthSnapshot = requestedLength ?? summaryLength
+    if (requestedLength) {
+      summaryLengthRef.current = requestedLength
+      setSummaryLength(requestedLength)
+    }
+    if (!notesSnapshot.trim()) {
+      setSummaryError('Enter Notes before generating an AI summary.')
+      return
+    }
+    if (notesSnapshot.length > 20_000) {
+      setSummaryError('Notes must not exceed 20000 characters.')
+      return
+    }
+    if (aiSummaryAvailable !== true) {
+      setSummaryError('AI summary generation is not available. Enter a Summary manually.')
+      return
+    }
+
+    summaryAbort.current?.abort()
+    const controller = new AbortController()
+    summaryAbort.current = controller
+    const requestId = ++summaryRequest.current
+    const contextId = summaryContext.current
+    setSummaryGenerating(true)
+    setSummaryError(null)
+    try {
+      const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include', signal: controller.signal })
+      if (!csrfResponse.ok) throw new Error('Unable to obtain a CSRF token.')
+      const csrf = await csrfResponse.json() as { token: string }
+      const response = await fetch('/api/v1/ai/activity-summary', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf.token },
+        body: JSON.stringify({ notes: notesSnapshot, ...(activityTypeSnapshot ? { activityType: activityTypeSnapshot } : {}), length: lengthSnapshot }),
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (!response.ok) {
+        if (summaryContext.current === contextId && summaryRequest.current === requestId)
+          setSummaryError(await readProblem(response))
+        return
+      }
+      const result = await response.json() as { summary?: string }
+      const currentDraft = draftRef.current
+      const stillRelevant = summaryContext.current === contextId &&
+        summaryRequest.current === requestId &&
+        currentDraft.notes === notesSnapshot &&
+        currentDraft.type === activityTypeSnapshot &&
+        summaryLengthRef.current === lengthSnapshot
+      if (!stillRelevant || typeof result.summary !== 'string' || !result.summary.trim()) {
+        if (summaryContext.current === contextId && summaryRequest.current === requestId)
+          setSummaryError('The activity changed while the summary was generating. Generate again.')
+        return
+      }
+      onEditingChange(true)
+      setSummaryProposal({ text: result.summary.trim(), length: lengthSnapshot, notesSnapshot, activityTypeSnapshot, stale: false })
+    } catch (reason) {
+      if (summaryContext.current === contextId && summaryRequest.current === requestId && !(reason instanceof DOMException && reason.name === 'AbortError'))
+        setSummaryError(reason instanceof Error ? reason.message : 'AI summary generation failed.')
+    } finally {
+      if (summaryRequest.current === requestId) {
+        onOperationPendingChange?.(false)
+        setSummaryGenerating(false)
+        summaryAbort.current = null
+      }
+    }
+  }
+
+  const applySummaryProposal = () => {
+    if (!summaryProposal || summaryProposal.stale) return
+    setDraft(current => ({ ...current, summary: summaryProposal.text }))
+    setSummaryProposal(null)
+    setSummaryDialogOpen(false)
+    setReplaceSummaryOpen(false)
+    setSummaryError(null)
+  }
+
+  const acceptSummary = () => {
+    if (!summaryProposal || summaryProposal.stale || summaryGenerating) return
+    if (draft.summary.trim()) setReplaceSummaryOpen(true)
+    else applySummaryProposal()
+  }
+
+  const discardSummaryProposal = () => {
+    if (summaryGenerating) return
+    setSummaryProposal(null)
+    setSummaryError(null)
+    setSummaryDialogOpen(false)
+  }
+
   const openDelete = (activity: Activity) => setDeleteTarget(activity)
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -553,36 +824,67 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     {state.hasMore && <button type="button" className="secondary-button activity-load-more" disabled={state.loading} onClick={() => loadMore(section)}>Load more {section} activities</button>}
   </section>
 
+  const selectedCustomerOption = selectedCustomerId
+    ? customers.find(customer => customer.id === selectedCustomerId) ?? customerSearchOptions.find(customer => customer.id === selectedCustomerId) ?? { id: selectedCustomerId, legalName: selectedCustomerId, tradeName: null }
+    : undefined
+  const selectedGroupOption = selectedGroupId
+    ? groups.find(group => group.id === selectedGroupId) ?? groupSearchOptions.find(group => group.id === selectedGroupId) ?? { id: selectedGroupId, name: groupName ?? selectedGroupId }
+    : undefined
+
   return <section className="page-section activities-page" aria-labelledby="activities-title">
     <div className="page-header"><div><p className="eyebrow">Workspace / Activities</p><h2 id="activities-title">Activities</h2><p className="page-description">Shared visits, calls, emails, meetings and messages across the workspace.</p></div><button type="button" onClick={event => openCreate(event.currentTarget)} disabled={formSubmitting || deleteSubmitting}>New activity</button></div>
     <div className="customer-filters activity-filters">
-      {scope !== 'customer' && <label>Customer<select aria-label="Filter activities by customer" value={selectedCustomerId} onChange={event => { setSelectedCustomerId(event.target.value); if (event.target.value) setSelectedGroupId('') }} disabled={formOpen || formSubmitting || deleteSubmitting}><option value="">All customers</option>{customers.map(customer => <option key={customer.id} value={customer.id}>{displayName(customer, customer.id)}</option>)}</select></label>}
-      {scope !== 'customer' && <label>Commercial Group<select aria-label="Filter activities by commercial group" value={selectedGroupId} onChange={event => { setSelectedGroupId(event.target.value); if (event.target.value) setSelectedCustomerId('') }} disabled={Boolean(selectedCustomerId) || formOpen || formSubmitting || deleteSubmitting}><option value="">All groups</option>{groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>}
-      <label>Type<select aria-label="Filter activities by type" value={type} onChange={event => setType(event.target.value)} disabled={formOpen || formSubmitting || deleteSubmitting}><option value="">All types</option><option value="VISIT">Visit</option><option value="CALL">Call</option><option value="EMAIL">Email</option><option value="MEETING">Meeting</option><option value="MESSAGE">Message</option></select></label>
-      <label>Status<select aria-label="Filter activities by status" value={status} onChange={event => setStatus(event.target.value)} disabled={formOpen || formSubmitting || deleteSubmitting}><option value="">All statuses</option><option value="PLANNED">Planned</option><option value="COMPLETED">Completed</option><option value="CANCELLED">Cancelled</option></select></label>
+      {scope !== 'customer' && <SearchableSelect label="Customer" ariaLabel="Filter activities by customer" value={selectedCustomerId} selectedOption={selectedCustomerOption ? { value: selectedCustomerOption.id, label: displayName(selectedCustomerOption, selectedCustomerOption.id) } : undefined} options={[{ value: '', label: 'All customers' }, ...customerSearchOptions.map(customer => ({ value: customer.id, label: displayName(customer, customer.id) }))]} loading={customerSearchLoading} error={customerSearchError} placeholder="Search customers" emptyLabel="No matching customers." onQueryChange={searchCustomers} onChange={value => { setSelectedCustomerId(value); if (value) setSelectedGroupId('') }} disabled={formOpen || formSubmitting || deleteSubmitting} />}
+      {scope !== 'customer' && <SearchableSelect label="Commercial Group" ariaLabel="Filter activities by commercial group" value={selectedGroupId} selectedOption={selectedGroupOption ? { value: selectedGroupOption.id, label: selectedGroupOption.name } : undefined} options={[{ value: '', label: 'All groups' }, ...groupSearchOptions.map(group => ({ value: group.id, label: group.name }))]} loading={groupSearchLoading} error={groupSearchError} placeholder="Search groups" emptyLabel="No matching groups." onQueryChange={searchActivityGroups} onChange={value => { setSelectedGroupId(value); if (value) setSelectedCustomerId('') }} disabled={Boolean(selectedCustomerId) || formOpen || formSubmitting || deleteSubmitting} />}
+      <SearchableSelect label="Type" ariaLabel="Filter activities by type" value={type} options={ACTIVITY_TYPE_FILTER_OPTIONS} onChange={setType} disabled={formOpen || formSubmitting || deleteSubmitting} />
+      <SearchableSelect label="Status" ariaLabel="Filter activities by status" value={status} options={ACTIVITY_STATUS_FILTER_OPTIONS} onChange={setStatus} disabled={formOpen || formSubmitting || deleteSubmitting} />
       <label>From<input aria-label="Filter activities from" type="datetime-local" value={fromUtc} onChange={event => setFromUtc(event.target.value)} disabled={formOpen || formSubmitting || deleteSubmitting} /></label><label>To<input aria-label="Filter activities to" type="datetime-local" value={toUtc} onChange={event => setToUtc(event.target.value)} disabled={formOpen || formSubmitting || deleteSubmitting} /></label>
     </div>
     {scope === 'customer' && <p className="activity-scope-note">Customer: {customerName ?? customerId}</p>}
     {timelineError && <p role="alert" className="feedback error-feedback">{timelineError} <button type="button" className="link-button inline-action" onClick={() => restartTimeline()}>Retry timeline</button></p>}
     <div className="activity-timeline-columns">{renderSection('upcoming', upcoming, sentinelUpcoming)}{renderSection('history', history, sentinelHistory)}</div>
-    <EntityFormDialog open={formOpen} size="lg" title={editingActivity ? 'Edit activity' : 'New activity'} description="Shared activity details for the workspace." isSubmitting={formSubmitting} returnFocus={formTriggerRef.current} onRequestClose={() => cancelForm(formTriggerRef.current)}>
+    <EntityFormDialog open={formOpen} size="lg" className="activity-form-dialog" title={editingActivity ? 'Edit activity' : 'New activity'} description="Shared activity details for the workspace." isSubmitting={formSubmitting} returnFocus={formTriggerRef.current} onRequestClose={() => cancelForm(formTriggerRef.current)}>
       {formOpen && <form className="customer-form activity-form" onSubmit={submit}>
-        <fieldset className="activity-form-block activity-form-primary"><legend>{editingActivity ? 'Edit activity details' : 'New activity'}</legend><div className="form-grid">
+        <fieldset className="activity-form-block activity-form-primary"><legend>{editingActivity ? 'Edit activity details' : 'New activity'}</legend><div className="form-grid activity-details-grid">
           <label>Title *<input required maxLength={200} value={draft.title} data-dialog-autofocus onChange={event => updateDraft('title', event.target.value)} /></label>
-          {scope !== 'customer' ? <SearchableSelect label="Customer *" value={draft.customerId} required placeholder="Search customers" options={customers.map(customer => ({ value: customer.id, label: displayName(customer, customer.id) }))} onQueryChange={searchCustomers} onChange={value => updateDraft('customerId', value)} /> : <label>Customer<input value={customerName ?? customerId} readOnly /></label>}
+          {scope !== 'customer' ? <SearchableSelect label="Customer *" value={draft.customerId} required placeholder="Search customers" selectedOption={customers.find(customer => customer.id === draft.customerId) ? { value: draft.customerId, label: displayName(customers.find(customer => customer.id === draft.customerId), draft.customerId) } : undefined} options={customerSearchOptions.map(customer => ({ value: customer.id, label: displayName(customer, customer.id) }))} loading={customerSearchLoading} error={customerSearchError} onQueryChange={searchCustomers} onChange={value => updateDraft('customerId', value)} /> : <label>Customer<input value={customerName ?? customerId} readOnly /></label>}
           <SearchableSelect label="Type *" value={draft.type} required placeholder="Search types" options={typeOptions} onChange={value => updateType(value as ActivityDraft['type'])} />
           <SearchableSelect label="Status" value={draft.status} placeholder="Search statuses" options={statusOptions} onChange={value => updateStatus(value as Activity['status'])} />
           <label>Starts *<input required type="datetime-local" value={draft.startsAtLocal} onChange={event => updateStart(event.target.value)} /></label>
           {durationActivity && <DurationInput valueMinutes={draft.durationMinutes} onChange={updateDuration} />}
           <label className="activity-derived-end">Ends<input aria-label="Ends" type="datetime-local" value={localDateTimeFromUtc(derivedEndUtc)} readOnly /></label>
-          <label>Location<input maxLength={500} value={draft.location} onChange={event => updateDraft('location', event.target.value)} /></label><SearchableSelect label="Responsible" value={draft.responsibleUserId} placeholder="Search responsible users" options={[{ value: '', label: 'No responsible user' }, ...activeUserOptions.map(user => ({ value: user.id, label: user.displayName || 'Unknown user' }))]} onQueryChange={searchResponsibleUsers} onChange={value => updateDraft('responsibleUserId', value)} />
+          <label>Location<input maxLength={500} value={draft.location} onChange={event => updateDraft('location', event.target.value)} /></label><SearchableSelect label="Responsible" value={draft.responsibleUserId} placeholder="Search responsible users" selectedOption={editingActivity?.responsibleUserId === draft.responsibleUserId && editingActivity.responsibleUserDisplayName ? { value: draft.responsibleUserId, label: editingActivity.responsibleUserDisplayName } : undefined} options={[{ value: '', label: 'No responsible user' }, ...activeUserSearchOptions.map(user => ({ value: user.id, label: user.displayName || 'Unknown user' }))]} onQueryChange={searchResponsibleUsers} onChange={value => updateDraft('responsibleUserId', value)} />
           <SearchableMultiSelect label="Contacts" values={draft.contactIds} options={contacts.map(contact => ({ value: contact.id, label: `${contact.name}${contact.email ? ` (${contact.email})` : ''}` }))} onQueryChange={searchContacts} onChange={values => updateDraft('contactIds', values)} />
         </div></fieldset>
-        <fieldset className="activity-form-block activity-form-notes"><legend>Notes</legend><label>Notes<textarea className="activity-notes-field" maxLength={20000} value={draft.notes} onChange={event => updateDraft('notes', event.target.value)} /></label></fieldset>
-        <fieldset className="activity-form-block activity-form-summary"><legend>Summary</legend><label>Summary<textarea className="activity-summary-field" maxLength={2000} value={draft.summary} onChange={event => updateDraft('summary', event.target.value)} /></label></fieldset>
+        <fieldset className="activity-form-block activity-form-notes"><legend>Notes</legend><label>Notes<textarea className="activity-notes-field" maxLength={20000} value={draft.notes} onChange={event => updateNotes(event.target.value)} /></label></fieldset>
+        <fieldset className="activity-form-block activity-form-summary"><legend>Summary</legend>
+          <div className="activity-summary-tools">
+            <button ref={summaryTriggerRef} type="button" className="secondary-button" onClick={event => openSummaryDialog(event.currentTarget)} disabled={aiSummaryAvailable !== true || summaryGenerating || formSubmitting || !draft.notes.trim()}>{summaryGenerating ? 'Generating...' : 'Generate with AI'}</button>
+          </div>
+          <label>Summary<textarea className="activity-summary-field" maxLength={2000} value={draft.summary} onChange={event => updateDraft('summary', event.target.value)} /></label>
+          {aiSummaryAvailable === null && <p role="status" className="activity-summary-status">Checking AI summary availability...</p>}
+          {aiSummaryAvailable === false && <p role="status" className="activity-summary-status">AI summary generation is not available. You can enter a Summary manually.</p>}
+        </fieldset>
         {formError && <p role="alert" className="feedback error-feedback">{formError}</p>}<div className="record-actions"><button type="submit" disabled={formSubmitting}>{formSubmitting ? 'Saving activity…' : 'Save activity'}</button><button type="button" className="secondary-button" disabled={formSubmitting} onClick={() => cancelForm(formTriggerRef.current)}>Cancel</button></div></form>}
     </EntityFormDialog>
+    {summaryDialogOpen && <EntityFormDialog open size="md" className="activity-summary-dialog" title="Generate activity summary" description="Choose a length, review the draft and decide whether to use it." isSubmitting={summaryGenerating} returnFocus={summaryTriggerRef.current} onRequestClose={closeSummaryDialog}>
+      <div className="activity-summary-dialog-content">
+        <div className="activity-summary-lengths" role="group" aria-label="Summary length">
+          {SUMMARY_LENGTH_OPTIONS.map(option => <button key={option.value} type="button" className={summaryLength === option.value ? 'summary-length-active' : 'secondary-button'} aria-pressed={summaryLength === option.value} data-dialog-autofocus={summaryLength === option.value ? true : undefined} onClick={() => void generateSummary(option.value)} disabled={summaryGenerating || formSubmitting}>{option.label}</button>)}
+        </div>
+        {summaryGenerating && <p role="status" className="activity-summary-status activity-summary-status-generating"><span className="activity-summary-spinner" aria-hidden="true" />Generating summary...</p>}
+        {summaryGenerating && <button type="button" className="link-button" onClick={cancelSummaryGeneration}>Cancel generation</button>}
+        {summaryError && <p role="alert" className="feedback error-feedback">{summaryError}</p>}
+        {!summaryProposal && !summaryGenerating && !summaryError && <p className="activity-summary-status">Choose Short, Medium or Long to generate a draft.</p>}
+        {summaryProposal && <div className={`activity-summary-proposal${summaryProposal.stale ? ' is-stale' : ''}`} role="region" aria-label="AI summary proposal">
+          <div className="activity-summary-proposal-header"><strong>AI proposal ({summaryProposal.length.toLowerCase()})</strong>{summaryProposal.stale && <span role="status">Notes, activity type or length changed. Generate again before accepting.</span>}</div>
+          <label>Proposed summary<textarea className="activity-summary-proposal-field" aria-label="AI summary proposal text" maxLength={2000} value={summaryProposal.text} disabled={summaryProposal.stale || summaryGenerating} onChange={event => setSummaryProposal(current => current ? { ...current, text: event.target.value } : current)} /></label>
+          <div className="record-actions"><button type="button" onClick={acceptSummary} disabled={summaryProposal.stale || summaryGenerating}>Accept</button><button type="button" className="secondary-button" onClick={discardSummaryProposal} disabled={summaryGenerating}>Discard</button><button type="button" className="secondary-button" onClick={() => void generateSummary(summaryProposal.length)} disabled={summaryGenerating || formSubmitting}>Regenerate</button></div>
+        </div>}
+      </div>
+    </EntityFormDialog>}
     {deleteTarget && <ConfirmationDialog title="Delete activity?" description="This permanently deletes the shared activity. This action cannot be undone." confirmLabel="Delete activity" confirmClassName="danger-action" busyLabel="Deleting…" returnFocus={null} isSubmitting={deleteSubmitting} onCancel={() => { if (!deleteSubmitting) setDeleteTarget(null) }} onConfirm={() => void confirmDelete()} />}
+    {replaceSummaryOpen && <ConfirmationDialog title="Replace existing Summary?" description="This activity already has a Summary. Replace it with the AI-generated proposal?" confirmLabel="Replace summary" returnFocus={null} onCancel={() => setReplaceSummaryOpen(false)} onConfirm={applySummaryProposal} />}
     {discardFormOpen && <ConfirmationDialog title="Discard unsaved activity changes?" description="Finish editing the activity to continue." confirmLabel="Discard changes" returnFocus={discardTrigger.current} onCancel={() => setDiscardFormOpen(false)} onConfirm={() => closeForm(true)} />}
   </section>
 }

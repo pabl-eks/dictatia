@@ -505,6 +505,19 @@ public sealed class OpenApiContractTests
         Assert.DoesNotContain(requestProperties.Children.Keys,
             key => key.ToString() is "activityId" or "customerId" or "contactIds" or "responsibleUserId" or "etag");
 
+        var lengthSchema = Mapping(requestProperties, "length");
+        Assert.Equal("#/components/schemas/ActivitySummaryLength",
+            Scalar(Assert.IsType<YamlMappingNode>(Sequence(lengthSchema, "allOf").Children.Single()), "$ref"));
+        Assert.Equal("MEDIUM", Scalar(lengthSchema, "default"));
+        Assert.Equal(["SHORT", "MEDIUM", "LONG"],
+            Sequence(Mapping(schemas, "ActivitySummaryLength"), "enum").Children.Select(node => node.ToString()).ToArray());
+
+        var capability = Mapping(paths, "/api/v1/ai/activity-summary/capability");
+        var capabilityGet = Mapping(capability, "get");
+        Assert.Equal("getActivitySummaryCapability", Scalar(capabilityGet, "operationId"));
+        Assert.Equal("#/components/schemas/ActivitySummaryCapability",
+            Scalar(Mapping(Mapping(Mapping(Mapping(Mapping(capabilityGet, "responses"), "200"), "content"), "application/json"), "schema"), "$ref"));
+
         var responseSchema = Mapping(schemas, "ActivitySummaryProposal");
         Assert.Equal(["summary"], Sequence(responseSchema, "required").Children.Select(node => node.ToString()));
         Assert.Equal("2000", Scalar(Mapping(Mapping(responseSchema, "properties"), "summary"), "maxLength"));

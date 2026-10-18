@@ -140,9 +140,21 @@ public static class IdentityModule
             .Bind(configuration.GetSection(Dictatia.Api.Activities.Application.ActivitySummaryOptions.SectionName))
             .ValidateDataAnnotations()
             .ValidateOnStart();
+        services.AddSingleton<Microsoft.Extensions.Options.IValidateOptions<Dictatia.Api.Activities.Application.ActivitySummaryOptions>,
+            Dictatia.Api.Activities.Application.ActivitySummaryOptionsValidator>();
+        services.AddHttpClient(Dictatia.Api.Activities.Infrastructure.OpenAiActivitySummaryGenerator.HttpClientName,
+            client => client.Timeout = Timeout.InfiniteTimeSpan);
         services.AddScoped<Dictatia.Api.Activities.Application.ActivitySummaryService>();
-        services.AddScoped<Dictatia.Api.Activities.Application.IActivitySummaryGenerator,
-            Dictatia.Api.Activities.Application.UnavailableActivitySummaryGenerator>();
+        services.AddSingleton<Dictatia.Api.Activities.Application.UnavailableActivitySummaryGenerator>();
+        services.AddSingleton<Dictatia.Api.Activities.Infrastructure.OpenAiActivitySummaryGenerator>();
+        services.AddSingleton<Dictatia.Api.Activities.Application.IActivitySummaryGenerator>(serviceProvider =>
+        {
+            var options = serviceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<Dictatia.Api.Activities.Application.ActivitySummaryOptions>>().Value;
+            if (!options.Enabled)
+                return serviceProvider.GetRequiredService<Dictatia.Api.Activities.Application.UnavailableActivitySummaryGenerator>();
+
+            return serviceProvider.GetRequiredService<Dictatia.Api.Activities.Infrastructure.OpenAiActivitySummaryGenerator>();
+        });
         services.AddScoped<Dictatia.Api.Activities.Application.ICustomerActivityReferenceChecker, Dictatia.Api.Activities.Application.ActivityReferenceChecker>();
         services.AddScoped<Dictatia.Api.Activities.Application.IContactActivityReferenceChecker, Dictatia.Api.Activities.Application.ActivityReferenceChecker>();
         services.AddScoped<Dictatia.Api.Activities.Application.IActivityContactReferenceChecker, Dictatia.Api.Contacts.Application.ActivityContactReferenceChecker>();

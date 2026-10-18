@@ -4,14 +4,17 @@ export type SearchableSelectOption = { value: string; label: string; disabled?: 
 
 type SearchableSelectProps = {
   label: string
+  ariaLabel?: string
   value: string
   options: SearchableSelectOption[]
+  selectedOption?: SearchableSelectOption
   onChange: (value: string) => void
   disabled?: boolean
   required?: boolean
   placeholder?: string
   emptyLabel?: string
   loading?: boolean
+  error?: string | null
   onQueryChange?: (query: string) => void
 }
 
@@ -20,17 +23,25 @@ type SearchableSelectProps = {
  * input keeps native form serialization available while the visible input
  * provides keyboard search and an ARIA listbox relationship.
  */
-export function SearchableSelect({ label, value, options, onChange, disabled = false, required = false, placeholder = 'Search options', emptyLabel = 'No matching options.', loading = false, onQueryChange }: SearchableSelectProps) {
+export function SearchableSelect({ label, ariaLabel, value, options, selectedOption, onChange, disabled = false, required = false, placeholder = 'Search options', emptyLabel = 'No matching options.', loading = false, error = null, onQueryChange }: SearchableSelectProps) {
   const listboxId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
+  const selectedOptionRef = useRef<SearchableSelectOption | undefined>(undefined)
   const [open, setOpen] = useState(false)
+  const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
-  const selected = options.find(option => option.value === value)
+  const selected = options.find(option => option.value === value) ?? (selectedOption?.value === value ? selectedOption : selectedOptionRef.current?.value === value ? selectedOptionRef.current : undefined)
+  const inputAriaLabel = ariaLabel ?? label
   const filtered = useMemo(() => {
-    const normalized = query.trim().toLocaleLowerCase()
-    return normalized ? options.filter(option => option.label.toLocaleLowerCase().includes(normalized) || option.value.toLocaleLowerCase().includes(normalized)) : options
+    const normalized = normalizeSearchText(query)
+    return normalized ? options.filter(option => normalizeSearchText(option.label).includes(normalized) || normalizeSearchText(option.value).includes(normalized)) : options
   }, [options, query])
+
+  useEffect(() => {
+    if (selected) selectedOptionRef.current = selected
+    else if (!value) selectedOptionRef.current = undefined
+  }, [selected, value])
 
   useEffect(() => {
     if (!open) setQuery(selected?.label ?? '')
@@ -51,22 +62,30 @@ export function SearchableSelect({ label, value, options, onChange, disabled = f
     onChange(option.value)
     setQuery(option.label)
     setOpen(false)
-    inputRef.current?.focus()
+    setSearching(false)
+  }
+
+  const beginSearch = () => {
+    setOpen(true)
+    setSearching(true)
+    setQuery('')
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       setOpen(true)
+      setSearching(true)
       setActiveIndex(index => Math.min(index + 1, Math.max(0, filtered.length - 1)))
     } else if (event.key === 'ArrowUp') {
       event.preventDefault()
       setOpen(true)
+      setSearching(true)
       setActiveIndex(index => Math.max(0, index - 1))
     } else if (event.key === 'Enter') {
       if (open) { event.preventDefault(); choose(filtered[activeIndex]) }
     } else if (event.key === 'Escape') {
-      if (open) { event.preventDefault(); setOpen(false); setQuery(selected?.label ?? '') }
+      if (open) { event.preventDefault(); setOpen(false); setSearching(false); setQuery(selected?.label ?? '') }
     } else if (event.key === 'Home' && open) {
       event.preventDefault(); setActiveIndex(0)
     } else if (event.key === 'End' && open) {
@@ -75,12 +94,16 @@ export function SearchableSelect({ label, value, options, onChange, disabled = f
   }
 
   return <div className="searchable-select">
-    <label>{label}<input ref={inputRef} role="combobox" aria-label={label} aria-expanded={open} aria-controls={listboxId} aria-autocomplete="list" aria-activedescendant={open && filtered[activeIndex] ? `${listboxId}-option-${activeIndex}` : undefined} required={required && !value} disabled={disabled} placeholder={placeholder} value={query || selected?.label || ''} onFocus={() => { setOpen(true); setQuery('') }} onClick={() => { setOpen(true); setQuery('') }} onChange={event => { const next = event.target.value; setQuery(next); setOpen(true); const exact = options.find(option => option.value === next); if (exact) choose(exact) }} onKeyDown={handleKeyDown} onBlur={() => window.setTimeout(() => setOpen(false), 120)} /></label>
+    <label>{label}<input ref={inputRef} role="combobox" aria-label={inputAriaLabel} aria-expanded={open} aria-controls={listboxId} aria-autocomplete="list" aria-activedescendant={open && filtered[activeIndex] ? `${listboxId}-option-${activeIndex}` : undefined} required={required && !value} disabled={disabled} placeholder={placeholder} value={searching ? query : selected?.label ?? ''} onFocus={beginSearch} onClick={beginSearch} onChange={event => { const next = event.target.value; setQuery(next); setOpen(true); setSearching(true); const exact = options.find(option => option.value === next); if (exact) choose(exact) }} onKeyDown={handleKeyDown} onBlur={() => window.setTimeout(() => { setOpen(false); setSearching(false) }, 120)} /></label>
     <input type="hidden" name={label} value={value} readOnly />
-    {open && !disabled && <ul id={listboxId} role="listbox" aria-label={`${label} options`} className="searchable-select-options">
-      {loading ? <li role="status" className="searchable-select-empty">Loading options…</li> : filtered.length === 0 ? <li role="status" className="searchable-select-empty">{emptyLabel}</li> : filtered.map((option, index) => <li id={`${listboxId}-option-${index}`} role="option" aria-selected={option.value === value} aria-disabled={option.disabled || undefined} key={option.value} className={option.value === value ? 'selected' : ''} onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}>{option.label}</li>)}
+    {open && !disabled && <ul id={listboxId} role="listbox" aria-label={`${inputAriaLabel} options`} className="searchable-select-options">
+      {loading ? <li role="status" className="searchable-select-empty">Loading options…</li> : error ? <li role="status" className="searchable-select-empty">{error}</li> : filtered.length === 0 ? <li role="status" className="searchable-select-empty">{emptyLabel}</li> : filtered.map((option, index) => <li id={`${listboxId}-option-${index}`} role="option" aria-selected={option.value === value} aria-disabled={option.disabled || undefined} key={option.value} className={option.value === value ? 'selected' : ''} onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}>{option.label}</li>)}
     </ul>}
   </div>
+}
+
+function normalizeSearchText(value: string) {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
 }
 
 type SearchableMultiSelectProps = {
@@ -103,8 +126,8 @@ export function SearchableMultiSelect({ label, values, options, onChange, disabl
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const filtered = useMemo(() => {
-    const normalized = query.trim().toLocaleLowerCase()
-    return normalized ? options.filter(option => option.label.toLocaleLowerCase().includes(normalized) || option.value.toLocaleLowerCase().includes(normalized)) : options
+    const normalized = normalizeSearchText(query)
+    return normalized ? options.filter(option => normalizeSearchText(option.label).includes(normalized) || normalizeSearchText(option.value).includes(normalized)) : options
   }, [options, query])
 
   useEffect(() => {

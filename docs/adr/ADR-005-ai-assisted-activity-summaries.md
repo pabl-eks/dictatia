@@ -37,7 +37,18 @@ including unsaved Notes and new Activities.
   or cancelling the form leaves persisted data unchanged.
 - AI is optional and disabled by default. The Activities application depends
   only on a narrow provider port; Infrastructure owns the configurable HTTP
-  adapter and provider credentials.
+  adapter and provider credentials. Slice 2 implements that adapter with
+  `IHttpClientFactory` against OpenAI's Responses API, using `store=false`, no
+  tools or automatic retries, a versioned prompt, bounded output and linked
+  timeout/cancellation. The API key remains backend-only.
+- The form may request `SHORT`, `MEDIUM` or `LONG` detail through the optional
+  `length` property (default `MEDIUM`). A narrow capability read may disclose
+  only whether the feature is enabled; it must not expose provider, model,
+  endpoint or credential details.
+- Slice 3 keeps proposals ephemeral in the existing Activity dialog. The
+  preview is editable, explicit replacement confirmation protects an existing
+  Summary, and the central Activity navigation guard treats an unaccepted
+  proposal as discardable form state.
 
 ## Consequences
 

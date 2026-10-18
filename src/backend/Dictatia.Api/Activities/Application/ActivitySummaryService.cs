@@ -10,6 +10,23 @@ public sealed class ActivitySummaryOptions
 
     public bool Enabled { get; set; }
 
+    public string Provider { get; set; } = "OpenAI";
+
+    public string BaseUrl { get; set; } = "https://api.openai.com/v1";
+
+    public string Model { get; set; } = "gpt-4.1-mini";
+
+    public string ApiKey { get; set; } = string.Empty;
+
+    [Range(1, 120)]
+    public int TimeoutSeconds { get; set; } = 30;
+
+    [Range(1, 2_000)]
+    public int MaxOutputTokens { get; set; } = 600;
+
+    [Range(1, 32)]
+    public int MaxConcurrentRequests { get; set; } = 2;
+
     [Range(1, 1000)]
     public int RateLimitPerIp { get; set; } = 30;
 
@@ -20,7 +37,46 @@ public sealed class ActivitySummaryOptions
     public int RateLimitWindowSeconds { get; set; } = 60;
 }
 
-public sealed record ActivitySummaryInput(string Notes, ActivityType? ActivityType);
+public sealed class ActivitySummaryOptionsValidator : IValidateOptions<ActivitySummaryOptions>
+{
+    public ValidateOptionsResult Validate(string? name, ActivitySummaryOptions options)
+    {
+        if (!options.Enabled)
+            return ValidateOptionsResult.Success;
+
+        var failures = new List<string>();
+        if (!string.Equals(options.Provider, "OpenAI", StringComparison.OrdinalIgnoreCase))
+            failures.Add("AI:ActivitySummaries:Provider must be OpenAI.");
+
+        if (!Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out var baseUri) ||
+            baseUri.Scheme != Uri.UriSchemeHttps)
+        {
+            failures.Add("AI:ActivitySummaries:BaseUrl must be an absolute HTTPS URL.");
+        }
+
+        if (string.IsNullOrWhiteSpace(options.Model))
+            failures.Add("AI:ActivitySummaries:Model is required.");
+
+        if (string.IsNullOrWhiteSpace(options.ApiKey))
+            failures.Add("AI:ActivitySummaries:ApiKey is required when activity summaries are enabled.");
+
+        return failures.Count == 0
+            ? ValidateOptionsResult.Success
+            : ValidateOptionsResult.Fail(failures);
+    }
+}
+
+public sealed record ActivitySummaryInput(
+    string Notes,
+    ActivityType? ActivityType,
+    ActivitySummaryLength Length = ActivitySummaryLength.MEDIUM);
+
+public enum ActivitySummaryLength
+{
+    SHORT,
+    MEDIUM,
+    LONG
+}
 
 public interface IActivitySummaryGenerator
 {
@@ -84,6 +140,9 @@ public sealed class ActivitySummaryService(
         if (input.ActivityType is not null && !Enum.IsDefined(input.ActivityType.Value))
             errors["activityType"] = ["activityType must be VISIT, CALL, EMAIL, MEETING or MESSAGE."];
 
+        if (!Enum.IsDefined(input.Length))
+            errors["length"] = ["length must be SHORT, MEDIUM or LONG."];
+
         if (errors.Count > 0)
             return ActivitySummaryGenerationResult.Validation(errors);
 
@@ -121,8 +180,8 @@ public sealed class ActivitySummaryService(
 }
 
 /// <summary>
-/// Production's safe default. Slice 1 deliberately does not include a real
-/// provider or return fabricated summaries to users.
+/// Production's safe default when AI is disabled. It never fabricates a
+/// summary; the configured provider adapter is selected only after opt-in.
 /// </summary>
 public sealed class UnavailableActivitySummaryGenerator : IActivitySummaryGenerator
 {

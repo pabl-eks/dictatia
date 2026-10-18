@@ -37,7 +37,25 @@ public static class ActivitySummaryEndpoints
             .ProducesProblem(StatusCodes.Status502BadGateway)
             .ProducesProblem(StatusCodes.Status503ServiceUnavailable)
             .ProducesProblem(StatusCodes.Status504GatewayTimeout);
+        endpoints.MapGet("/api/v1/ai/activity-summary/capability", GetCapability)
+            .WithName("getActivitySummaryCapability")
+            .WithTags("Activities")
+            .RequireAuthorization()
+            .Produces<ActivitySummaryCapability>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden);
         return endpoints;
+    }
+
+    private static async Task<IResult> GetCapability(
+        HttpContext context,
+        AuthenticationService authentication,
+        IOptions<ActivitySummaryOptions> options,
+        CancellationToken cancellationToken)
+    {
+        var actor = await AuthorizeAsync(context, authentication, cancellationToken);
+        if (actor is null) return Results.Empty;
+        return Results.Json(new ActivitySummaryCapability(options.Value.Enabled), JsonOptions);
     }
 
     private static async Task<IResult> Generate(
@@ -80,7 +98,9 @@ public static class ActivitySummaryEndpoints
         ActivitySummaryGenerationResult result;
         try
         {
-            result = await service.GenerateAsync(new ActivitySummaryInput(request!.Notes!, request.ActivityType), cancellationToken);
+            result = await service.GenerateAsync(
+                new ActivitySummaryInput(request!.Notes!, request.ActivityType, request.Length ?? ActivitySummaryLength.MEDIUM),
+                cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -139,6 +159,11 @@ public static class ActivitySummaryEndpoints
                  !Enum.TryParse<ActivityType>(activityType.GetString(), ignoreCase: false, out var parsedType) ||
                  !Enum.IsDefined(parsedType)))
                 parseErrors["activityType"] = ["activityType must be VISIT, CALL, EMAIL, MEETING or MESSAGE."];
+            if (document.RootElement.TryGetProperty("length", out var length) &&
+                (length.ValueKind != JsonValueKind.String ||
+                 !Enum.TryParse<ActivitySummaryLength>(length.GetString(), ignoreCase: false, out var parsedLength) ||
+                 !Enum.IsDefined(parsedLength)))
+                parseErrors["length"] = ["length must be SHORT, MEDIUM or LONG."];
 
             if (parseErrors.Count > 0)
             {

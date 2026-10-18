@@ -1623,6 +1623,30 @@ paths:
         '504':
           $ref: '#/components/responses/ActivitySummaryTimeout'
 
+  /api/v1/ai/activity-summary/capability:
+    get:
+      operationId: getActivitySummaryCapability
+      tags: [Activities]
+      summary: Check Activity Summary availability
+      description: >-
+        Returns whether the optional Activity Summary proposal capability is
+        enabled for the authenticated workspace. The response does not expose
+        provider, model, URL or credential details.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Activity Summary capability status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivitySummaryCapability'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
   /api/v1/activities:
     get:
       operationId: listActivities
@@ -2898,6 +2922,22 @@ components:
           allOf:
             - $ref: '#/components/schemas/ActivityType'
           description: Optional Activity type context. It may be omitted for a new form before a type is selected.
+        length:
+          allOf:
+            - $ref: '#/components/schemas/ActivitySummaryLength'
+          default: MEDIUM
+          description: Requested detail target. Omitting it uses MEDIUM.
+    ActivitySummaryLength:
+      type: string
+      enum: [SHORT, MEDIUM, LONG]
+    ActivitySummaryCapability:
+      type: object
+      additionalProperties: false
+      required: [available]
+      properties:
+        available:
+          type: boolean
+          description: Whether Activity Summary proposals are enabled for this workspace.
     ActivitySummaryProposal:
       type: object
       additionalProperties: false

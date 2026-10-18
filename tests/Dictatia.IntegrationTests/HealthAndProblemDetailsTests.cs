@@ -132,6 +132,7 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
                      "/api/v1/activities",
                      "/api/v1/customers/{customerId}/activities",
                       "/api/v1/ai/activity-summary",
+                     "/api/v1/ai/activity-summary/capability",
                      "/api/v1/users/active",
                      "/api/v1/commercial-groups",
                      "/api/v1/commercial-groups/{groupId}",
@@ -164,6 +165,14 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         Assert.Equal("Current Notes value; whitespace-only values are rejected by the API.", summaryRequestSchema.GetProperty("properties").GetProperty("notes").GetProperty("description").GetString());
         Assert.Equal("#/components/schemas/ActivityType", summaryRequestSchema.GetProperty("properties").GetProperty("activityType").GetProperty("allOf")[0].GetProperty("$ref").GetString());
         Assert.Equal("Optional Activity type context. It may be omitted for a new form before a type is selected.", summaryRequestSchema.GetProperty("properties").GetProperty("activityType").GetProperty("description").GetString());
+        var runtimeLength = summaryRequestSchema.GetProperty("properties").GetProperty("length");
+        Assert.Equal("#/components/schemas/ActivitySummaryLength", runtimeLength.GetProperty("allOf")[0].GetProperty("$ref").GetString());
+        Assert.Equal("MEDIUM", runtimeLength.GetProperty("default").GetString());
+        Assert.Equal(new[] { "SHORT", "MEDIUM", "LONG" }, runtimeSchemas.GetProperty("ActivitySummaryLength").GetProperty("enum").EnumerateArray().Select(value => value.GetString()).ToArray());
+        var capabilityOperation = paths.GetProperty("/api/v1/ai/activity-summary/capability").GetProperty("get");
+        Assert.Equal("getActivitySummaryCapability", capabilityOperation.GetProperty("operationId").GetString());
+        AssertCookieAndBearerSecurity(capabilityOperation);
+        Assert.Equal("#/components/schemas/ActivitySummaryCapability", capabilityOperation.GetProperty("responses").GetProperty("200").GetProperty("content").GetProperty("application/json").GetProperty("schema").GetProperty("$ref").GetString());
         var runtimeProposalSchema = runtimeSchemas.GetProperty("ActivitySummaryProposal");
         Assert.Contains("summary", runtimeProposalSchema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
         Assert.Equal(2_000, runtimeProposalSchema.GetProperty("properties").GetProperty("summary").GetProperty("maxLength").GetInt32());

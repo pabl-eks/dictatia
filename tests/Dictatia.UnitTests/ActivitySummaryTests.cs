@@ -19,6 +19,32 @@ public sealed class ActivitySummaryTests
         Assert.Equal("A concise summary.", result.Summary);
         Assert.Equal("Notes from the form", generator.Input!.Notes);
         Assert.Equal(ActivityType.VISIT, generator.Input.ActivityType);
+        Assert.Equal(ActivitySummaryLength.MEDIUM, generator.Input.Length);
+    }
+
+    [Theory]
+    [InlineData(ActivitySummaryLength.SHORT)]
+    [InlineData(ActivitySummaryLength.MEDIUM)]
+    [InlineData(ActivitySummaryLength.LONG)]
+    public async Task Requested_summary_length_is_forwarded(ActivitySummaryLength length)
+    {
+        var generator = new StubGenerator(_ => Task.FromResult<string?>("Summary"));
+        var result = await CreateService(generator, enabled: true)
+            .GenerateAsync(new ActivitySummaryInput("valid notes", null, length), CancellationToken.None);
+
+        Assert.Equal(ActivitySummaryFailure.None, result.Failure);
+        Assert.Equal(length, generator.Input!.Length);
+    }
+
+    [Fact]
+    public async Task Unknown_summary_length_is_rejected_without_provider_call()
+    {
+        var generator = new StubGenerator(_ => Task.FromResult<string?>("not used"));
+        var result = await CreateService(generator, enabled: true)
+            .GenerateAsync(new ActivitySummaryInput("valid notes", null, (ActivitySummaryLength)999), CancellationToken.None);
+
+        Assert.Contains("length", result.Errors.Keys);
+        Assert.Null(generator.Input);
     }
 
     [Theory]
