@@ -136,6 +136,13 @@ public static class IdentityModule
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityService>();
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityQueryService>();
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityResponsibleUserLookup>();
+        services.AddOptions<Dictatia.Api.Activities.Application.ActivitySummaryOptions>()
+            .Bind(configuration.GetSection(Dictatia.Api.Activities.Application.ActivitySummaryOptions.SectionName))
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+        services.AddScoped<Dictatia.Api.Activities.Application.ActivitySummaryService>();
+        services.AddScoped<Dictatia.Api.Activities.Application.IActivitySummaryGenerator,
+            Dictatia.Api.Activities.Application.UnavailableActivitySummaryGenerator>();
         services.AddScoped<Dictatia.Api.Activities.Application.ICustomerActivityReferenceChecker, Dictatia.Api.Activities.Application.ActivityReferenceChecker>();
         services.AddScoped<Dictatia.Api.Activities.Application.IContactActivityReferenceChecker, Dictatia.Api.Activities.Application.ActivityReferenceChecker>();
         services.AddScoped<Dictatia.Api.Activities.Application.IActivityContactReferenceChecker, Dictatia.Api.Contacts.Application.ActivityContactReferenceChecker>();

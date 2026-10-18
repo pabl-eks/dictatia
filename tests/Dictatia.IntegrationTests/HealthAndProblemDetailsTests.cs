@@ -131,6 +131,7 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
                      "/api/v1/customers/{customerId}/contacts/{contactId}",
                      "/api/v1/activities",
                      "/api/v1/customers/{customerId}/activities",
+                      "/api/v1/ai/activity-summary",
                      "/api/v1/users/active",
                      "/api/v1/commercial-groups",
                      "/api/v1/commercial-groups/{groupId}",
@@ -140,6 +141,34 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         {
             Assert.True(paths.TryGetProperty(path, out _), $"Runtime OpenAPI is missing {path}.");
         }
+
+        var summaryOperation = paths.GetProperty("/api/v1/ai/activity-summary").GetProperty("post");
+        Assert.Equal("generateActivitySummary", summaryOperation.GetProperty("operationId").GetString());
+        AssertCookieAndBearerSecurity(summaryOperation);
+        AssertParameter(summaryOperation, "X-CSRF-TOKEN");
+        var summaryCsrf = summaryOperation.GetProperty("parameters").EnumerateArray()
+            .Single(parameter => parameter.GetProperty("name").GetString() == "X-CSRF-TOKEN");
+        Assert.False(summaryCsrf.TryGetProperty("required", out var summaryCsrfRequired) && summaryCsrfRequired.GetBoolean());
+        Assert.DoesNotContain(summaryOperation.GetProperty("parameters").EnumerateArray(), parameter =>
+            parameter.GetProperty("name").GetString() is "Idempotency-Key" or "If-Match");
+        foreach (var status in new[] { "200", "400", "401", "403", "413", "422", "429", "502", "503", "504" })
+            Assert.True(summaryOperation.GetProperty("responses").TryGetProperty(status, out _),
+                $"Runtime OpenAPI is missing AI summary response {status}.");
+
+        var runtimeSchemas = root.GetProperty("components").GetProperty("schemas");
+        var summaryRequestSchema = runtimeSchemas.GetProperty("GenerateActivitySummaryRequest");
+        Assert.Equal("Current Activity form snapshot used only to propose a Summary. The request never identifies or mutates a persisted Activity.", summaryRequestSchema.GetProperty("description").GetString());
+        Assert.Contains("notes", summaryRequestSchema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
+        Assert.Equal(20_000, summaryRequestSchema.GetProperty("properties").GetProperty("notes").GetProperty("maxLength").GetInt32());
+        Assert.Equal(1, summaryRequestSchema.GetProperty("properties").GetProperty("notes").GetProperty("minLength").GetInt32());
+        Assert.Equal("Current Notes value; whitespace-only values are rejected by the API.", summaryRequestSchema.GetProperty("properties").GetProperty("notes").GetProperty("description").GetString());
+        Assert.Equal("#/components/schemas/ActivityType", summaryRequestSchema.GetProperty("properties").GetProperty("activityType").GetProperty("allOf")[0].GetProperty("$ref").GetString());
+        Assert.Equal("Optional Activity type context. It may be omitted for a new form before a type is selected.", summaryRequestSchema.GetProperty("properties").GetProperty("activityType").GetProperty("description").GetString());
+        var runtimeProposalSchema = runtimeSchemas.GetProperty("ActivitySummaryProposal");
+        Assert.Contains("summary", runtimeProposalSchema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
+        Assert.Equal(2_000, runtimeProposalSchema.GetProperty("properties").GetProperty("summary").GetProperty("maxLength").GetInt32());
+        Assert.Equal(1, runtimeProposalSchema.GetProperty("properties").GetProperty("summary").GetProperty("minLength").GetInt32());
+        Assert.Equal("Untrusted proposal text. It is not persisted until the user accepts it and saves the Activity normally.", runtimeProposalSchema.GetProperty("properties").GetProperty("summary").GetProperty("description").GetString());
 
         Assert.True(paths.GetProperty("/api/v1/customers").GetProperty("get").GetProperty("responses").TryGetProperty("429", out _));
         Assert.True(paths.GetProperty("/api/v1/customers/{customerId}/addresses").GetProperty("get").GetProperty("responses").TryGetProperty("429", out _));

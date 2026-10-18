@@ -192,15 +192,16 @@ selection. MVP-007 is implemented and accepted at `9e6f7e9`; its final
 contract/runtime reconciliation and automated release checks passed. Browser
 visual review remains a documented non-blocking manual follow-up.
 
-MVP-007.1 is a planning-only, optional AI-summary increment. Its proposed
-boundary is an Activities application use case behind a narrow
-`IActivitySummaryGenerator` port, with one configurable HTTP adapter in
-Infrastructure. The domain must not depend on an AI SDK or provider response
-types. The proposal is returned as untrusted data and is persisted only when
-an authorized human accepts it through the existing Activity POST/PATCH and
-ETag flow where applicable. AI is disabled by default, provider input is
-minimized to approved Activity Notes/context, and integration credentials
-cannot confirm AI output.
+MVP-007.1 is an optional AI-summary increment. Slice 1 implements an Activities
+application use case behind the narrow `IActivitySummaryGenerator` port and a
+safe unavailable default; it exposes only the non-persisted
+`POST /api/v1/ai/activity-summary` operation. No AI SDK, provider HTTP adapter,
+migration or persistence is included. The domain must not depend on provider
+response types. The proposal is returned as untrusted data and will be
+persisted only when an authorized human accepts it through the existing
+Activity POST/PATCH and ETag flow. AI remains disabled by default, provider
+input is minimized to approved Activity Notes/context, and integration
+credentials cannot confirm AI output. Provider and PWA work remain pending.
 The approved policy permits current unsaved Notes, including new Activities,
 through an independent proposal endpoint; only the normal Activity POST/PATCH
 persists accepted text. Cookie calls retain CSRF and Bearer calls use the

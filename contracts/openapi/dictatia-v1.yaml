@@ -1572,6 +1572,57 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
+  /api/v1/ai/activity-summary:
+    post:
+      operationId: generateActivitySummary
+      tags: [Activities]
+      summary: Generate a non-persisted Activity Summary proposal
+      description: >-
+        Generates a bounded Summary proposal from the current Activity form
+        Notes snapshot. Notes may be unsaved and the Activity may not exist
+        yet. The operation never creates or updates an Activity and does not
+        require an ActivityId, CustomerId, ETag or Idempotency-Key. Cookie
+        callers require active membership and CSRF; Bearer callers require
+        the existing activities.write permission. The provider response is
+        untrusted data and must be reviewed before the normal Activity
+        POST/PATCH persists it.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GenerateActivitySummaryRequest'
+      responses:
+        '200':
+          description: A non-persisted Summary proposal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivitySummaryProposal'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '502':
+          $ref: '#/components/responses/ActivitySummaryProviderFailure'
+        '503':
+          $ref: '#/components/responses/ActivitySummaryUnavailable'
+        '504':
+          $ref: '#/components/responses/ActivitySummaryTimeout'
+
   /api/v1/activities:
     get:
       operationId: listActivities
@@ -2515,6 +2566,24 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+    ActivitySummaryProviderFailure:
+      description: The configured summary generator failed or returned an invalid bounded proposal. No Activity was persisted.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ActivitySummaryUnavailable:
+      description: Activity Summary generation is disabled or no generator is configured. Manual Activity CRUD remains available.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ActivitySummaryTimeout:
+      description: The configured summary generator did not complete within its bounded timeout. No Activity was persisted.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
     CommercialGroupConflict:
       description: The commercial group conflicts with an existing normalized name, idempotency fingerprint, assigned customers or concurrent state transition.
       content:
@@ -2814,6 +2883,31 @@ components:
         phone:
           type: [string, 'null']
           maxLength: 40
+    GenerateActivitySummaryRequest:
+      type: object
+      additionalProperties: false
+      required: [notes]
+      description: Current Activity form snapshot used only to propose a Summary. The request never identifies or mutates a persisted Activity.
+      properties:
+        notes:
+          type: string
+          minLength: 1
+          maxLength: 20000
+          description: Current Notes value; whitespace-only values are rejected by the API.
+        activityType:
+          allOf:
+            - $ref: '#/components/schemas/ActivityType'
+          description: Optional Activity type context. It may be omitted for a new form before a type is selected.
+    ActivitySummaryProposal:
+      type: object
+      additionalProperties: false
+      required: [summary]
+      properties:
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Untrusted proposal text. It is not persisted until the user accepts it and saves the Activity normally.
     ActivityType:
       type: string
       enum: [VISIT, CALL, EMAIL, MEETING, MESSAGE]

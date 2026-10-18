@@ -108,6 +108,7 @@ builder.Services.AddOpenApi("v1", options =>
                 var customerOrReference = path.StartsWith("/api/v1/customers", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/activities", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/commercial-groups", StringComparison.Ordinal) ||
+                                           path == "/api/v1/ai/activity-summary" ||
                                            path == "/api/v1/users/active" ||
                                            path == "/api/v1/reference/countries";
                 var customerDelete = path == "/api/v1/customers/{customerId}" && operation.OperationId == "deleteCustomer";
@@ -158,6 +159,12 @@ builder.Services.AddOpenApi("v1", options =>
             AddResponseHeader(operation, "200", "Location", "uri-reference");
             AddResponseHeader(operation, "201", "Location", "uri-reference");
             AddEtag(operation, "200", "201");
+        }
+
+        if (FindOperation(document, "generateActivitySummary") is { } activitySummaryOperation)
+        {
+            AddParameter(activitySummaryOperation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String,
+                minLength: 1);
         }
 
         foreach (var operationId in new[] { "updateCommercialGroup", "deleteCommercialGroup", "updateCustomer", "updateCustomerContact", "deleteCustomerContact", "updateCustomerActivity", "deleteCustomerActivity" })
@@ -227,7 +234,7 @@ builder.Services.AddOpenApi("v1", options =>
                 minLength: 1);
         }
 
-        foreach (var operationId in new[] { "listCustomerContacts", "createCustomerContact", "getCustomerContact", "updateCustomerContact", "deleteCustomerContact", "listActivities", "listCustomerActivities", "createCustomerActivity", "getCustomerActivity", "updateCustomerActivity", "deleteCustomerActivity" })
+        foreach (var operationId in new[] { "listCustomerContacts", "createCustomerContact", "getCustomerContact", "updateCustomerContact", "deleteCustomerContact", "listActivities", "listCustomerActivities", "createCustomerActivity", "getCustomerActivity", "updateCustomerActivity", "deleteCustomerActivity", "generateActivitySummary" })
         {
             if (FindOperation(document, operationId) is { } operation)
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
@@ -332,6 +339,49 @@ builder.Services.AddOpenApi("v1", options =>
                     timelineReferenceSchema.MaxLength = 2048;
                 if (timelineProperties.ContainsKey("section"))
                     timelineProperties["section"] = new OpenApiSchemaReference("ActivitySection", document);
+            }
+        }
+
+        // The AI summary endpoint is intentionally transport-only in Slice 1.
+        // Keep its generated schema aligned with the approved contract even
+        // though the application performs the same bounded validation before
+        // invoking the provider port.
+        if (document.Components is { Schemas: { } summarySchemas })
+        {
+            if (summarySchemas.TryGetValue("GenerateActivitySummaryRequest", out var requestComponent) &&
+                requestComponent is OpenApiSchema requestSchema && requestSchema.Properties is { } requestProperties)
+            {
+                requestSchema.AdditionalPropertiesAllowed = false;
+                requestSchema.Description = "Current Activity form snapshot used only to propose a Summary. The request never identifies or mutates a persisted Activity.";
+                requestSchema.Required = new HashSet<string>(["notes"], StringComparer.Ordinal);
+                if (requestProperties.TryGetValue("notes", out var notesComponent) && notesComponent is OpenApiSchema notesSchema)
+                {
+                    notesSchema.Type = JsonSchemaType.String;
+                    notesSchema.MinLength = 1;
+                    notesSchema.MaxLength = 20_000;
+                    notesSchema.Description = "Current Notes value; whitespace-only values are rejected by the API.";
+                }
+
+                if (requestProperties.ContainsKey("activityType"))
+                    requestProperties["activityType"] = new OpenApiSchema
+                    {
+                        AllOf = [new OpenApiSchemaReference("ActivityType", document)],
+                        Description = "Optional Activity type context. It may be omitted for a new form before a type is selected."
+                    };
+            }
+
+            if (summarySchemas.TryGetValue("ActivitySummaryProposal", out var proposalComponent) &&
+                proposalComponent is OpenApiSchema proposalSchema && proposalSchema.Properties is { } proposalProperties)
+            {
+                proposalSchema.AdditionalPropertiesAllowed = false;
+                proposalSchema.Required = new HashSet<string>(["summary"], StringComparer.Ordinal);
+                if (proposalProperties.TryGetValue("summary", out var summaryComponent) && summaryComponent is OpenApiSchema summarySchema)
+                {
+                    summarySchema.Type = JsonSchemaType.String;
+                    summarySchema.MinLength = 1;
+                    summarySchema.MaxLength = 2_000;
+                    summarySchema.Description = "Untrusted proposal text. It is not persisted until the user accepts it and saves the Activity normally.";
+                }
             }
         }
 
@@ -478,6 +528,7 @@ app.MapCustomerEndpoints();
 app.MapCommercialGroupEndpoints();
 app.MapContactEndpoints();
 app.MapActivityEndpoints();
+app.MapActivitySummaryEndpoints();
 
 if (app.Environment.IsEnvironment("Testing"))
 {

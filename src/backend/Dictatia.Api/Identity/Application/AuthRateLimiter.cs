@@ -66,6 +66,26 @@ public sealed class AuthRateLimiter(IMemoryCache cache)
         }
     }
 
+    /// <summary>
+    /// Activity Summary generation has its own bounded in-memory buckets. The
+    /// authenticated identity is supplied only after cookie membership or
+    /// Bearer permission validation, so rejected principals cannot create
+    /// attacker-controlled identity buckets.
+    /// </summary>
+    public RateLimitDecision TryConsumeActivitySummary(
+        string remoteIp,
+        string identity,
+        int ipLimit = 30,
+        int identityLimit = 5,
+        TimeSpan? window = null)
+        => TryConsumeWindow(
+            "activity-summary",
+            remoteIp,
+            identity,
+            window ?? TimeSpan.FromMinutes(1),
+            ipLimit,
+            identityLimit);
+
     private RateLimitDecision TryConsumeWindow(
         string operation,
         string remoteIp,

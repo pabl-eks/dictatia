@@ -918,12 +918,14 @@ is recorded as a non-blocking manual follow-up and not as an automated pass.
 
 ### MVP-007.1 - AI-generated Activity Summaries
 
-MVP-007.1 is a separate future increment depending on MVP-007. It may propose
-`summary` from saved `notes` only after the user explicitly requests it. The
-user reviews, edits, accepts or discards the proposal; AI never writes a
-business record automatically. Provider, model, privacy, retention, cost,
-credentials, prompts, observability and concurrency decisions remain open for
-that increment.
+MVP-007.1 is a separate increment depending on MVP-007. It proposes `summary`
+from the current form `notes`, including unsaved Notes, only after the user
+explicitly requests it. The user reviews, edits, accepts or discards the
+proposal; AI never writes a business record automatically. Slice 1 now
+implements only the reviewed non-persisted API/application boundary with AI
+disabled by default; provider, PWA, privacy, retention, cost, credentials,
+prompts, observability and concurrency hardening remain pending for that
+increment.
 
 MVP-007 does not add an AI button, endpoint, SDK, provider credential, worker
 or generation service.
@@ -951,4 +953,6 @@ approved closure. The authoritative OpenAPI document is reconciled with the
 runtime Activity paths and the implementation remains within the approved
 scope.
 
-MVP-007.1 and the Dashboard remain future planning items and were not started.
+MVP-007.1 is `IN PROGRESS` with Slice 1 implemented outside this MVP-007
+baseline; its provider/PWA slices and release review remain pending. The
+Dashboard remains a future planning item and was not started.

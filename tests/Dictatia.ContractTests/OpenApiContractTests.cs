@@ -473,6 +473,47 @@ public sealed class OpenApiContractTests
             Scalar(Mapping(Mapping(Mapping(listSchema, "properties"), "items"), "items"), "$ref"));
     }
 
+    [Fact]
+    public void Mvp0071_slice_one_contract_defines_non_persisted_summary_generation()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var components = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]);
+        var schemas = Mapping(components, "schemas");
+        var operation = Mapping(Mapping(paths, "/api/v1/ai/activity-summary"), "post");
+
+        Assert.Equal("generateActivitySummary", Scalar(operation, "operationId"));
+        var security = Sequence(operation, "security");
+        Assert.Contains(security.Children, requirement =>
+            Assert.IsType<YamlMappingNode>(requirement).Children.Keys.Any(key => key.ToString() == "cookieAuth"));
+        Assert.Contains(security.Children, requirement =>
+            Assert.IsType<YamlMappingNode>(requirement).Children.Keys.Any(key => key.ToString() == "bearerAuth"));
+
+        var parameters = Sequence(operation, "parameters");
+        Assert.Contains(parameters.Children,
+            parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/ConditionalCsrfHeader");
+        Assert.DoesNotContain(parameters.Children,
+            parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/ActivityIdempotencyKey");
+
+        var requestSchema = Mapping(schemas, "GenerateActivitySummaryRequest");
+        Assert.Equal(["notes"], Sequence(requestSchema, "required").Children.Select(node => node.ToString()));
+        var requestProperties = Mapping(requestSchema, "properties");
+        Assert.Equal("20000", Scalar(Mapping(requestProperties, "notes"), "maxLength"));
+        var activityTypeSchema = Mapping(requestProperties, "activityType");
+        Assert.Equal("#/components/schemas/ActivityType",
+            Scalar(Assert.IsType<YamlMappingNode>(Sequence(activityTypeSchema, "allOf").Children.Single()), "$ref"));
+        Assert.DoesNotContain(requestProperties.Children.Keys,
+            key => key.ToString() is "activityId" or "customerId" or "contactIds" or "responsibleUserId" or "etag");
+
+        var responseSchema = Mapping(schemas, "ActivitySummaryProposal");
+        Assert.Equal(["summary"], Sequence(responseSchema, "required").Children.Select(node => node.ToString()));
+        Assert.Equal("2000", Scalar(Mapping(Mapping(responseSchema, "properties"), "summary"), "maxLength"));
+
+        var responses = Mapping(operation, "responses");
+        foreach (var status in new[] { "200", "400", "401", "403", "413", "422", "429", "502", "503", "504" })
+            Assert.Contains(responses.Children.Keys, key => key.ToString() == status);
+    }
+
     private static YamlMappingNode LoadContract()
     {
         var root = FindRepositoryRoot();

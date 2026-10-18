@@ -216,15 +216,15 @@ MVP-007.1 is a separate future increment: an explicit user action may propose
 must review and accept any value before the normal Activity POST/PATCH. AI
 never writes an Activity automatically.
 The planning baseline is documented in
-`docs/planning/MVP-007.1-AI-ACTIVITY-SUMMARIES.md`; it is `READY` for
-implementation planning and
-does not add runtime operations or change the current Activity contract. The
-approved planning decision now allows the current unsaved Notes value,
-including a new Activity form, through an independent proposal operation; the
-generation never persists an Activity or Summary. Final persistence remains
-the normal Activity POST/PATCH with existing ETag, CSRF and navigation
-protections. Provider, privacy and operational parameters are implementation
-details covered by ADR-005 and the approved planning document.
+`docs/planning/MVP-007.1-AI-ACTIVITY-SUMMARIES.md`; it is `IN PROGRESS` after
+Slice 1. The independent proposal operation
+`POST /api/v1/ai/activity-summary` is now implemented with the reviewed
+OpenAPI contract, provider-neutral application port, default-disabled safe
+behavior, active-membership/`activities.write` authorization, cookie CSRF and
+dedicated rate limiting. Generation never persists an Activity or Summary;
+final persistence remains the normal Activity POST/PATCH with existing ETag,
+CSRF and navigation protections. Provider, frontend and final hardening work
+remain pending, and MVP-007.1 does not change the existing Activity contract.
 
 - Commitments remain a later increment with description, responsibility category/user, due date, status and originating Activity.
 - A future Dashboard/Home Overview may summarize activities and commitments; it is not part of MVP-007 or MVP-007.1.

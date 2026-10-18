@@ -69,9 +69,10 @@ Timeline is also complete at `9e6f7e9` after implementation, PostgreSQL/
 Testcontainers, contract/runtime, backend and frontend release validation and
 human acceptance. MVP-007.1
 AI-generated Activity Summaries is the next approved increment and is now
-`READY`: draft-based generation from unsaved Notes, human confirmation,
-provider isolation, workspace authorization and the independent API boundary
-are documented. Runtime/OpenAPI work has not started. Dashboard /
+`IN PROGRESS`: Slice 1 implements the reviewed non-persisted proposal API,
+provider-neutral application boundary, default-disabled behavior, workspace
+authorization, CSRF and rate limiting. Provider, frontend and final hardening
+remain pending. Dashboard /
 Home Overview remains future functionality and is not a separate increment at
 this stage.
 
