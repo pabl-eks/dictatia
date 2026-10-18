@@ -231,13 +231,16 @@ and concurrency rules.
 
 ### MVP-007.1 - AI-generated Activity Summaries
 
-- **Status:** PLANNED
+- **Status:** READY
 - **Value:** Reduce manual summarization while keeping the user in control of persisted CRM content.
-- **Scope:** An explicit user action proposes `Summary` from saved `Notes`; the user reviews, edits, accepts or discards the proposal and the normal Activity update persists any accepted value.
-- **Excludes:** Automatic writes, mandatory AI, provider-specific infrastructure, background generation, generation from unsaved drafts and autonomous workflow changes.
-- **Security/tests:** Provider, model, privacy, credentials, retention, cost, prompt, observability and concurrency decisions require separate approval. Test prompt/data boundaries, no-auto-write behavior and stale Activity edits.
-- **Dependencies:** MVP-007 DONE and a separate approved AI/provider decision.
-- **Commit:** `feat(activities): add reviewed activity summary proposals`
+- **Detailed plan:** [MVP-007.1 - AI-Assisted Activity Summaries](MVP-007.1-AI-ACTIVITY-SUMMARIES.md), with the approved draft-based decision recorded in [ADR-005](../adr/ADR-005-ai-assisted-activity-summaries.md). Runtime remains unimplemented and the OpenAPI contract remains unchanged until the implementation task.
+- **Scope:** An explicit user action proposes `Summary` from the current Notes in a new or existing Activity, including unsaved Notes; the user reviews, edits, accepts or discards the proposal and the normal Activity POST/PATCH persists any accepted value.
+- **Excludes:** Automatic writes, mandatory AI, provider-specific domain coupling, background generation, AI-generated CRM records, autonomous workflow changes, summary history, RAG and billing infrastructure.
+- **Security/tests:** Use active workspace authorization, CSRF for cookies, existing `activities.write` for Bearer callers, bounded/minimized input, rate limiting, safe errors, prompt-injection controls and fake-provider tests. The provider never receives unrelated CRM data and AI output never bypasses human-controlled persistence.
+- **Dependencies:** MVP-007 DONE; provider deployment parameters and the v1
+  OpenAPI update are implementation prerequisites, not a separate product
+  increment.
+- **Implementation:** Planning and architecture decisions approved; implementation is not started. MVP-007 remains DONE and MVP-007.1 is READY for a dedicated implementation task.
 
 ### MVP-008 — Commitments
 
@@ -386,3 +389,4 @@ and concurrency rules.
 | 2026-10-17 | Consolidated MVP-007 Manual Activities and Timeline, registered future MVP-007.1 AI-generated Activity Summaries and recorded Dashboard/Home Overview as future functionality. The approved Activity contract is staged in OpenAPI and MVP-007 remains `PLANNED` pending the explicit transition approval. |
 | 2026-10-17 | Human approval verified CI/OpenAPI compatibility and moved MVP-007 Manual Activities and Timeline from `PLANNED` to `READY`. The four-slice implementation plan is documented; runtime implementation, migrations and MVP-007.1 remain unauthorized. |
 | 2026-10-18 | MVP-007 Slices 1-4 were integrated in `main` at `9e6f7e9` and passed the final Release build/test matrix, PostgreSQL/Testcontainers migration and integrity checks, runtime OpenAPI/contract validation, frontend tests/lint/build, formatting and `git diff --check`. Human acceptance moved MVP-007 to `DONE`; browser visual review and persistent local migration-history inspection remain documented non-blocking limitations. MVP-007.1 was not started. |
+| 2026-10-18 | Approved the MVP-007.1 draft-based generation decision: the independent AI-summary endpoint may process current unsaved Notes for new or existing Activities, never persists during generation, and uses existing workspace/CSRF/`activities.write` controls. Added ADR-005 and moved MVP-007.1 to `READY`; runtime, OpenAPI and provider implementation remain pending. |

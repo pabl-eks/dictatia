@@ -212,8 +212,19 @@ responsible user and optimistic concurrency.
 - MVP-007 excludes AI, commitments, reminders, notifications, calendar read models and dashboard aggregation.
 
 MVP-007.1 is a separate future increment: an explicit user action may propose
-`summary` from saved `notes`, but the user must review and accept any value
-through the normal Activity update. AI never writes an Activity automatically.
+`summary` from the current form `notes`, including unsaved notes, but the user
+must review and accept any value before the normal Activity POST/PATCH. AI
+never writes an Activity automatically.
+The planning baseline is documented in
+`docs/planning/MVP-007.1-AI-ACTIVITY-SUMMARIES.md`; it is `READY` for
+implementation planning and
+does not add runtime operations or change the current Activity contract. The
+approved planning decision now allows the current unsaved Notes value,
+including a new Activity form, through an independent proposal operation; the
+generation never persists an Activity or Summary. Final persistence remains
+the normal Activity POST/PATCH with existing ETag, CSRF and navigation
+protections. Provider, privacy and operational parameters are implementation
+details covered by ADR-005 and the approved planning document.
 
 - Commitments remain a later increment with description, responsibility category/user, due date, status and originating Activity.
 - A future Dashboard/Home Overview may summarize activities and commitments; it is not part of MVP-007 or MVP-007.1.
