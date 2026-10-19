@@ -134,6 +134,9 @@ public static class IdentityModule
         services.AddScoped<Dictatia.Api.Customers.Application.ICustomerContactReferenceChecker, Dictatia.Api.Contacts.Application.ContactReferenceChecker>();
         services.AddScoped<Dictatia.Api.Contacts.Application.ContactService>();
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityService>();
+        services.AddScoped<Dictatia.Api.Commitments.Application.CommitmentService>();
+        services.AddScoped<Dictatia.Api.Commitments.Application.CommitmentAssignedUserLookup>();
+        services.AddScoped<Dictatia.Api.Customers.Application.ICustomerCommitmentReferenceChecker, Dictatia.Api.Commitments.Application.CommitmentReferenceChecker>();
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityQueryService>();
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityResponsibleUserLookup>();
         services.AddOptions<Dictatia.Api.Activities.Application.ActivitySummaryOptions>()
@@ -157,6 +160,8 @@ public static class IdentityModule
         });
         services.AddScoped<Dictatia.Api.Activities.Application.ICustomerActivityReferenceChecker, Dictatia.Api.Activities.Application.ActivityReferenceChecker>();
         services.AddScoped<Dictatia.Api.Activities.Application.IContactActivityReferenceChecker, Dictatia.Api.Activities.Application.ActivityReferenceChecker>();
+        services.AddScoped<Dictatia.Api.Activities.Application.IActivityCommitmentReferenceChecker, Dictatia.Api.Commitments.Application.CommitmentReferenceChecker>();
+        services.AddScoped<Dictatia.Api.Activities.Application.IActivityCustomerReferenceChecker, Dictatia.Api.Activities.Application.ActivityReferenceChecker>();
         services.AddScoped<Dictatia.Api.Activities.Application.IActivityContactReferenceChecker, Dictatia.Api.Contacts.Application.ActivityContactReferenceChecker>();
         services.AddScoped<Dictatia.Api.Customers.Application.ICustomerActorDisplayResolver, CustomerActorDisplayResolver>();
         services.AddSingleton<Dictatia.Api.Customers.Application.CustomerIdempotencyCleanupService>();

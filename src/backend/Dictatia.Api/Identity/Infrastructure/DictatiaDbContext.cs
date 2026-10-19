@@ -2,6 +2,7 @@ using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Customers.Domain;
 using Dictatia.Api.Contacts.Domain;
 using Dictatia.Api.Activities.Domain;
+using Dictatia.Api.Commitments.Domain;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
@@ -26,6 +27,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
     public DbSet<Contact> Contacts => Set<Contact>();
     public DbSet<Activity> Activities => Set<Activity>();
     public DbSet<ActivityContact> ActivityContacts => Set<ActivityContact>();
+    public DbSet<Commitment> Commitments => Set<Commitment>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -423,6 +425,38 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 .HasForeignKey(link => new { link.ContactId, link.CustomerId })
                 .HasPrincipalKey(contact => new { contact.Id, contact.CustomerId })
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<Commitment>(entity =>
+        {
+            entity.ToTable("Commitments", table =>
+            {
+                table.HasCheckConstraint("CK_Commitments_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
+                table.HasCheckConstraint("CK_Commitments_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
+                table.HasCheckConstraint("CK_Commitments_Category", "\"Category\" IN ('TASK', 'FOLLOW_UP', 'DELIVERABLE', 'OTHER')");
+                table.HasCheckConstraint("CK_Commitments_Status", "\"Status\" IN ('OPEN', 'COMPLETED', 'CANCELLED')");
+            });
+            entity.HasKey(commitment => commitment.Id);
+            entity.Property(commitment => commitment.Description).HasMaxLength(2_000).IsRequired();
+            entity.Property(commitment => commitment.Category).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(commitment => commitment.Status).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(commitment => commitment.DueDate).HasColumnType("date");
+            entity.Property(commitment => commitment.CreatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(commitment => commitment.UpdatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(commitment => commitment.ConcurrencyToken).IsConcurrencyToken();
+            entity.HasIndex(commitment => commitment.Status).HasDatabaseName("IX_Commitments_Status");
+            entity.HasIndex(commitment => commitment.Category).HasDatabaseName("IX_Commitments_Category");
+            entity.HasIndex(commitment => commitment.AssignedUserId).HasDatabaseName("IX_Commitments_AssignedUserId");
+            entity.HasIndex(commitment => commitment.DueDate).HasDatabaseName("IX_Commitments_DueDate");
+            entity.HasIndex(commitment => new { commitment.CustomerId, commitment.DueDate, commitment.Id }).HasDatabaseName("IX_Commitments_CustomerDueDateId");
+            entity.HasIndex(commitment => new { commitment.ActivityId, commitment.DueDate, commitment.Id }).HasDatabaseName("IX_Commitments_ActivityDueDateId");
+            entity.HasOne<Customer>().WithMany().HasForeignKey(commitment => commitment.CustomerId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Activity>().WithMany().HasForeignKey(commitment => commitment.ActivityId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(commitment => commitment.AssignedUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(commitment => commitment.CreatedByUserId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(commitment => commitment.UpdatedByUserId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<Integration>().WithMany().HasForeignKey(commitment => commitment.CreatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<Integration>().WithMany().HasForeignKey(commitment => commitment.UpdatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
         });
 
         builder.Entity<CustomerDeletionAudit>(entity =>

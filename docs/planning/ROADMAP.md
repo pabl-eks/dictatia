@@ -81,14 +81,15 @@ Dashboard /
 Home Overview remains future functionality and is not a separate increment at
 this stage.
 
-MVP-008 Commitments is the next explicitly authorized increment and is now
-`READY` for implementation. Its [approved plan](MVP-008-COMMITMENTS.md) and staged OpenAPI contract
-define shared Commitments with a required responsible member, bounded
+MVP-008 Commitments is the explicitly authorized increment and is now
+`IN_PROGRESS`. Its [approved plan](MVP-008-COMMITMENTS.md) and contract define
+shared Commitments with a required responsible member, bounded
 description/category fields, optional calendar due dates, immutable
 Activity/Customer references, terminal completion/cancellation, independent
-Bearer permissions, strong ETags and retry-safe creation. The staged paths are
-not runtime-available; implementation must be delivered as one increment and
-must reconcile runtime OpenAPI before release. Reminders, notifications,
+Bearer permissions, strong ETags and retry-safe creation. Slice 1 backend
+paths, persistence and tests are complete, including the Docker-backed
+PostgreSQL/Testcontainers matrix and runtime enum serialization regressions;
+later integration slices and final release review remain pending. Reminders, notifications,
 calendar synchronization and AI auto-creation remain outside MVP-008.
 
 ## Release gates

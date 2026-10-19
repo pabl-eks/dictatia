@@ -4,6 +4,7 @@ using Dictatia.Api.Identity.Infrastructure;
 using Dictatia.Api.Customers.Api;
 using Dictatia.Api.Contacts.Api;
 using Dictatia.Api.Activities.Api;
+using Dictatia.Api.Commitments.Api;
 using Microsoft.OpenApi;
 using Microsoft.AspNetCore.HttpOverrides;
 using System.Globalization;
@@ -108,6 +109,7 @@ builder.Services.AddOpenApi("v1", options =>
                 var customerOrReference = path.StartsWith("/api/v1/customers", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/activities", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/commercial-groups", StringComparison.Ordinal) ||
+                                           path.StartsWith("/api/v1/commitments", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/ai/activity-summary", StringComparison.Ordinal) ||
                                            path == "/api/v1/users/active" ||
                                            path == "/api/v1/reference/countries";
@@ -151,7 +153,7 @@ builder.Services.AddOpenApi("v1", options =>
             }
         }
 
-        foreach (var operationId in new[] { "createCommercialGroup", "createCustomerContact", "createCustomerActivity" })
+        foreach (var operationId in new[] { "createCommercialGroup", "createCustomerContact", "createCustomerActivity", "createCommitment" })
         {
             if (FindOperation(document, operationId) is not { } operation) continue;
             AddParameter(operation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String);
@@ -167,14 +169,14 @@ builder.Services.AddOpenApi("v1", options =>
                 minLength: 1);
         }
 
-        foreach (var operationId in new[] { "updateCommercialGroup", "deleteCommercialGroup", "updateCustomer", "updateCustomerContact", "deleteCustomerContact", "updateCustomerActivity", "deleteCustomerActivity" })
+        foreach (var operationId in new[] { "updateCommercialGroup", "deleteCommercialGroup", "updateCustomer", "updateCustomerContact", "deleteCustomerContact", "updateCustomerActivity", "deleteCustomerActivity", "updateCommitment" })
         {
             if (FindOperation(document, operationId) is not { } operation) continue;
             AddParameter(operation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String);
             AddParameter(operation, "If-Match", ParameterLocation.Header, true, JsonSchemaType.String);
         }
 
-        foreach (var operationId in new[] { "getCommercialGroup", "updateCommercialGroup", "getCustomer", "updateCustomer", "getCustomerContact", "updateCustomerContact", "getCustomerActivity", "updateCustomerActivity" })
+        foreach (var operationId in new[] { "getCommercialGroup", "updateCommercialGroup", "getCustomer", "updateCustomer", "getCustomerContact", "updateCustomerContact", "getCustomerActivity", "updateCustomerActivity", "getCommitment", "updateCommitment" })
         {
             if (FindOperation(document, operationId) is { } operation) AddEtag(operation, "200");
         }
@@ -194,6 +196,20 @@ builder.Services.AddOpenApi("v1", options =>
                 minimum: 1, maximum: 100, defaultValue: 25);
             AddParameter(contactList, "q", ParameterLocation.Query, false, JsonSchemaType.String,
                 maxLength: 100);
+        }
+
+        if (FindOperation(document, "listCommitments") is { } commitmentList)
+        {
+            AddParameter(commitmentList, "page", ParameterLocation.Query, false, JsonSchemaType.Integer, minimum: 1, defaultValue: 1);
+            AddParameter(commitmentList, "pageSize", ParameterLocation.Query, false, JsonSchemaType.Integer, minimum: 1, maximum: 100, defaultValue: 25);
+            AddParameter(commitmentList, "status", ParameterLocation.Query, false, JsonSchemaType.String);
+            AddParameter(commitmentList, "category", ParameterLocation.Query, false, JsonSchemaType.String);
+            AddParameter(commitmentList, "assignedUserId", ParameterLocation.Query, false, JsonSchemaType.String, "uuid");
+            AddParameter(commitmentList, "customerId", ParameterLocation.Query, false, JsonSchemaType.String, "uuid");
+            AddParameter(commitmentList, "activityId", ParameterLocation.Query, false, JsonSchemaType.String, "uuid");
+            AddParameter(commitmentList, "dueDateFrom", ParameterLocation.Query, false, JsonSchemaType.String, "date");
+            AddParameter(commitmentList, "dueDateTo", ParameterLocation.Query, false, JsonSchemaType.String, "date");
+            AddParameter(commitmentList, "withoutDueDate", ParameterLocation.Query, false, JsonSchemaType.Boolean);
         }
 
         foreach (var operationId in new[] { "listActivities", "listCustomerActivities" })
@@ -225,6 +241,18 @@ builder.Services.AddOpenApi("v1", options =>
                 minLength: 16, maxLength: 128);
         }
 
+        if (FindOperation(document, "createCommitment") is { } commitmentCreateOperation)
+        {
+            AddParameter(commitmentCreateOperation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String, minLength: 1);
+            AddParameter(commitmentCreateOperation, "Idempotency-Key", ParameterLocation.Header, true, JsonSchemaType.String, minLength: 16, maxLength: 128);
+        }
+
+        if (FindOperation(document, "updateCommitment") is { } commitmentUpdateOperation)
+        {
+            AddParameter(commitmentUpdateOperation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String, minLength: 1);
+            AddParameter(commitmentUpdateOperation, "If-Match", ParameterLocation.Header, true, JsonSchemaType.String, minLength: 1);
+        }
+
         foreach (var operationId in new[] { "updateCustomerContact", "deleteCustomerContact", "updateCustomerActivity", "deleteCustomerActivity" })
         {
             if (FindOperation(document, operationId) is not { } operation) continue;
@@ -234,7 +262,7 @@ builder.Services.AddOpenApi("v1", options =>
                 minLength: 1);
         }
 
-        foreach (var operationId in new[] { "listCustomerContacts", "createCustomerContact", "getCustomerContact", "updateCustomerContact", "deleteCustomerContact", "listActivities", "listCustomerActivities", "createCustomerActivity", "getCustomerActivity", "updateCustomerActivity", "deleteCustomerActivity", "generateActivitySummary" })
+        foreach (var operationId in new[] { "listCustomerContacts", "createCustomerContact", "getCustomerContact", "updateCustomerContact", "deleteCustomerContact", "listActivities", "listCustomerActivities", "createCustomerActivity", "getCustomerActivity", "updateCustomerActivity", "deleteCustomerActivity", "generateActivitySummary", "listCommitments", "createCommitment", "getCommitment", "updateCommitment" })
         {
             if (FindOperation(document, operationId) is { } operation)
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
@@ -401,6 +429,48 @@ builder.Services.AddOpenApi("v1", options =>
             }
         }
 
+        if (document.Components is { Schemas: { } commitmentSchemas })
+        {
+            static void SetCommitmentEnum(OpenApiSchema schema, params string[] values)
+            {
+                schema.Type = JsonSchemaType.String;
+                schema.Enum = values.Select(value => (JsonNode)JsonValue.Create(value)!).ToList();
+            }
+            if (commitmentSchemas.TryGetValue("CommitmentCategory", out var categoryComponent) && categoryComponent is OpenApiSchema categorySchema)
+                SetCommitmentEnum(categorySchema, "TASK", "FOLLOW_UP", "DELIVERABLE", "OTHER");
+            if (commitmentSchemas.TryGetValue("CommitmentStatus", out var statusComponent) && statusComponent is OpenApiSchema statusSchema)
+                SetCommitmentEnum(statusSchema, "OPEN", "COMPLETED", "CANCELLED");
+            foreach (var schemaName in new[] { "Commitment", "CreateCommitmentRequest", "CommitmentMergePatch" })
+            {
+                if (!commitmentSchemas.TryGetValue(schemaName, out var component) || component is not OpenApiSchema schema) continue;
+                schema.AdditionalPropertiesAllowed = false;
+                if (schema.Properties is { } properties && properties.TryGetValue("description", out var description) && description is OpenApiSchema descriptionSchema)
+                    descriptionSchema.MaxLength = 2_000;
+            }
+            if (commitmentSchemas.TryGetValue("Commitment", out var commitmentComponent) &&
+                commitmentComponent is OpenApiSchema commitmentResponseSchema && commitmentResponseSchema.Properties is { } commitmentProperties &&
+                commitmentProperties.TryGetValue("assignedUserDisplayName", out var assignedDisplay) && assignedDisplay is OpenApiSchema assignedDisplaySchema)
+                assignedDisplaySchema.MaxLength = 200;
+            if (commitmentSchemas.TryGetValue("CommitmentMergePatch", out var patchComponent) &&
+                patchComponent is OpenApiSchema patchSchema && patchSchema.Properties is { } patchProperties)
+            {
+                patchSchema.Required = new HashSet<string>(StringComparer.Ordinal);
+                if (patchProperties.TryGetValue("category", out var category) && category is OpenApiSchema patchCategorySchema)
+                    patchProperties["category"] = new OpenApiSchema { AllOf = [new OpenApiSchemaReference("CommitmentCategory", document)] };
+                if (patchProperties.TryGetValue("status", out var status) && status is OpenApiSchema patchStatusSchema)
+                    patchProperties["status"] = new OpenApiSchema { AllOf = [new OpenApiSchemaReference("CommitmentStatus", document)] };
+                foreach (var name in new[] { "description", "assignedUserId", "dueDate" })
+                {
+                    if (!patchProperties.TryGetValue(name, out var property) || property is not OpenApiSchema propertySchema) continue;
+                    propertySchema.Type = name == "description" ? JsonSchemaType.String | JsonSchemaType.Null :
+                        name == "assignedUserId" ? JsonSchemaType.String | JsonSchemaType.Null : JsonSchemaType.String | JsonSchemaType.Null;
+                    if (name == "description") propertySchema.MinLength = 1;
+                    if (name == "assignedUserId") propertySchema.Format = "uuid";
+                    if (name == "dueDate") propertySchema.Format = "date";
+                }
+            }
+        }
+
         if (document.Components is { Schemas: { } problemSchemas } &&
             problemSchemas.TryGetValue("ProblemDetails", out var problemComponent) && problemComponent is OpenApiSchema problemDetails)
         {
@@ -545,6 +615,7 @@ app.MapCommercialGroupEndpoints();
 app.MapContactEndpoints();
 app.MapActivityEndpoints();
 app.MapActivitySummaryEndpoints();
+app.MapCommitmentEndpoints();
 
 if (app.Environment.IsEnvironment("Testing"))
 {

@@ -224,9 +224,11 @@ CSRF, and PATCH uses strong ETags. Creation reuses the existing seven-day,
 actor-isolated idempotency canonicalization. Restrictive foreign keys and
 transactional checks protect Customer/Activity deletion and same-customer
 references under concurrency; no trigger, worker, repository, mediator or
-new workspace infrastructure is introduced. The reviewed `/api/v1/commitments`
-contract is staged in OpenAPI and is not runtime-available until the approved
-implementation and contract/runtime reconciliation.
+new workspace infrastructure is introduced. Slice 1 implements the reviewed
+`/api/v1/commitments` contract and its additive persistence migration. Its
+runtime enum serialization, PostgreSQL/Testcontainers FK and concurrency
+checks, unit/contract tests and build validation pass; later slices and final
+release verification remain required before the increment is accepted.
 
 All entity creation and editing forms use the shared `EntityFormDialog` pattern
 unless an explicit architectural exception is documented. The dialog provides

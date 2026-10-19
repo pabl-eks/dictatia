@@ -236,7 +236,12 @@ confirmation flow; provider responses must report terminal `status: "completed"`
 before their text is accepted. MVP-007.1 does not change the existing Activity
 persistence contract.
 
-- MVP-008 Commitments is the next approved `READY` increment. A Commitment is
+- MVP-008 Commitments is the current `IN_PROGRESS` increment. Slice 1 backend
+  domain, persistence and secured API implementation is `DONE`; its rebuilt
+  PostgreSQL/Testcontainers, unit, contract, format and diff checks pass.
+  Activity/customer integration, workspace UX and final release review remain
+  pending.
+  A Commitment is
   a shared record with a required trimmed description (maximum 2,000), one of
   `TASK`, `FOLLOW_UP`, `DELIVERABLE` or `OTHER`, a required responsible active
   member, optional calendar `dueDate`, optional immutable Activity and Customer
@@ -245,10 +250,12 @@ persistence contract.
   `CANCELLED` is allowed and terminal records remain readable but cannot be
   reopened or patched. Activity and Customer references must belong to the
   same workspace and match when both are supplied; restrictive deletion
-  conflicts preserve history. The staged API uses independent
+  conflicts preserve history. The API uses independent
   `commitments.read`/`commitments.write`, CSRF, strong ETags and seven-day
-  actor-isolated idempotency. The approved paths are staged in OpenAPI but are
-  not runtime-available until implementation and reconciliation. Reminders,
+  actor-isolated idempotency. The approved Slice 1 paths are implemented and
+  reconciled with runtime OpenAPI; its automated PostgreSQL verification has
+  passed, while final release verification for the full increment remains
+  required. Reminders,
   notifications, calendar synchronization, physical deletion and AI
   auto-creation are out of scope.
 - A future Dashboard/Home Overview may summarize activities and commitments; it is not part of MVP-007 or MVP-007.1.

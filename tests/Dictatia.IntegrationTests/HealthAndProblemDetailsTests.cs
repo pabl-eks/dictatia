@@ -136,6 +136,8 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
                      "/api/v1/users/active",
                      "/api/v1/commercial-groups",
                      "/api/v1/commercial-groups/{groupId}",
+                     "/api/v1/commitments",
+                     "/api/v1/commitments/{commitmentId}",
                      "/api/v1/admin/integrations",
                      "/api/v1/admin/integrations/{integrationId}/credentials"
                  })
@@ -230,6 +232,30 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
             Assert.True(commercialGroupDetail.GetProperty("delete").GetProperty("responses").TryGetProperty(status, out _),
                 $"Runtime OpenAPI is missing DELETE /api/v1/commercial-groups/{{groupId}} response {status}.");
 
+        var commitmentCollection = paths.GetProperty("/api/v1/commitments");
+        Assert.Equal("listCommitments", commitmentCollection.GetProperty("get").GetProperty("operationId").GetString());
+        Assert.Equal("createCommitment", commitmentCollection.GetProperty("post").GetProperty("operationId").GetString());
+        foreach (var parameter in new[] { "page", "pageSize", "status", "category", "assignedUserId", "customerId", "activityId", "dueDateFrom", "dueDateTo", "withoutDueDate" })
+            AssertParameter(commitmentCollection.GetProperty("get"), parameter);
+        AssertParameter(commitmentCollection.GetProperty("post"), "X-CSRF-TOKEN");
+        AssertParameter(commitmentCollection.GetProperty("post"), "Idempotency-Key");
+        AssertHeader(commitmentCollection.GetProperty("post"), "201", "Location");
+        AssertHeader(commitmentCollection.GetProperty("post"), "201", "ETag");
+        AssertHeader(commitmentCollection.GetProperty("post"), "200", "Location");
+        AssertHeader(commitmentCollection.GetProperty("post"), "200", "ETag");
+        AssertCookieAndBearerSecurity(commitmentCollection.GetProperty("get"));
+        AssertCookieAndBearerSecurity(commitmentCollection.GetProperty("post"));
+        var commitmentDetail = paths.GetProperty("/api/v1/commitments/{commitmentId}");
+        Assert.Equal("getCommitment", commitmentDetail.GetProperty("get").GetProperty("operationId").GetString());
+        Assert.Equal("updateCommitment", commitmentDetail.GetProperty("patch").GetProperty("operationId").GetString());
+        AssertParameter(commitmentDetail.GetProperty("patch"), "X-CSRF-TOKEN");
+        AssertParameter(commitmentDetail.GetProperty("patch"), "If-Match");
+        AssertHeader(commitmentDetail.GetProperty("get"), "200", "ETag");
+        AssertHeader(commitmentDetail.GetProperty("patch"), "200", "ETag");
+        AssertCookieAndBearerSecurity(commitmentDetail.GetProperty("get"));
+        AssertCookieAndBearerSecurity(commitmentDetail.GetProperty("patch"));
+        Assert.DoesNotContain("delete", commitmentDetail.EnumerateObject().Select(property => property.Name), StringComparer.OrdinalIgnoreCase);
+
         static void AssertHeader(JsonElement operation, string status, string name) =>
             Assert.True(operation.GetProperty("responses").GetProperty(status).GetProperty("headers").TryGetProperty(name, out _),
                 $"Runtime OpenAPI is missing response header {name} for status {status}.");
@@ -270,6 +296,12 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         }
 
         var components = root.GetProperty("components").GetProperty("schemas");
+        var commitmentSchema = components.GetProperty("Commitment");
+        Assert.Equal(2000, commitmentSchema.GetProperty("properties").GetProperty("description").GetProperty("maxLength").GetInt32());
+        Assert.Equal("date", commitmentSchema.GetProperty("properties").GetProperty("dueDate").GetProperty("format").GetString());
+        Assert.True(commitmentSchema.GetProperty("properties").TryGetProperty("assignedUserDisplayName", out _));
+        Assert.Equal(new[] { "TASK", "FOLLOW_UP", "DELIVERABLE", "OTHER" }, components.GetProperty("CommitmentCategory").GetProperty("enum").EnumerateArray().Select(value => value.GetString()).ToArray());
+        Assert.Equal(new[] { "OPEN", "COMPLETED", "CANCELLED" }, components.GetProperty("CommitmentStatus").GetProperty("enum").EnumerateArray().Select(value => value.GetString()).ToArray());
         var activitySchema = components.GetProperty("Activity");
         var activityTypeSchema = activitySchema.GetProperty("properties").GetProperty("type");
         var activityTypeEnum = ReadEnumValues(activityTypeSchema, components).ToArray();

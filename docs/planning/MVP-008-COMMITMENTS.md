@@ -1,6 +1,6 @@
 # MVP-008 - Commitments
 
-**Status:** `READY - approved for implementation; runtime not implemented`
+**Status:** `IN_PROGRESS - Slice 1 DONE; Slices 2-3 and final release review pending`
 **Scope:** MVP-008 only
 **Depends on:** MVP-007 Manual Activities and Timeline (`DONE`)
 **Owner module:** Commitments, with narrow Activities, Customers and Identity
@@ -9,10 +9,12 @@ application contracts
 
 This document is the approved functional, security, persistence and API-first
 baseline for shared Commitments. The explicit human approval recorded for this
-increment moves it to `READY`. It does not implement runtime endpoints, create
-a migration, add dependencies or authorize frontend work before the later
-implementation task. MVP-008 is one functional increment; the implementation
-steps below are internal vertical slices and do not create separate product
+increment moved it to `READY`; Slice 1 implementation has now started. The
+backend domain, runtime endpoints, EF model and additive migration are
+implemented. Slice 1 has passed Docker-backed PostgreSQL, unit, contract,
+build, format and diff validation; frontend work and final release review
+remain pending. MVP-008 is one functional increment; the implementation steps
+below are internal vertical slices and do not create separate product
 increments or approval gates.
 
 ## 1. Scope and governance
@@ -38,9 +40,10 @@ It excludes reminders, notifications, calendar synchronization, automatic or
 AI-created commitments, recurring work, private ownership, physical deletion,
 soft-delete semantics, a new workspace model and speculative infrastructure.
 
-The authoritative OpenAPI file stages the reviewed Commitments paths and
-schemas. They are deliberately not runtime-available until implementation and
-the runtime/contract comparison have completed.
+The authoritative OpenAPI file contains the reviewed Commitments paths and
+schemas, and the runtime currently exposes the same Slice 1 surface. Final
+contract/runtime reconciliation remains a release gate; later Activity,
+Customer and workspace UI paths are not implemented in this slice.
 
 ## 2. Approved domain decisions
 
@@ -218,6 +221,14 @@ authorization, validation, references, pagination, ETags, idempotent POST,
 PATCH state transitions and OpenAPI/runtime tests. Use PostgreSQL for FK,
 transaction and concurrency coverage; do not add a DELETE endpoint.
 
+**Implementation status:** `DONE`. Backend domain/application code, runtime
+endpoints, OpenAPI metadata, unit/contract tests and the additive
+`CommitmentsFoundation` migration are implemented. Docker-backed PostgreSQL
+verification passed through Testcontainers, including enum response
+serialization, concurrent idempotent creation, invalid-reference rejection
+and restrictive Customer/Activity foreign keys. The runtime uses the approved
+textual enum values in POST, replay, GET, list and PATCH responses.
+
 ### Slice 2 - Activity and customer integration
 
 Expose create/update and list affordances from the existing Activity and
@@ -266,10 +277,10 @@ fictional-data release review.
 ## 9. Documentation and release governance
 
 `BACKLOG.md`, `ROADMAP.md`, `SPECS.md`, `ARCHITECTURE.md` and `DECISIONS.md`
-record MVP-008 as the next `READY` increment and link this plan. The user
-will create `feature/mvp-008` and commit this documentation/contract update.
-MVP-008 must not move to `DONE` until implementation, full validation and
-human release approval are complete.
+record MVP-008 as `IN_PROGRESS` and Slice 1 as `DONE`. The remaining Activity/
+customer integration, workspace UX and final release review are still
+required before MVP-008 can move to `DONE`.
 
-No executable code, migration, generated runtime document, dependency or test
-is changed by this planning task.
+The current implementation task changes only the Commitments backend and its
+tests/migration; it does not implement the Activity/customer UI integration or
+the workspace UX planned for later slices.
