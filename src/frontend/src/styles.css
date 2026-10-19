@@ -215,6 +215,22 @@ button:disabled { cursor: wait; opacity: .65; }
 .activity-card-summary { display: grid; gap: .25rem; color: #b4c4d0; font-size: .9rem; }
 .activity-card-details { display: grid; gap: .35rem; padding-top: .65rem; border-top: 1px solid #294453; color: #d6e0e9; }
 .activity-card-details p { margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.commitments-section { display: grid; gap: .75rem; margin-top: .65rem; padding-top: .75rem; border-top: 1px solid #294453; }
+.commitments-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; }
+.commitments-heading h4 { margin: 0; color: #78d5c5; }
+.commitments-heading .page-description { margin: .2rem 0 0; }
+.commitment-list { display: grid; gap: .6rem; margin: 0; padding: 0; list-style: none; }
+.commitment-card { display: grid; gap: .45rem; padding: .75rem; border: 1px solid #294453; border-radius: .55rem; background: #10232c; }
+.commitment-card-header, .commitment-card-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem .7rem; }
+.commitment-card-header strong { min-width: 0; overflow-wrap: anywhere; }
+.commitment-card-meta { color: #9db0bd; font-size: .86rem; }
+.commitment-card-meta time { margin-left: auto; }
+.commitment-card-details { display: grid; gap: .2rem; padding-top: .45rem; border-top: 1px solid #294453; color: #b4c4d0; }
+.commitment-card-details p { margin: 0; overflow-wrap: anywhere; }
+.commitment-pagination { margin: .2rem 0 0; }
+.commitment-form { gap: 1rem; }
+.commitment-form textarea { min-height: 7rem; resize: vertical; }
+.commitment-form fieldset { display: grid; gap: 1rem; }
 .status-planned { color: #ffe7b0; background: #4e3c1e; }
 .status-completed { color: #bff3d7; background: #1d4a3a; }
 .status-cancelled, .status-overdue { color: #ffd0d0; background: #542d35; }

@@ -88,8 +88,10 @@ description/category fields, optional calendar due dates, immutable
 Activity/Customer references, terminal completion/cancellation, independent
 Bearer permissions, strong ETags and retry-safe creation. Slice 1 backend
 paths, persistence and tests are complete, including the Docker-backed
-PostgreSQL/Testcontainers matrix and runtime enum serialization regressions;
-later integration slices and final release review remain pending. Reminders, notifications,
+PostgreSQL/Testcontainers matrix and runtime enum serialization regressions.
+Slice 2 Activity-context integration is also complete, including paged list,
+create/edit/terminal transitions, ETag/idempotency handling and frontend
+regression coverage; workspace UX and final release review remain pending. Reminders, notifications,
 calendar synchronization and AI auto-creation remain outside MVP-008.
 
 ## Release gates

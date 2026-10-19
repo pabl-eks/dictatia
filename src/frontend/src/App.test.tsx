@@ -3392,6 +3392,7 @@ describe('App', () => {
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
       if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"customer-activity-etag"' } })
       if (path.startsWith(`/api/v1/customers/${customerId}/contacts?`)) return new Response(JSON.stringify({ items: [contact], page: 1, pageSize: 100, total: 1 }), { status: 200 })
+      if (path.startsWith(`/api/v1/commitments?activityId=${activityId}`)) return new Response(JSON.stringify({ items: [], page: 1, pageSize: 10, total: 0 }), { status: 200 })
       if (path === `/api/v1/users/active?page=1&pageSize=100`) return new Response(JSON.stringify({ items: [], totalCount: 0 }), { status: 200 })
       if (path === `/api/v1/customers/${customerId}/activities/${activityId}` && (!init || init.method === undefined)) return new Response(JSON.stringify(activity), { status: 200, headers: { ETag: '"activity-etag"' } })
       if (path.startsWith(`/api/v1/customers/${customerId}/activities`) && (!init || init.method === undefined)) {
@@ -3717,5 +3718,103 @@ describe('App', () => {
     expect(screen.getByLabelText('Notes')).toHaveValue('New notes')
     expect(screen.queryByRole('region', { name: 'AI summary proposal' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Summary')).toHaveValue('')
+  })
+
+  it('MVP-008 Slice 2 - loads activity commitments with real pagination and terminal cards are view-only', async () => {
+    const activityId = '00000000-0000-0000-0000-000000008201'
+    const customerId = '00000000-0000-0000-0000-000000008202'
+    const activity = { id: activityId, customerId, title: 'Renewal visit', type: 'VISIT', status: 'PLANNED', startsAtUtc: '2099-01-02T10:00:00Z', endsAtUtc: null, notes: null, summary: null, location: null, responsibleUserId: null, responsibleUserDisplayName: null, contactIds: [], createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: null, createdByIntegrationId: null, updatedByUserId: null, updatedByIntegrationId: null }
+    const commitment = { id: '00000000-0000-0000-0000-000000008203', description: 'Send renewal proposal', category: 'TASK', status: 'OPEN', assignedUserId: 'member', assignedUserDisplayName: 'Member', dueDate: '2099-01-03', activityId, customerId, createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: 'member', createdByIntegrationId: null, updatedByUserId: 'member', updatedByIntegrationId: null }
+    const terminal = { ...commitment, id: '00000000-0000-0000-0000-000000008204', description: 'Already completed', status: 'COMPLETED' }
+    const pageRequests: string[] = []
+    const transitionPatches: Array<{ init?: RequestInit }> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ id: customerId, legalName: 'Commitment customer', tradeName: null }], total: 1 }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path.startsWith('/api/v1/activities?')) {
+        const section = new URL(path, 'http://localhost').searchParams.get('section')
+        return new Response(JSON.stringify({ items: section === 'upcoming' ? [activity] : [], nextCursor: null, timelineReference: 'commitment-ref', hasMore: false, asOfUtc: '2026-01-01T00:00:00Z', section }), { status: 200 })
+      }
+      if (path.startsWith(`/api/v1/commitments?activityId=${activityId}`)) {
+        pageRequests.push(path)
+        const page = new URL(path, 'http://localhost').searchParams.get('page')
+        const firstPage = [commitment, ...Array.from({ length: 9 }, (_, index) => ({ ...commitment, id: `${commitment.id}-${index}`, description: `Additional commitment ${index + 1}` }))]
+        return new Response(JSON.stringify({ items: page === '2' ? [terminal] : firstPage, page: Number(page), pageSize: 10, total: 11 }), { status: 200 })
+      }
+      if (path === `/api/v1/commitments/${commitment.id}` && (!init || init.method === undefined)) return new Response(JSON.stringify(commitment), { status: 200, headers: { ETag: '"commitment-etag"' } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-transition' }), { status: 200 })
+      if (path === `/api/v1/commitments/${commitment.id}` && init?.method === 'PATCH') { transitionPatches.push({ init }); return new Response(JSON.stringify({ ...commitment, status: 'COMPLETED' }), { status: 200, headers: { ETag: '"commitment-etag-2"' } }) }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', '/activities')
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Renewal visit')).toBeInTheDocument())
+    await screen.getByText('Renewal visit').click()
+    await waitFor(() => expect(screen.getByText('Send renewal proposal')).toBeInTheDocument())
+    expect(screen.getByRole('navigation', { name: 'Commitments pagination' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled()
+    await within(screen.getByText('Send renewal proposal').closest('li') as HTMLElement).getByRole('button', { name: 'Mark completed' }).click()
+    const completionDialog = await screen.findByRole('dialog', { name: 'Complete commitment?' })
+    await within(completionDialog).getByRole('button', { name: 'Mark completed' }).click()
+    await waitFor(() => expect(transitionPatches).toHaveLength(1))
+    expect((transitionPatches[0].init?.headers as Record<string, string>)['If-Match']).toBe('"commitment-etag"')
+    expect(JSON.parse(String(transitionPatches[0].init?.body))).toEqual({ status: 'COMPLETED' })
+    await screen.getByRole('button', { name: 'Next' }).click()
+    await waitFor(() => expect(screen.getByText('Already completed')).toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Edit commitment' })).not.toBeInTheDocument()
+    expect(pageRequests.some(path => new URL(path, 'http://localhost').searchParams.get('page') === '2')).toBe(true)
+  })
+
+  it('MVP-008 Slice 2 - creates an activity commitment with stable idempotency and preserves a stale edit draft', async () => {
+    const activityId = '00000000-0000-0000-0000-000000008211'
+    const customerId = '00000000-0000-0000-0000-000000008212'
+    const activity = { id: activityId, customerId, title: 'Customer follow-up', type: 'CALL', status: 'PLANNED', startsAtUtc: '2099-01-02T10:00:00Z', endsAtUtc: null, notes: null, summary: null, location: null, responsibleUserId: null, responsibleUserDisplayName: null, contactIds: [], createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: null, createdByIntegrationId: null, updatedByUserId: null, updatedByIntegrationId: null }
+    const commitment = { id: '00000000-0000-0000-0000-000000008213', description: 'Call customer', category: 'FOLLOW_UP', status: 'OPEN', assignedUserId: 'member', assignedUserDisplayName: 'Member', dueDate: null, activityId, customerId, createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: 'member', createdByIntegrationId: null, updatedByUserId: 'member', updatedByIntegrationId: null }
+    const creates: Array<{ init?: RequestInit }> = []
+    const patches: Array<{ init?: RequestInit }> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ id: customerId, legalName: 'Commitment customer', tradeName: null }], total: 1 }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path.startsWith('/api/v1/activities?')) {
+        const section = new URL(path, 'http://localhost').searchParams.get('section')
+        return new Response(JSON.stringify({ items: section === 'upcoming' ? [activity] : [], nextCursor: null, timelineReference: 'commitment-edit-ref', hasMore: false, asOfUtc: '2026-01-01T00:00:00Z', section }), { status: 200 })
+      }
+      if (path.startsWith(`/api/v1/commitments?activityId=${activityId}`)) return new Response(JSON.stringify({ items: [commitment], page: 1, pageSize: 10, total: 1 }), { status: 200 })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-commitment' }), { status: 200 })
+      if (path === '/api/v1/commitments' && init?.method === 'POST') { creates.push({ init }); return new Response(JSON.stringify(commitment), { status: 201, headers: { ETag: '"commitment-etag"' } }) }
+      if (path === `/api/v1/commitments/${commitment.id}` && (!init || init.method === undefined)) return new Response(JSON.stringify(commitment), { status: 200, headers: { ETag: '"commitment-etag"' } })
+      if (path === `/api/v1/commitments/${commitment.id}` && init?.method === 'PATCH') { patches.push({ init }); return new Response(JSON.stringify(commitment), { status: 412, headers: { 'Content-Type': 'application/problem+json' } }) }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    window.history.replaceState({}, '', '/activities')
+    render(<App />)
+    await waitFor(() => expect(screen.getByText('Customer follow-up')).toBeInTheDocument())
+    await screen.getByText('Customer follow-up').click()
+    await waitFor(() => expect(screen.getByText('Call customer')).toBeInTheDocument())
+    await screen.getByRole('button', { name: 'New commitment' }).click()
+    fireEvent.change(screen.getByLabelText('Description *'), { target: { value: 'Call customer tomorrow' } })
+    await screen.getByRole('button', { name: 'Save commitment' }).click()
+    await waitFor(() => expect(creates).toHaveLength(1))
+    expect(JSON.parse(String(creates[0].init?.body))).toMatchObject({ activityId, customerId, assignedUserId: 'member' })
+    expect((creates[0].init?.headers as Record<string, string>)['Idempotency-Key']).toBeTruthy()
+
+    await screen.getByRole('button', { name: 'Edit commitment' }).click()
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Edit commitment' })).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText('Description *'), { target: { value: 'Changed draft' } })
+    await screen.getByRole('button', { name: 'Save commitment' }).click()
+    await waitFor(() => expect(patches).toHaveLength(1))
+    expect((patches[0].init?.headers as Record<string, string>)['If-Match']).toBe('"commitment-etag"')
+    expect(screen.getByLabelText('Description *')).toHaveValue('Changed draft')
+    expect(screen.getByRole('alert')).toHaveTextContent('changed on the server')
   })
 })

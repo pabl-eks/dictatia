@@ -1,6 +1,6 @@
 # MVP-008 - Commitments
 
-**Status:** `IN_PROGRESS - Slice 1 DONE; Slices 2-3 and final release review pending`
+**Status:** `IN_PROGRESS - Slices 1-2 DONE; Slice 3 and final release review pending`
 **Scope:** MVP-008 only
 **Depends on:** MVP-007 Manual Activities and Timeline (`DONE`)
 **Owner module:** Commitments, with narrow Activities, Customers and Identity
@@ -9,11 +9,10 @@ application contracts
 
 This document is the approved functional, security, persistence and API-first
 baseline for shared Commitments. The explicit human approval recorded for this
-increment moved it to `READY`; Slice 1 implementation has now started. The
+increment moved it to `READY`; Slices 1 and 2 are now implemented. The
 backend domain, runtime endpoints, EF model and additive migration are
-implemented. Slice 1 has passed Docker-backed PostgreSQL, unit, contract,
-build, format and diff validation; frontend work and final release review
-remain pending. MVP-008 is one functional increment; the implementation steps
+implemented. Slices 1 and 2 have passed their backend and frontend validation;
+the workspace UX and final release review remain pending. MVP-008 is one functional increment; the implementation steps
 below are internal vertical slices and do not create separate product
 increments or approval gates.
 
@@ -41,9 +40,9 @@ AI-created commitments, recurring work, private ownership, physical deletion,
 soft-delete semantics, a new workspace model and speculative infrastructure.
 
 The authoritative OpenAPI file contains the reviewed Commitments paths and
-schemas, and the runtime currently exposes the same Slice 1 surface. Final
-contract/runtime reconciliation remains a release gate; later Activity,
-Customer and workspace UI paths are not implemented in this slice.
+schemas, and the runtime currently exposes the same backend surface. Final
+contract/runtime reconciliation remains a release gate; the workspace list and
+filter UI remain in Slice 3.
 
 ## 2. Approved domain decisions
 
@@ -236,6 +235,16 @@ Customer flows. Resolve responsible-member labels through the existing narrow
 catalogue contract, preserve navigation/draft/late-response protections and
 verify that cross-customer references cannot be submitted by the UI.
 
+**Implementation status:** `DONE`. The Activity detail context now lists
+filtered Commitments with real bounded pagination, supports creation with the
+Activity/Customer references derived from the Activity and a stable
+Idempotency-Key, and supports OPEN edits plus one-way terminal transitions
+using per-resource ETags. Terminal commitments are view-only; stale,
+unauthorized and failed requests preserve the relevant state and draft.
+Frontend regression coverage includes pagination, terminal-state controls,
+creation payload/idempotency, stale ETag preservation and existing Activity
+regressions.
+
 ### Slice 3 - Workspace UX and release hardening
 
 Add the shared workspace list/filter/create/edit experience, accessible
@@ -277,10 +286,9 @@ fictional-data release review.
 ## 9. Documentation and release governance
 
 `BACKLOG.md`, `ROADMAP.md`, `SPECS.md`, `ARCHITECTURE.md` and `DECISIONS.md`
-record MVP-008 as `IN_PROGRESS` and Slice 1 as `DONE`. The remaining Activity/
-customer integration, workspace UX and final release review are still
-required before MVP-008 can move to `DONE`.
+record MVP-008 as `IN_PROGRESS` and Slices 1-2 as `DONE`. The workspace UX and
+final release review are still required before MVP-008 can move to `DONE`.
 
-The current implementation task changes only the Commitments backend and its
-tests/migration; it does not implement the Activity/customer UI integration or
-the workspace UX planned for later slices.
+The current implementation task adds only the Activity-context frontend
+integration and its regression coverage; workspace-wide Commitment UX remains
+deferred to Slice 3.

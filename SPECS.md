@@ -239,8 +239,10 @@ persistence contract.
 - MVP-008 Commitments is the current `IN_PROGRESS` increment. Slice 1 backend
   domain, persistence and secured API implementation is `DONE`; its rebuilt
   PostgreSQL/Testcontainers, unit, contract, format and diff checks pass.
-  Activity/customer integration, workspace UX and final release review remain
-  pending.
+  Slice 2 Activity-context integration is also `DONE`, including paged
+  Commitment lists, Activity-derived creation references, OPEN edit and
+  terminal transitions, ETag/idempotency handling and frontend regressions.
+  Workspace UX and final release review remain pending.
   A Commitment is
   a shared record with a required trimmed description (maximum 2,000), one of
   `TASK`, `FOLLOW_UP`, `DELIVERABLE` or `OTHER`, a required responsible active

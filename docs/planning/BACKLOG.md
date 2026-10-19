@@ -244,15 +244,15 @@ and concurrency rules.
 
 ### MVP-008 — Commitments
 
-- **Status:** IN_PROGRESS - Slice 1 DONE; Activity/customer integration, workspace UX and final release review pending
+- **Status:** IN_PROGRESS - Slices 1-2 DONE; workspace UX and final release review pending
 - **Value:** Follow-ups become trackable shared records.
-- **Detailed plan:** [MVP-008 - Commitments](MVP-008-COMMITMENTS.md). The approved baseline defines shared records, `OPEN`/`COMPLETED`/`CANCELLED` lifecycle, required responsible member, optional due date and immutable Activity/Customer references, independent Bearer scopes, ETags and seven-day idempotent creation. Slice 1 backend paths, metadata, migration, enum serialization and PostgreSQL/Testcontainers tests are `DONE`; Activity/customer integration, workspace UX and final reconciliation remain pending.
+- **Detailed plan:** [MVP-008 - Commitments](MVP-008-COMMITMENTS.md). The approved baseline defines shared records, `OPEN`/`COMPLETED`/`CANCELLED` lifecycle, required responsible member, optional due date and immutable Activity/Customer references, independent Bearer scopes, ETags and seven-day idempotent creation. Slices 1-2 are `DONE`, including backend paths, migration, enum serialization, PostgreSQL/Testcontainers tests and Activity-context frontend integration; workspace UX and final reconciliation remain pending.
 - **Scope:** Shared Commitment create/list/get/update, description/category/responsible member, optional calendar due date, terminal status transitions, optional originating Activity and Customer, bounded filters/pagination, attribution, concurrency and Activity/customer UI integration.
 - **Excludes:** Physical deletion, reminders, notifications, recurring work, calendar synchronization, private ownership and AI auto-creation.
 - **Security/tests:** Enforce active membership, CSRF, independent `commitments.read`/`commitments.write`, same-workspace references, Activity/Customer consistency, strong ETags, idempotency, restrictive deletion references and safe denial paths with PostgreSQL concurrency coverage.
 - **Acceptance/demo:** A Member creates a shared commitment, another Member reads and updates it, and the Activity flow can create or update a commitment without cross-customer references.
 - **Dependencies:** MVP-007.
-- **Implementation:** One functional increment with internal implementation slices for domain/API, Activity/customer integration and workspace UX/release hardening. Slice 1 domain/API and migration work is `DONE` after the complete integration, unit, contract, build, format and diff checks; the increment remains in progress until the later slices and release review pass.
+- **Implementation:** One functional increment with internal implementation slices for domain/API, Activity/customer integration and workspace UX/release hardening. Slices 1-2 are `DONE` after their backend/frontend tests and checks; the increment remains in progress until the workspace UX and release review pass.
 - **Commit:** `feat(commitments): add activity commitments`
 
 ### MVP-009 — Private note capture and upload
@@ -399,3 +399,4 @@ and concurrency rules.
 | 2026-10-18 | Consolidated the approved MVP-008 Commitments model, lifecycle, security, persistence and staged OpenAPI contract. Human authorization moved MVP-008 from `PLANNED` to `READY`; runtime, migration and frontend implementation remain pending. |
 | 2026-10-18 | Implemented MVP-008 Slice 1 backend domain, persistence migration, secured four-operation API, OpenAPI metadata and unit/contract/integration coverage. Runtime OpenAPI was manually reconciled; Docker-backed PostgreSQL verification and later slices remain pending, so MVP-008 is `IN_PROGRESS`. |
 | 2026-10-19 | Corrected Commitment response enum serialization to the approved JSON strings, added explicit POST/GET/list/PATCH/replay assertions and direct PostgreSQL FK/restrictive-delete coverage. Rebuilt and passed 145 integration, 108 unit and 15 contract tests, format and `git diff --check`; MVP-008 Slice 1 is `DONE` while the increment remains `IN_PROGRESS`. |
+| 2026-10-19 | Implemented MVP-008 Slice 2 Activity-context integration: filtered paged Commitment list, create/edit/terminal transitions with Activity-derived references, stable creation idempotency, per-resource ETags and frontend regression coverage. Slice 2 is `DONE`; workspace UX and final release review remain pending. |

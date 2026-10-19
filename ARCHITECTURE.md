@@ -227,8 +227,11 @@ references under concurrency; no trigger, worker, repository, mediator or
 new workspace infrastructure is introduced. Slice 1 implements the reviewed
 `/api/v1/commitments` contract and its additive persistence migration. Its
 runtime enum serialization, PostgreSQL/Testcontainers FK and concurrency
-checks, unit/contract tests and build validation pass; later slices and final
-release verification remain required before the increment is accepted.
+checks, unit/contract tests and build validation pass. Slice 2 integrates
+Commitments into the Activity detail context with filtered pagination,
+Activity-derived references, ETag/idempotency handling and frontend
+regressions; workspace UX and final release verification remain required
+before the increment is accepted.
 
 All entity creation and editing forms use the shared `EntityFormDialog` pattern
 unless an explicit architectural exception is documented. The dialog provides
