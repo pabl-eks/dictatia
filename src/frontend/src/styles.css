@@ -286,6 +286,7 @@ button:disabled { cursor: wait; opacity: .65; }
 .searchable-select-options li[aria-disabled="true"] { cursor: not-allowed; opacity: .6; }
 .searchable-select-empty { color: #9db0bd; cursor: default !important; }
 .searchable-select-clear { align-self: flex-start; margin-top: .35rem; }
+.reference-placeholder { display: inline-block; min-width: 8rem; color: #9db0bd; }
 .customer-identity { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .75rem; color: #b4c4d0; }
 .customer-identity strong { color: #f5fbff; font-size: 1.05rem; }
 .customer-detail-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .6rem; }

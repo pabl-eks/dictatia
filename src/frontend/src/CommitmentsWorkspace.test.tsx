@@ -38,6 +38,69 @@ afterEach(() => {
 })
 
 describe('CommitmentsWorkspace', () => {
+  it('does not flash customer or activity UUIDs while commitment references resolve', async () => {
+    const customerReferenceResolvers: Array<(response: Response) => void> = []
+    const activityReferenceResolvers: Array<(response: Response) => void> = []
+    const withReferences = commitment({ customerId, activityId, assignedUserDisplayName: null })
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.startsWith('/api/v1/commitments?')) return new Response(JSON.stringify({ items: [withReferences], page: 1, pageSize: 10, total: 1 }), { status: 200 })
+      if (path.startsWith('/api/v1/activities?section=')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (path.startsWith('/api/v1/users/active?')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}`) return new Promise<Response>(resolve => customerReferenceResolvers.push(resolve))
+      if (path === `/api/v1/customers/${customerId}/activities/${activityId}`) return new Promise<Response>(resolve => activityReferenceResolvers.push(resolve))
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    renderWorkspace()
+
+    expect(await screen.findByText('Loading customer…')).toBeInTheDocument()
+    expect(screen.getByText('Loading activity…')).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(customerId)
+    expect(document.body).not.toHaveTextContent(activityId)
+    expect(document.body).toHaveTextContent('Call customer')
+
+    await waitFor(() => expect(customerReferenceResolvers.length).toBeGreaterThan(0))
+    customerReferenceResolvers.forEach(resolve => resolve(new Response(JSON.stringify({ id: customerId, legalName: 'Acme', tradeName: null }), { status: 200 })))
+    await waitFor(() => expect(screen.getByText('Acme')).toBeInTheDocument())
+    await waitFor(() => expect(activityReferenceResolvers.length).toBeGreaterThan(0))
+    expect(document.body).not.toHaveTextContent(activityId)
+
+    activityReferenceResolvers.forEach(resolve => resolve(new Response(JSON.stringify({ id: activityId, title: 'Renewal visit', customerId }), { status: 200 })))
+    await waitFor(() => expect(screen.getByText('Renewal visit')).toBeInTheDocument())
+    expect(document.body).not.toHaveTextContent(customerId)
+    expect(document.body).not.toHaveTextContent(activityId)
+  })
+
+  it('shows neutral fallbacks when commitment references are unavailable', async () => {
+    const withReferences = commitment({ customerId, activityId, assignedUserDisplayName: null })
+    const activityReferenceResolvers: Array<(response: Response) => void> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.startsWith('/api/v1/commitments?')) return new Response(JSON.stringify({ items: [withReferences], page: 1, pageSize: 10, total: 1 }), { status: 200 })
+      if (path.startsWith('/api/v1/activities?section=')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (path.startsWith('/api/v1/users/active?')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}`) return new Response(null, { status: 403 })
+      if (path === `/api/v1/customers/${customerId}/activities/${activityId}`) return new Promise<Response>(resolve => activityReferenceResolvers.push(resolve))
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    renderWorkspace()
+
+    expect(await screen.findByText('Unavailable customer')).toBeInTheDocument()
+    expect(screen.queryByText('Loading customer…')).not.toBeInTheDocument()
+    expect(screen.getByText('Loading activity…')).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(customerId)
+    expect(document.body).not.toHaveTextContent(activityId)
+    await waitFor(() => expect(activityReferenceResolvers.length).toBeGreaterThan(0))
+    activityReferenceResolvers.forEach(resolve => resolve(new Response(null, { status: 404 })))
+    expect(await screen.findByText('Unavailable activity')).toBeInTheDocument()
+    expect(screen.getByText('Unknown user')).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(customerId)
+    expect(document.body).not.toHaveTextContent(activityId)
+  })
+
   it('uses server pagination and keeps filters in the request', async () => {
     const requests: string[] = []
     const fetchMock = baseFetch([commitment()], 21)

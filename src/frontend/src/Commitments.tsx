@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ConfirmationDialog } from './ConfirmationDialog'
 import { EntityFormDialog } from './EntityFormDialog'
+import { ReferenceLabel } from './ReferenceLabel'
 import { SearchableSelect } from './SearchableSelect'
 
 export type Commitment = {
@@ -56,6 +57,7 @@ function commitmentError(response: Response, fallback: string) {
 
 export function CommitmentsSection({
   activityId,
+  activityTitle,
   customerId,
   customerLabel,
   currentUserId,
@@ -67,6 +69,7 @@ export function CommitmentsSection({
   onOperationPendingChange,
 }: {
   activityId: string
+  activityTitle: string
   customerId: string
   customerLabel: string
   currentUserId?: string
@@ -298,8 +301,8 @@ export function CommitmentsSection({
     {items.length > 0 && <ul className="commitment-list">
       {items.map(commitment => <li key={commitment.id} className="commitment-card">
         <div className="commitment-card-header"><strong>{commitment.description}</strong><span className={`status-pill status-${commitment.status.toLowerCase()}`}>{statusLabel(commitment.status)}</span></div>
-        <div className="commitment-card-meta"><span>{categoryLabel(commitment.category)}</span><span>Responsible: {commitment.assignedUserDisplayName ?? 'Unknown user'}</span>{commitment.dueDate && <time dateTime={commitment.dueDate}>Due {commitment.dueDate}</time>}</div>
-        {detailsId === commitment.id && <div className="commitment-card-details"><p><strong>Customer:</strong> {customerLabel}</p><p><strong>Activity:</strong> {activityId}</p></div>}
+        <div className="commitment-card-meta"><span>{categoryLabel(commitment.category)}</span><span>Responsible: <ReferenceLabel label={commitment.assignedUserDisplayName} loadingLabel="Loading user…" unavailableLabel="Unknown user" /></span>{commitment.dueDate && <time dateTime={commitment.dueDate}>Due {commitment.dueDate}</time>}</div>
+        {detailsId === commitment.id && <div className="commitment-card-details"><p><strong>Customer:</strong> {customerLabel}</p><p><strong>Activity:</strong> {activityTitle}</p></div>}
         <div className="record-actions">
           <button type="button" className="secondary-button" onClick={() => setDetailsId(current => current === commitment.id ? null : commitment.id)}>{detailsId === commitment.id ? 'Hide details' : 'View details'}</button>
           {commitment.status === 'OPEN' && <><button type="button" onClick={event => void openEdit(commitment, event.currentTarget)}>Edit commitment</button><button type="button" className="secondary-button" onClick={() => { setTransitionError(null); setTransitionTarget({ commitment, status: 'COMPLETED' }) }}>Mark completed</button><button type="button" className="danger-action" onClick={() => { setTransitionError(null); setTransitionTarget({ commitment, status: 'CANCELLED' }) }}>Cancel commitment</button></>}
@@ -309,7 +312,7 @@ export function CommitmentsSection({
     {totalPages > 1 && <nav className="pagination commitment-pagination" aria-label="Commitments pagination"><button type="button" className="secondary-button" disabled={page <= 1 || loading} onClick={() => void loadPage(page - 1)}>Previous</button><span>Page {page} of {totalPages}</span><button type="button" className="secondary-button" disabled={page >= totalPages || loading} onClick={() => void loadPage(page + 1)}>Next</button></nav>}
 
     <EntityFormDialog open={formOpen} size="md" className="commitment-form-dialog" title={editingCommitment ? 'Edit commitment' : 'New commitment'} description={`Commitment for ${customerLabel}.`} isSubmitting={formSubmitting} returnFocus={formTriggerRef.current} onRequestClose={cancelForm}>
-      {formOpen && <form className="customer-form commitment-form" onSubmit={submit}><fieldset><legend>{editingCommitment ? 'Edit commitment details' : 'New commitment'}</legend><label>Description *<textarea required maxLength={2000} data-dialog-autofocus value={draft.description} onChange={event => updateDraft('description', event.target.value)} /></label><div className="form-grid"><SearchableSelect label="Category *" value={draft.category} options={categoryOptions} onChange={value => updateDraft('category', value as Commitment['category'])} /><SearchableSelect label="Assigned user *" value={draft.assignedUserId} selectedOption={assignedOptions.find(user => user.id === draft.assignedUserId) ? { value: draft.assignedUserId, label: assignedOptions.find(user => user.id === draft.assignedUserId)?.displayName ?? draft.assignedUserId } : undefined} options={assignedOptions.map(user => ({ value: user.id, label: user.displayName || user.email || user.id }))} onQueryChange={onSearchUsers} onChange={value => updateDraft('assignedUserId', value)} /></div><label>Due date<input type="date" value={draft.dueDate} onChange={event => updateDraft('dueDate', event.target.value)} /></label></fieldset>{formError && <p role="alert" className="feedback error-feedback">{formError}</p>}<div className="record-actions"><button type="submit" disabled={formSubmitting}>{formSubmitting ? 'Saving...' : 'Save commitment'}</button><button type="button" className="secondary-button" disabled={formSubmitting} onClick={cancelForm}>Cancel</button></div></form>}
+      {formOpen && <form className="customer-form commitment-form" onSubmit={submit}><fieldset><legend>{editingCommitment ? 'Edit commitment details' : 'New commitment'}</legend><label>Description *<textarea required maxLength={2000} data-dialog-autofocus value={draft.description} onChange={event => updateDraft('description', event.target.value)} /></label><div className="form-grid"><SearchableSelect label="Category *" value={draft.category} options={categoryOptions} onChange={value => updateDraft('category', value as Commitment['category'])} /><SearchableSelect label="Assigned user *" value={draft.assignedUserId} selectedOption={assignedOptions.find(user => user.id === draft.assignedUserId) ? { value: draft.assignedUserId, label: assignedOptions.find(user => user.id === draft.assignedUserId)?.displayName ?? 'Unknown user' } : undefined} options={assignedOptions.map(user => ({ value: user.id, label: user.displayName || user.email || 'Unknown user' }))} onQueryChange={onSearchUsers} onChange={value => updateDraft('assignedUserId', value)} /></div><label>Due date<input type="date" value={draft.dueDate} onChange={event => updateDraft('dueDate', event.target.value)} /></label></fieldset>{formError && <p role="alert" className="feedback error-feedback">{formError}</p>}<div className="record-actions"><button type="submit" disabled={formSubmitting}>{formSubmitting ? 'Saving...' : 'Save commitment'}</button><button type="button" className="secondary-button" disabled={formSubmitting} onClick={cancelForm}>Cancel</button></div></form>}
     </EntityFormDialog>
     {transitionTarget && <ConfirmationDialog title={`${transitionTarget.status === 'COMPLETED' ? 'Complete' : 'Cancel'} commitment?`} description={`This will mark the commitment as ${transitionTarget.status === 'COMPLETED' ? 'completed' : 'cancelled'}. Terminal commitments cannot be reopened.`} confirmLabel={transitionTarget.status === 'COMPLETED' ? 'Mark completed' : 'Cancel commitment'} confirmClassName={transitionTarget.status === 'CANCELLED' ? 'danger-action' : undefined} busyLabel="Saving..." error={transitionError} isSubmitting={transitionSubmitting} onCancel={() => { if (!transitionSubmitting) setTransitionTarget(null) }} onConfirm={() => void confirmTransition()} />}
     {discardFormOpen && <ConfirmationDialog title="Discard unsaved commitment changes?" description="Finish editing the commitment to continue." confirmLabel="Discard changes" returnFocus={discardTrigger.current} onCancel={() => setDiscardFormOpen(false)} onConfirm={() => closeForm(true)} />}

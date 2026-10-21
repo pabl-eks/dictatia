@@ -3,6 +3,7 @@ import { ConfirmationDialog } from './ConfirmationDialog'
 import { DurationInput } from './DurationInput'
 import { EntityFormDialog } from './EntityFormDialog'
 import { ActivityIcon } from './icons'
+import { ReferenceLabel, referenceOption, referenceText } from './ReferenceLabel'
 import { SearchableMultiSelect, SearchableSelect } from './SearchableSelect'
 import { CommitmentsSection } from './Commitments'
 
@@ -163,8 +164,8 @@ function draftFromActivity(activity: Activity): ActivityDraft {
   }
 }
 
-function displayName(customer: CustomerOption | undefined, fallback: string) {
-  return customer ? `${customer.legalName}${customer.tradeName ? ` (${customer.tradeName})` : ''}` : fallback
+function displayName(customer: CustomerOption | undefined) {
+  return customer ? `${customer.legalName}${customer.tradeName ? ` (${customer.tradeName})` : ''}` : undefined
 }
 
 function activityErrorMessage(response: Response, fallback: string) {
@@ -177,24 +178,24 @@ function isExpiredReference(response: Response) {
   return response.clone().json().then((problem: { code?: string }) => problem.code === 'activity_timeline_reference_expired' || problem.code === 'activity_cursor_expired').catch(() => false)
 }
 
-function ActivityCard({ activity, section, customer, responsible, contactNames, expanded, onToggle, onEdit, onDelete, currentUserId, activeUsers, activeUserSearchOptions, onSearchUsers, readProblem, onEditingChange, onOperationPendingChange }: { activity: Activity; section: TimelineSection; customer?: CustomerOption; responsible?: ActiveUser; contactNames: ContactNameMap; expanded: boolean; onToggle: () => void; onEdit: (trigger: HTMLButtonElement) => void; onDelete: () => void; currentUserId?: string; activeUsers: ActiveUser[]; activeUserSearchOptions: ActiveUser[]; onSearchUsers: (query: string) => void; readProblem: (response: Response) => Promise<string>; onEditingChange: (editing: boolean) => void; onOperationPendingChange?: (pending: boolean) => void }) {
+function ActivityCard({ activity, section, customer, customerLoading, responsible, contactNames, contactNamesLoading, expanded, onToggle, onEdit, onDelete, currentUserId, activeUsers, activeUserSearchOptions, onSearchUsers, readProblem, onEditingChange, onOperationPendingChange }: { activity: Activity; section: TimelineSection; customer?: CustomerOption; customerLoading: boolean; responsible?: ActiveUser; contactNames: ContactNameMap; contactNamesLoading: boolean; expanded: boolean; onToggle: () => void; onEdit: (trigger: HTMLButtonElement) => void; onDelete: () => void; currentUserId?: string; activeUsers: ActiveUser[]; activeUserSearchOptions: ActiveUser[]; onSearchUsers: (query: string) => void; readProblem: (response: Response) => Promise<string>; onEditingChange: (editing: boolean) => void; onOperationPendingChange?: (pending: boolean) => void }) {
   const overdue = section === 'history' && activity.status === 'PLANNED' && new Date(activity.startsAtUtc).getTime() < Date.now()
   const titleId = `activity-${activity.id}-title`
   const contactText = activity.contactIds.length
-    ? activity.contactIds.map(id => contactNames[id] ?? 'Unknown contact').join(', ')
+    ? activity.contactIds.map(id => contactNames[id] ?? (contactNamesLoading ? 'Loading contact…' : 'Unknown contact')).join(', ')
     : 'None'
   return <li className="record-card activity-card">
     <button type="button" className="activity-card-toggle" aria-expanded={expanded} aria-controls={`${titleId}-details`} onClick={onToggle}>
       <span className="activity-card-title"><strong id={titleId}>{activity.title}</strong></span>
       <span className="activity-card-meta"><span className="activity-card-type"><ActivityIcon name={activity.type} />{activity.type}</span><span className={`status-pill status-${activity.status.toLowerCase()}`}>{activity.status}</span>{overdue && <span className="status-pill status-overdue">Overdue</span>}<time dateTime={activity.startsAtUtc}>{new Date(activity.startsAtUtc).toLocaleString()}</time></span>
     </button>
-    <div className="activity-card-summary"><span>{displayName(customer, activity.customerId)}</span>{activity.responsibleUserId && <span>Responsible: {activity.responsibleUserDisplayName || responsible?.displayName || 'Unknown user'}</span>}{activity.contactIds.length > 0 && <span>Contacts: {contactText}</span>}{activity.summary && <span>{activity.summary}</span>}</div>
+    <div className="activity-card-summary"><ReferenceLabel label={displayName(customer)} loading={customerLoading} loadingLabel="Loading customer…" unavailableLabel="Unavailable customer" />{activity.responsibleUserId && <span>Responsible: {activity.responsibleUserDisplayName || responsible?.displayName || 'Unknown user'}</span>}{activity.contactIds.length > 0 && <span>Contacts: {contactText}</span>}{activity.summary && <span>{activity.summary}</span>}</div>
     {expanded && <div id={`${titleId}-details`} className="activity-card-details">
       {activity.endsAtUtc && <p><strong>Ends:</strong> {new Date(activity.endsAtUtc).toLocaleString()} <span className="activity-duration">({Math.max(0, Math.round((new Date(activity.endsAtUtc).getTime() - new Date(activity.startsAtUtc).getTime()) / 60000))} min)</span></p>}
       {activity.location && <p><strong>Location:</strong> {activity.location}</p>}
       {activity.notes && <p><strong>Notes:</strong> {activity.notes}</p>}
       <div className="record-actions"><button type="button" onClick={event => onEdit(event.currentTarget)}>Edit activity</button><button type="button" className="danger-action" onClick={onDelete}>Delete activity</button></div>
-      <CommitmentsSection activityId={activity.id} customerId={activity.customerId} customerLabel={displayName(customer, activity.customerId)} currentUserId={currentUserId} activeUsers={activeUsers} activeUserSearchOptions={activeUserSearchOptions} onSearchUsers={onSearchUsers} readProblem={readProblem} onEditingChange={onEditingChange} onOperationPendingChange={onOperationPendingChange} />
+      <CommitmentsSection activityId={activity.id} activityTitle={activity.title} customerId={activity.customerId} customerLabel={referenceText(displayName(customer), customerLoading, 'Loading customer…', 'Unavailable customer')} currentUserId={currentUserId} activeUsers={activeUsers} activeUserSearchOptions={activeUserSearchOptions} onSearchUsers={onSearchUsers} readProblem={readProblem} onEditingChange={onEditingChange} onOperationPendingChange={onOperationPendingChange} />
     </div>}
   </li>
 }
@@ -225,6 +226,8 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   const [customerSearchOptions, setCustomerSearchOptions] = useState<CustomerOption[]>([])
   const [groups, setGroups] = useState<GroupOption[]>([])
   const [groupSearchOptions, setGroupSearchOptions] = useState<GroupOption[]>([])
+  const [customerCatalogueLoading, setCustomerCatalogueLoading] = useState(false)
+  const [groupCatalogueLoading, setGroupCatalogueLoading] = useState(false)
   const [customerSearchError, setCustomerSearchError] = useState<string | null>(null)
   const [groupSearchError, setGroupSearchError] = useState<string | null>(null)
   const [customerSearchLoading, setCustomerSearchLoading] = useState(false)
@@ -233,6 +236,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   const [activeUserSearchOptions, setActiveUserSearchOptions] = useState<ActiveUser[]>([])
   const [contacts, setContacts] = useState<ContactOption[]>([])
   const [activityContactNames, setActivityContactNames] = useState<ContactNameMap>({})
+  const [activityContactNamesLoading, setActivityContactNamesLoading] = useState(false)
   const [formOpen, setFormOpen] = useState(false)
   const [editingActivity, setEditingActivity] = useState<Activity | null>(null)
   const [draft, setDraft] = useState<ActivityDraft>(emptyDraft(customerId, currentUserId ?? ''))
@@ -310,22 +314,25 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   useEffect(() => {
     let cancelled = false
     const controller = new AbortController()
-    const loadCatalogues = async () => {
-      try {
-        const [customerItems, groupItems] = await Promise.all([
-          fetchPaged<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', 100, controller.signal),
-          fetchPaged<GroupOption>('/api/v1/commercial-groups', 100, controller.signal)
-        ])
-        if (!cancelled) {
-          setCustomers(customerItems)
-          setCustomerSearchOptions(customerItems.slice(0, 25))
-          setGroups(groupItems)
-          setGroupSearchOptions(groupItems.slice(0, 25))
-        }
-      } catch { /* Catalogues are optional; the form remains recoverable. */ }
-    }
-    void loadCatalogues()
-    return () => { cancelled = true; controller.abort() }
+    setCustomerCatalogueLoading(true)
+    setGroupCatalogueLoading(true)
+    void fetchPaged<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', 100, controller.signal)
+      .then(customerItems => {
+        if (cancelled) return
+        setCustomers(customerItems)
+        setCustomerSearchOptions(customerItems.slice(0, 25))
+      })
+      .catch(() => { /* The catalogue is optional; the form remains recoverable. */ })
+      .finally(() => { if (!cancelled) setCustomerCatalogueLoading(false) })
+    void fetchPaged<GroupOption>('/api/v1/commercial-groups', 100, controller.signal)
+      .then(groupItems => {
+        if (cancelled) return
+        setGroups(groupItems)
+        setGroupSearchOptions(groupItems.slice(0, 25))
+      })
+      .catch(() => { /* The catalogue is optional; the form remains recoverable. */ })
+      .finally(() => { if (!cancelled) setGroupCatalogueLoading(false) })
+    return () => { cancelled = true; controller.abort(); setCustomerCatalogueLoading(false); setGroupCatalogueLoading(false) }
   }, [scope])
 
   useEffect(() => () => {
@@ -511,18 +518,22 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
 
   useEffect(() => {
     const customerIds = activityContactCustomerKey ? activityContactCustomerKey.split('|') : []
-    if (customerIds.length === 0) { setActivityContactNames({}); return }
+    if (customerIds.length === 0) { setActivityContactNames({}); setActivityContactNamesLoading(false); return }
     let cancelled = false
     const controller = new AbortController()
+    setActivityContactNamesLoading(true)
     void Promise.all(customerIds.map(customerId => fetchPaged<ContactOption>(`/api/v1/customers/${customerId}/contacts`, 100, controller.signal)))
       .then(results => {
         if (cancelled) return
         const names: ContactNameMap = {}
         for (const contact of results.flat()) names[contact.id] = contact.name
-        setActivityContactNames(names)
+        setActivityContactNames(current => ({ ...current, ...names }))
+        setActivityContactNamesLoading(false)
       })
       .catch(reason => {
-        if (!cancelled && !(reason instanceof DOMException && reason.name === 'AbortError')) setActivityContactNames({})
+        if (!cancelled && !(reason instanceof DOMException && reason.name === 'AbortError')) {
+          setActivityContactNamesLoading(false)
+        }
       })
     return () => { cancelled = true; controller.abort() }
   }, [activityContactCustomerKey])
@@ -821,41 +832,43 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
       else void loadSection(section, generation.current, undefined, timelineReference)
     }}>Retry {section}</button></p>}
     {!state.loading && state.items.length === 0 && !state.error && <p role="status" className="empty-state">No {section} activities.</p>}
-     {state.items.length > 0 && <ul className="record-list">{state.items.map(activity => <ActivityCard key={activity.id} activity={activity} section={section} customer={customers.find(item => item.id === activity.customerId) ?? (customerId === activity.customerId && customerName ? { id: activity.customerId, legalName: customerName, tradeName: null } : undefined)} responsible={activeUsers.find(user => user.id === activity.responsibleUserId)} contactNames={activityContactNames} expanded={expandedId === activity.id} onToggle={() => setExpandedId(current => current === activity.id ? null : activity.id)} onEdit={trigger => void openEdit(activity, trigger)} onDelete={() => openDelete(activity)} currentUserId={currentUserId} activeUsers={activeUsers} activeUserSearchOptions={activeUserSearchOptions} onSearchUsers={searchResponsibleUsers} readProblem={readProblem} onEditingChange={onEditingChange} onOperationPendingChange={onOperationPendingChange} />)}</ul>}
+     {state.items.length > 0 && <ul className="record-list">{state.items.map(activity => <ActivityCard key={activity.id} activity={activity} section={section} customer={customers.find(item => item.id === activity.customerId) ?? (customerId === activity.customerId && customerName ? { id: activity.customerId, legalName: customerName, tradeName: null } : undefined)} customerLoading={!customers.some(item => item.id === activity.customerId) && !customerName && customerCatalogueLoading} responsible={activeUsers.find(user => user.id === activity.responsibleUserId)} contactNames={activityContactNames} contactNamesLoading={activityContactNamesLoading} expanded={expandedId === activity.id} onToggle={() => setExpandedId(current => current === activity.id ? null : activity.id)} onEdit={trigger => void openEdit(activity, trigger)} onDelete={() => openDelete(activity)} currentUserId={currentUserId} activeUsers={activeUsers} activeUserSearchOptions={activeUserSearchOptions} onSearchUsers={searchResponsibleUsers} readProblem={readProblem} onEditingChange={onEditingChange} onOperationPendingChange={onOperationPendingChange} />)}</ul>}
     <div ref={sentinel} aria-hidden="true" className="activity-load-sentinel" />
     {state.hasMore && <button type="button" className="secondary-button activity-load-more" disabled={state.loading} onClick={() => loadMore(section)}>Load more {section} activities</button>}
   </section>
 
-  const selectedCustomerOption = selectedCustomerId
-    ? customers.find(customer => customer.id === selectedCustomerId) ?? customerSearchOptions.find(customer => customer.id === selectedCustomerId) ?? { id: selectedCustomerId, legalName: selectedCustomerId, tradeName: null }
+  const selectedCustomer = selectedCustomerId
+    ? customers.find(customer => customer.id === selectedCustomerId) ?? customerSearchOptions.find(customer => customer.id === selectedCustomerId)
     : undefined
-  const selectedGroupOption = selectedGroupId
-    ? groups.find(group => group.id === selectedGroupId) ?? groupSearchOptions.find(group => group.id === selectedGroupId) ?? { id: selectedGroupId, name: groupName ?? selectedGroupId }
+  const selectedCustomerOption = referenceOption(selectedCustomerId, displayName(selectedCustomer), customerCatalogueLoading || customerSearchLoading, 'Loading customer…', 'Unavailable customer')
+  const selectedGroup = selectedGroupId
+    ? groups.find(group => group.id === selectedGroupId) ?? groupSearchOptions.find(group => group.id === selectedGroupId)
     : undefined
+  const selectedGroupOption = referenceOption(selectedGroupId, selectedGroup?.name ?? groupName, groupCatalogueLoading || groupSearchLoading, 'Loading commercial group…', 'Unavailable commercial group')
 
   return <section className="page-section activities-page" aria-labelledby="activities-title">
     <div className="page-header"><div><p className="eyebrow">Workspace / Activities</p><h2 id="activities-title">Activities</h2><p className="page-description">Shared visits, calls, emails, meetings and messages across the workspace.</p></div><button type="button" onClick={event => openCreate(event.currentTarget)} disabled={formSubmitting || deleteSubmitting}>New activity</button></div>
     <div className="customer-filters activity-filters">
-      {scope !== 'customer' && <SearchableSelect label="Customer" ariaLabel="Filter activities by customer" value={selectedCustomerId} selectedOption={selectedCustomerOption ? { value: selectedCustomerOption.id, label: displayName(selectedCustomerOption, selectedCustomerOption.id) } : undefined} options={[{ value: '', label: 'All customers' }, ...customerSearchOptions.map(customer => ({ value: customer.id, label: displayName(customer, customer.id) }))]} loading={customerSearchLoading} error={customerSearchError} placeholder="Search customers" emptyLabel="No matching customers." onQueryChange={searchCustomers} onChange={value => { setSelectedCustomerId(value); if (value) setSelectedGroupId('') }} disabled={formOpen || formSubmitting || deleteSubmitting} />}
-      {scope !== 'customer' && <SearchableSelect label="Commercial Group" ariaLabel="Filter activities by commercial group" value={selectedGroupId} selectedOption={selectedGroupOption ? { value: selectedGroupOption.id, label: selectedGroupOption.name } : undefined} options={[{ value: '', label: 'All groups' }, ...groupSearchOptions.map(group => ({ value: group.id, label: group.name }))]} loading={groupSearchLoading} error={groupSearchError} placeholder="Search groups" emptyLabel="No matching groups." onQueryChange={searchActivityGroups} onChange={value => { setSelectedGroupId(value); if (value) setSelectedCustomerId('') }} disabled={Boolean(selectedCustomerId) || formOpen || formSubmitting || deleteSubmitting} />}
+      {scope !== 'customer' && <SearchableSelect label="Customer" ariaLabel="Filter activities by customer" value={selectedCustomerId} selectedOption={selectedCustomerOption} options={[{ value: '', label: 'All customers' }, ...customerSearchOptions.map(customer => ({ value: customer.id, label: displayName(customer) ?? 'Unavailable customer' }))]} loading={customerSearchLoading} error={customerSearchError} placeholder="Search customers" emptyLabel="No matching customers." onQueryChange={searchCustomers} onChange={value => { setSelectedCustomerId(value); if (value) setSelectedGroupId('') }} disabled={formOpen || formSubmitting || deleteSubmitting} />}
+      {scope !== 'customer' && <SearchableSelect label="Commercial Group" ariaLabel="Filter activities by commercial group" value={selectedGroupId} selectedOption={selectedGroupOption} options={[{ value: '', label: 'All groups' }, ...groupSearchOptions.map(group => ({ value: group.id, label: group.name }))]} loading={groupSearchLoading} error={groupSearchError} placeholder="Search groups" emptyLabel="No matching groups." onQueryChange={searchActivityGroups} onChange={value => { setSelectedGroupId(value); if (value) setSelectedCustomerId('') }} disabled={Boolean(selectedCustomerId) || formOpen || formSubmitting || deleteSubmitting} />}
       <SearchableSelect label="Type" ariaLabel="Filter activities by type" value={type} options={ACTIVITY_TYPE_FILTER_OPTIONS} onChange={setType} disabled={formOpen || formSubmitting || deleteSubmitting} />
       <SearchableSelect label="Status" ariaLabel="Filter activities by status" value={status} options={ACTIVITY_STATUS_FILTER_OPTIONS} onChange={setStatus} disabled={formOpen || formSubmitting || deleteSubmitting} />
       <label>From<input aria-label="Filter activities from" type="datetime-local" value={fromUtc} onChange={event => setFromUtc(event.target.value)} disabled={formOpen || formSubmitting || deleteSubmitting} /></label><label>To<input aria-label="Filter activities to" type="datetime-local" value={toUtc} onChange={event => setToUtc(event.target.value)} disabled={formOpen || formSubmitting || deleteSubmitting} /></label>
     </div>
-    {scope === 'customer' && <p className="activity-scope-note">Customer: {customerName ?? customerId}</p>}
+    {scope === 'customer' && <p className="activity-scope-note">Customer: <ReferenceLabel label={customerName} loading={!customerName} loadingLabel="Loading customer…" unavailableLabel="Unavailable customer" /></p>}
     {timelineError && <p role="alert" className="feedback error-feedback">{timelineError} <button type="button" className="link-button inline-action" onClick={() => restartTimeline()}>Retry timeline</button></p>}
     <div className="activity-timeline-columns">{renderSection('upcoming', upcoming, sentinelUpcoming)}{renderSection('history', history, sentinelHistory)}</div>
     <EntityFormDialog open={formOpen} size="lg" className="activity-form-dialog" title={editingActivity ? 'Edit activity' : 'New activity'} description="Shared activity details for the workspace." isSubmitting={formSubmitting} returnFocus={formTriggerRef.current} onRequestClose={() => cancelForm(formTriggerRef.current)}>
       {formOpen && <form className="customer-form activity-form" onSubmit={submit}>
         <fieldset className="activity-form-block activity-form-primary"><legend>{editingActivity ? 'Edit activity details' : 'New activity'}</legend><div className="form-grid activity-details-grid">
           <label>Title *<input required maxLength={200} value={draft.title} data-dialog-autofocus onChange={event => updateDraft('title', event.target.value)} /></label>
-          {scope !== 'customer' ? <SearchableSelect label="Customer *" value={draft.customerId} required placeholder="Search customers" selectedOption={customers.find(customer => customer.id === draft.customerId) ? { value: draft.customerId, label: displayName(customers.find(customer => customer.id === draft.customerId), draft.customerId) } : undefined} options={customerSearchOptions.map(customer => ({ value: customer.id, label: displayName(customer, customer.id) }))} loading={customerSearchLoading} error={customerSearchError} onQueryChange={searchCustomers} onChange={value => updateDraft('customerId', value)} /> : <label>Customer<input value={customerName ?? customerId} readOnly /></label>}
+          {scope !== 'customer' ? <SearchableSelect label="Customer *" value={draft.customerId} required placeholder="Search customers" selectedOption={referenceOption(draft.customerId, displayName(customers.find(customer => customer.id === draft.customerId)), customerSearchLoading || customerCatalogueLoading, 'Loading customer…', 'Unavailable customer')} options={customerSearchOptions.map(customer => ({ value: customer.id, label: displayName(customer) ?? 'Unavailable customer' }))} loading={customerSearchLoading} error={customerSearchError} onQueryChange={searchCustomers} onChange={value => updateDraft('customerId', value)} /> : <label>Customer<input value={customerName ?? 'Loading customer…'} readOnly /></label>}
           <SearchableSelect label="Type *" value={draft.type} required placeholder="Search types" options={typeOptions} onChange={value => updateType(value as ActivityDraft['type'])} />
           <SearchableSelect label="Status" value={draft.status} placeholder="Search statuses" options={statusOptions} onChange={value => updateStatus(value as Activity['status'])} />
           <label>Starts *<input required type="datetime-local" value={draft.startsAtLocal} onChange={event => updateStart(event.target.value)} /></label>
           {durationActivity && <DurationInput valueMinutes={draft.durationMinutes} onChange={updateDuration} />}
           <label className="activity-derived-end">Ends<input aria-label="Ends" type="datetime-local" value={localDateTimeFromUtc(derivedEndUtc)} readOnly /></label>
-          <label>Location<input maxLength={500} value={draft.location} onChange={event => updateDraft('location', event.target.value)} /></label><SearchableSelect label="Responsible" value={draft.responsibleUserId} placeholder="Search responsible users" selectedOption={editingActivity?.responsibleUserId === draft.responsibleUserId && editingActivity.responsibleUserDisplayName ? { value: draft.responsibleUserId, label: editingActivity.responsibleUserDisplayName } : undefined} options={[{ value: '', label: 'No responsible user' }, ...activeUserSearchOptions.map(user => ({ value: user.id, label: user.displayName || 'Unknown user' }))]} onQueryChange={searchResponsibleUsers} onChange={value => updateDraft('responsibleUserId', value)} />
+          <label>Location<input maxLength={500} value={draft.location} onChange={event => updateDraft('location', event.target.value)} /></label><SearchableSelect label="Responsible" value={draft.responsibleUserId} placeholder="Search responsible users" selectedOption={referenceOption(draft.responsibleUserId, editingActivity?.responsibleUserId === draft.responsibleUserId ? editingActivity.responsibleUserDisplayName : activeUserSearchOptions.find(user => user.id === draft.responsibleUserId)?.displayName, false, 'Loading user…', 'Unknown user')} options={[{ value: '', label: 'No responsible user' }, ...activeUserSearchOptions.map(user => ({ value: user.id, label: user.displayName || 'Unknown user' }))]} onQueryChange={searchResponsibleUsers} onChange={value => updateDraft('responsibleUserId', value)} />
           <SearchableMultiSelect label="Contacts" values={draft.contactIds} options={contacts.map(contact => ({ value: contact.id, label: `${contact.name}${contact.email ? ` (${contact.email})` : ''}` }))} onQueryChange={searchContacts} onChange={values => updateDraft('contactIds', values)} />
         </div></fieldset>
         <fieldset className="activity-form-block activity-form-notes"><legend>Notes</legend><label>Notes<textarea className="activity-notes-field" maxLength={20000} value={draft.notes} onChange={event => updateNotes(event.target.value)} /></label></fieldset>

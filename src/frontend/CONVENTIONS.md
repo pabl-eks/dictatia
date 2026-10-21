@@ -19,3 +19,12 @@ with a debounced `onQueryChange` provider, bounded server results and
 stale-request cancellation; the selected opaque identifier remains separate
 from the temporary search text. Do not download an unbounded entity catalogue
 solely to implement autocomplete.
+
+## Reference labels
+
+Opaque entity identifiers remain in form state, request URLs and React keys,
+but are never rendered as labels. Use `ReferenceLabel` (or
+`referenceOption` for `SearchableSelect`) to show a compact loading placeholder
+while a customer, activity or user label resolves, followed by a neutral
+unavailable fallback after a definitive lookup failure. Retain resolved labels
+during background refreshes so cards and forms do not flicker.
