@@ -1875,6 +1875,7 @@ paths:
         - $ref: '#/components/parameters/ActivityCommercialGroupIdFilter'
         - $ref: '#/components/parameters/ActivityTypeFilter'
         - $ref: '#/components/parameters/ActivityStatusFilter'
+        - $ref: '#/components/parameters/ActivityQuery'
         - $ref: '#/components/parameters/ActivityFromUtc'
         - $ref: '#/components/parameters/ActivityToUtc'
         - $ref: '#/components/parameters/ActivitySection'
@@ -1918,6 +1919,7 @@ paths:
         - $ref: '#/components/parameters/CustomerId'
         - $ref: '#/components/parameters/ActivityTypeFilter'
         - $ref: '#/components/parameters/ActivityStatusFilter'
+        - $ref: '#/components/parameters/ActivityQuery'
         - $ref: '#/components/parameters/ActivityFromUtc'
         - $ref: '#/components/parameters/ActivityToUtc'
         - $ref: '#/components/parameters/ActivitySection'
@@ -2645,6 +2647,13 @@ components:
       in: query
       schema:
         $ref: '#/components/schemas/ActivityStatus'
+    ActivityQuery:
+      name: q
+      in: query
+      description: Bounded case-insensitive search across activity title, notes, summary and location.
+      schema:
+        type: string
+        maxLength: 100
     ActivityFromUtc:
       name: fromUtc
       in: query
@@ -3292,14 +3301,14 @@ components:
       description: RFC 7396 merge patch. Omitted fields are preserved; dueDate null clears the date. Relationships are immutable and status may only transition OPEN to COMPLETED or CANCELLED.
       properties:
         description:
-          type: [string, 'null']
+          type: string
           minLength: 1
           maxLength: 2000
         category:
           allOf:
             - $ref: '#/components/schemas/CommitmentCategory'
         assignedUserId:
-          type: [string, 'null']
+          type: string
           format: uuid
         dueDate:
           type: [string, 'null']

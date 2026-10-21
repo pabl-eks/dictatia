@@ -2,10 +2,17 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Dictatia.Api.Activities.Domain;
+using Dictatia.Api.Commitments.Domain;
+using Dictatia.Api.Customers.Domain;
+using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Identity.Infrastructure;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql;
 using Xunit;
 
@@ -36,12 +43,17 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
         var body = await ReadCommitmentBodyAsync(created.Content);
         Assert.Equal("Call customer", body.Description);
         Assert.Equal("OPEN", body.Status);
+        Assert.Null(body.ActivityId);
+        Assert.Equal(customer.CustomerId, body.CustomerId);
         var etag = created.Headers.GetValues("ETag").Single();
 
         var detail = await client.GetAsync($"/api/v1/commitments/{body.Id}");
         Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
         Assert.Equal(etag, detail.Headers.GetValues("ETag").Single());
-        Assert.Equal(body.Id, (await ReadCommitmentBodyAsync(detail.Content)).Id);
+        var detailBody = await ReadCommitmentBodyAsync(detail.Content);
+        Assert.Equal(body.Id, detailBody.Id);
+        Assert.Null(detailBody.ActivityId);
+        Assert.Equal(customer.CustomerId, detailBody.CustomerId);
 
         using var missingIfMatch = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/commitments/{body.Id}")
         {
@@ -68,13 +80,18 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
         replay.Headers.Add("Idempotency-Key", "commitment-create-0001");
         var replayResponse = await client.SendAsync(replay);
         Assert.Equal(HttpStatusCode.OK, replayResponse.StatusCode);
-        Assert.Equal(body.Id, (await ReadCommitmentBodyAsync(replayResponse.Content)).Id);
+        var replayBody = await ReadCommitmentBodyAsync(replayResponse.Content);
+        Assert.Equal(body.Id, replayBody.Id);
+        Assert.Null(replayBody.ActivityId);
+        Assert.Equal(customer.CustomerId, replayBody.CustomerId);
 
         var listResponse = await client.GetAsync("/api/v1/commitments?status=OPEN&page=1&pageSize=10");
         Assert.Equal(HttpStatusCode.OK, listResponse.StatusCode);
         var list = await ReadCommitmentListBodyAsync(listResponse.Content);
         Assert.Equal(1, list!.Total);
         Assert.Equal(body.Id, list.Items.Single().Id);
+        Assert.Null(list.Items.Single().ActivityId);
+        Assert.Equal(customer.CustomerId, list.Items.Single().CustomerId);
 
         using var patch = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/commitments/{body.Id}")
         {
@@ -85,7 +102,10 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
         patch.Headers.TryAddWithoutValidation("If-Match", etag);
         var patched = await client.SendAsync(patch);
         Assert.Equal(HttpStatusCode.OK, patched.StatusCode);
-        Assert.Equal("COMPLETED", (await ReadCommitmentBodyAsync(patched.Content, expectedStatus: "COMPLETED")).Status);
+        var patchedBody = await ReadCommitmentBodyAsync(patched.Content, expectedStatus: "COMPLETED");
+        Assert.Equal("COMPLETED", patchedBody.Status);
+        Assert.Null(patchedBody.ActivityId);
+        Assert.Equal(customer.CustomerId, patchedBody.CustomerId);
 
         using var terminalPatch = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/commitments/{body.Id}")
         {
@@ -182,6 +202,213 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Commitment_merge_patch_rejects_null_for_required_result_fields()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var customer = await CreateCustomerAsync(client, csrf, "commitment-patch-null-0001");
+        var created = await SendCreateAsync(client, customer, "commitment-patch-null-key", csrf);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var body = await ReadCommitmentBodyAsync(created.Content);
+        var etag = created.Headers.GetValues("ETag").Single();
+
+        foreach (var patch in new object?[] { new { description = (string?)null }, new { assignedUserId = (Guid?)null } })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/commitments/{body.Id}")
+            {
+                Content = JsonContent.Create(patch)
+            };
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/merge-patch+json");
+            request.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+            request.Headers.TryAddWithoutValidation("If-Match", etag);
+            var response = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Commitment_activity_customer_integrity_is_enforced_by_postgresql_and_ef()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var first = await CreateCustomerAsync(client, csrf, "commitment-integrity-customer-0001");
+        var second = await CreateCustomerAsync(client, csrf, "commitment-integrity-customer-0002");
+        var activity = await CreateActivityAsync(client, first, csrf);
+
+        await using var connection = new NpgsqlConnection(postgres.Container.GetConnectionString());
+        await connection.OpenAsync();
+
+        await InsertCommitmentDirectlyAsync(connection, first.UserId, null, null);
+        await InsertCommitmentDirectlyAsync(connection, first.UserId, null, second.CustomerId);
+        await InsertCommitmentDirectlyAsync(connection, first.UserId, activity.Id, first.CustomerId);
+        var validCount = await CountCommitmentsAsync(connection);
+        Assert.Equal(3, validCount);
+
+        var activityWithoutCustomer = await Assert.ThrowsAsync<PostgresException>(() =>
+            InsertCommitmentDirectlyAsync(connection, first.UserId, activity.Id, null));
+        Assert.Equal(PostgresErrorCodes.CheckViolation, activityWithoutCustomer.SqlState);
+        Assert.Equal("CK_Commitments_ActivityRequiresCustomer", activityWithoutCustomer.ConstraintName);
+
+        var crossCustomer = await Assert.ThrowsAsync<PostgresException>(() =>
+            InsertCommitmentDirectlyAsync(connection, first.UserId, activity.Id, second.CustomerId));
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, crossCustomer.SqlState);
+        Assert.Equal("FK_Commitments_Activities_ActivityId_CustomerId", crossCustomer.ConstraintName);
+
+        var missingActivity = await Assert.ThrowsAsync<PostgresException>(() =>
+            InsertCommitmentDirectlyAsync(connection, first.UserId, Guid.NewGuid(), first.CustomerId));
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, missingActivity.SqlState);
+        Assert.Equal("FK_Commitments_Activities_ActivityId_CustomerId", missingActivity.ConstraintName);
+
+        var missingCustomer = await Assert.ThrowsAsync<PostgresException>(() =>
+            InsertCommitmentDirectlyAsync(connection, first.UserId, null, Guid.NewGuid()));
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, missingCustomer.SqlState);
+        Assert.Equal("FK_Commitments_Customers_CustomerId", missingCustomer.ConstraintName);
+        Assert.Equal(validCount, await CountCommitmentsAsync(connection));
+
+        await using (var ef = CreateDbContext())
+        {
+            var invalid = new Commitment("EF cross-customer", CommitmentCategory.TASK, first.UserId, null,
+                activity.Id, second.CustomerId, DateTime.UtcNow, first.UserId, null);
+            ef.Commitments.Add(invalid);
+            var efException = await Assert.ThrowsAsync<DbUpdateException>(() => ef.SaveChangesAsync());
+            Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, Assert.IsType<PostgresException>(efException.InnerException).SqlState);
+        }
+
+        await using (var updateActivity = connection.CreateCommand())
+        {
+            updateActivity.CommandText = "UPDATE \"dictatia\".\"Activities\" SET \"CustomerId\" = @customerId WHERE \"Id\" = @activityId";
+            updateActivity.Parameters.AddWithValue("customerId", second.CustomerId);
+            updateActivity.Parameters.AddWithValue("activityId", activity.Id);
+            var exception = await Assert.ThrowsAsync<PostgresException>(() => updateActivity.ExecuteNonQueryAsync());
+            Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, exception.SqlState);
+        }
+
+        await using (var updateCommitment = connection.CreateCommand())
+        {
+            updateCommitment.CommandText = "UPDATE \"dictatia\".\"Commitments\" SET \"CustomerId\" = @customerId WHERE \"ActivityId\" = @activityId";
+            updateCommitment.Parameters.AddWithValue("customerId", second.CustomerId);
+            updateCommitment.Parameters.AddWithValue("activityId", activity.Id);
+            var exception = await Assert.ThrowsAsync<PostgresException>(() => updateCommitment.ExecuteNonQueryAsync());
+            Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, exception.SqlState);
+        }
+
+        await using var verify = CreateDbContext();
+        Assert.Equal(validCount, await verify.Commitments.CountAsync());
+        Assert.Equal(first.CustomerId, await verify.Activities.Where(item => item.Id == activity.Id).Select(item => item.CustomerId).SingleAsync());
+    }
+
+    [Fact]
+    public async Task Concurrent_commitment_insert_and_activity_customer_change_preserve_integrity()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var first = await CreateCustomerAsync(client, csrf, "commitment-concurrent-integrity-0001");
+        var second = await CreateCustomerAsync(client, csrf, "commitment-concurrent-integrity-0002");
+        var activity = await CreateActivityAsync(client, first, csrf);
+
+        await using var insertConnection = new NpgsqlConnection(postgres.Container.GetConnectionString());
+        await using var updateConnection = new NpgsqlConnection(postgres.Container.GetConnectionString());
+        await insertConnection.OpenAsync();
+        await updateConnection.OpenAsync();
+        await using var transaction = await insertConnection.BeginTransactionAsync();
+        await InsertCommitmentDirectlyAsync(insertConnection, first.UserId, activity.Id, first.CustomerId, transaction);
+
+        var updateStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var updateTask = Task.Run(async () =>
+        {
+            updateStarted.SetResult();
+            await using var command = updateConnection.CreateCommand();
+            command.CommandTimeout = 5;
+            command.CommandText = "UPDATE \"dictatia\".\"Activities\" SET \"CustomerId\" = @customerId WHERE \"Id\" = @activityId";
+            command.Parameters.AddWithValue("customerId", second.CustomerId);
+            command.Parameters.AddWithValue("activityId", activity.Id);
+            try
+            {
+                await command.ExecuteNonQueryAsync();
+                return null;
+            }
+            catch (PostgresException exception)
+            {
+                return exception;
+            }
+        });
+
+        await updateStarted.Task;
+        await Task.Delay(50);
+        await transaction.CommitAsync();
+        var updateFailure = await updateTask;
+
+        Assert.NotNull(updateFailure);
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, updateFailure!.SqlState);
+        Assert.Equal(1, await CountCommitmentsAsync(insertConnection));
+        await using var verify = CreateDbContext();
+        Assert.Equal(first.CustomerId, await verify.Activities.Where(item => item.Id == activity.Id).Select(item => item.CustomerId).SingleAsync());
+    }
+
+    [Fact]
+    public async Task Integrity_migration_fails_clearly_when_legacy_commitments_are_inconsistent()
+    {
+        await postgres.ResetAsync();
+        await using var db = CreateDbContext();
+        var migrator = db.Database.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261018204444_CommitmentsFoundation");
+
+        var userId = Guid.NewGuid();
+        db.Users.Add(new ApplicationUser
+        {
+            Id = userId,
+            UserName = "legacy-integrity@example.com",
+            NormalizedUserName = "LEGACY-INTEGRITY@EXAMPLE.COM",
+            Email = "legacy-integrity@example.com",
+            NormalizedEmail = "LEGACY-INTEGRITY@EXAMPLE.COM",
+            DisplayName = "Legacy integrity tester",
+            SecurityStamp = Guid.NewGuid().ToString(),
+            ConcurrencyStamp = Guid.NewGuid().ToString()
+        });
+        var now = DateTime.UtcNow;
+        var first = new Customer("Legacy first", null, null, "ES", null, null, null, null, null, null, now, userId, null);
+        var second = new Customer("Legacy second", null, null, "ES", null, null, null, null, null, null, now, userId, null);
+        var activity = new Activity(first.Id, ActivityType.VISIT, ActivityStatus.PLANNED, now, null, null, null, null, null, now, userId, null);
+        db.Customers.AddRange(first, second);
+        db.Activities.Add(activity);
+        await db.SaveChangesAsync();
+
+        await using (var connection = new NpgsqlConnection(postgres.Container.GetConnectionString()))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO "dictatia"."Commitments"
+                    ("Id", "Description", "Category", "Status", "AssignedUserId", "DueDate", "ActivityId", "CustomerId",
+                     "CreatedAtUtc", "UpdatedAtUtc", "CreatedByUserId", "CreatedByIntegrationId", "UpdatedByUserId",
+                     "UpdatedByIntegrationId", "ConcurrencyToken")
+                VALUES (@id, 'Legacy mismatch', 'TASK', 'OPEN', @userId, NULL, @activityId, @customerId,
+                        @now, @now, @userId, NULL, @userId, NULL, @token)
+                """;
+            command.Parameters.AddWithValue("id", Guid.NewGuid());
+            command.Parameters.AddWithValue("userId", userId);
+            command.Parameters.AddWithValue("activityId", activity.Id);
+            command.Parameters.AddWithValue("customerId", second.Id);
+            command.Parameters.AddWithValue("now", now);
+            command.Parameters.AddWithValue("token", Guid.NewGuid());
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var exception = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync());
+        Assert.Contains("inconsistent ActivityId and CustomerId", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("20261021050750_CommitmentActivityCustomerIntegrity", await db.Database.GetAppliedMigrationsAsync());
+    }
+
+    [Fact]
     public async Task Commitment_foreign_keys_reject_missing_references_and_protect_referenced_rows()
     {
         await postgres.ResetAsync();
@@ -206,7 +433,7 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
         var missingActivity = await Assert.ThrowsAsync<PostgresException>(() =>
             InsertCommitmentDirectlyAsync(connection, customer.UserId, Guid.NewGuid(), customer.CustomerId));
         Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, missingActivity.SqlState);
-        Assert.Equal("FK_Commitments_Activities_ActivityId", missingActivity.ConstraintName);
+        Assert.Equal("FK_Commitments_Activities_ActivityId_CustomerId", missingActivity.ConstraintName);
         Assert.Equal(1, await CountCommitmentsAsync(connection));
 
         var customerDelete = await Assert.ThrowsAsync<PostgresException>(() =>
@@ -224,7 +451,7 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
         var activityDelete = await Assert.ThrowsAsync<PostgresException>(() =>
             DeleteActivityDirectlyAsync(connection, activity.Id));
         Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, activityDelete.SqlState);
-        Assert.Equal("FK_Commitments_Activities_ActivityId", activityDelete.ConstraintName);
+        Assert.Equal("FK_Commitments_Activities_ActivityId_CustomerId", activityDelete.ConstraintName);
         Assert.Equal(2, await CountCommitmentsAsync(connection));
     }
 
@@ -237,6 +464,10 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
             ["Database:ApplyMigrations"] = "true"
         }));
     });
+
+    private DictatiaDbContext CreateDbContext() => new(new DbContextOptionsBuilder<DictatiaDbContext>()
+        .UseNpgsql(postgres.Container.GetConnectionString(), npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory", "dictatia"))
+        .Options);
 
     private static async Task BootstrapAsync(HttpClient client)
     {
@@ -319,9 +550,10 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
         return document.RootElement.Deserialize<CommitmentListBody>(WebJsonOptions)!;
     }
 
-    private static async Task InsertCommitmentDirectlyAsync(NpgsqlConnection connection, Guid assignedUserId, Guid? activityId, Guid? customerId)
+    private static async Task InsertCommitmentDirectlyAsync(NpgsqlConnection connection, Guid assignedUserId, Guid? activityId, Guid? customerId, NpgsqlTransaction? transaction = null)
     {
         await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
             INSERT INTO "dictatia"."Commitments"
                 ("Id", "Description", "Category", "Status", "AssignedUserId", "DueDate", "ActivityId", "CustomerId",
@@ -382,6 +614,6 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
     private sealed record CsrfToken(string Token);
     private sealed record CustomerBody(Guid Id, Guid? CreatedByUserId);
     private sealed record ActivityBody(Guid Id);
-    private sealed record CommitmentBody(Guid Id, string Description, string Category, string Status, Guid AssignedUserId, string? AssignedUserDisplayName, DateOnly? DueDate, Guid? CustomerId);
+    private sealed record CommitmentBody(Guid Id, string Description, string Category, string Status, Guid AssignedUserId, string? AssignedUserDisplayName, DateOnly? DueDate, Guid? ActivityId, Guid? CustomerId);
     private sealed record CommitmentListBody(CommitmentBody[] Items, int Page, int PageSize, int Total);
 }

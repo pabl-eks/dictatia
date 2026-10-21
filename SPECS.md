@@ -236,13 +236,14 @@ confirmation flow; provider responses must report terminal `status: "completed"`
 before their text is accepted. MVP-007.1 does not change the existing Activity
 persistence contract.
 
-- MVP-008 Commitments is the current `IN_PROGRESS` increment. Slice 1 backend
-  domain, persistence and secured API implementation is `DONE`; its rebuilt
-  PostgreSQL/Testcontainers, unit, contract, format and diff checks pass.
-  Slice 2 Activity-context integration is also `DONE`, including paged
-  Commitment lists, Activity-derived creation references, OPEN edit and
-  terminal transitions, ETag/idempotency handling and frontend regressions.
-  Workspace UX and final release review remain pending.
+- MVP-008 Commitments is `DONE`. Slice 1 backend domain, persistence and
+  secured API implementation, Slice 2 Activity-context integration and Slice 3
+  workspace UX/release hardening passed the rebuilt PostgreSQL/Testcontainers,
+  unit, contract, frontend, build, format, migration and diff checks.
+  Commitment lists use bounded server pagination and approved filters; creation
+  supports independent, customer-only, activity-only and coherent combined
+  references; OPEN edits and terminal transitions preserve ETags, idempotency,
+  accessibility and the central navigation guard.
   A Commitment is
   a shared record with a required trimmed description (maximum 2,000), one of
   `TASK`, `FOLLOW_UP`, `DELIVERABLE` or `OTHER`, a required responsible active
@@ -251,15 +252,26 @@ persistence contract.
   token. Creation defaults to `OPEN`; only `OPEN` -> `COMPLETED` or
   `CANCELLED` is allowed and terminal records remain readable but cannot be
   reopened or patched. Activity and Customer references must belong to the
-  same workspace and match when both are supplied; restrictive deletion
-  conflicts preserve history. The API uses independent
+  same workspace and match when both are supplied; an Activity always has a
+  non-null Customer and PostgreSQL enforces linked Commitment pairs with a
+  composite `(ActivityId, CustomerId)` foreign key plus
+  `CHECK (ActivityId IS NULL OR CustomerId IS NOT NULL)`. Restrictive
+  deletion and update conflicts preserve history; legacy inconsistent rows
+  must be corrected before the integrity migration and are never silently
+  rewritten. The API uses independent
   `commitments.read`/`commitments.write`, CSRF, strong ETags and seven-day
   actor-isolated idempotency. The approved Slice 1 paths are implemented and
-  reconciled with runtime OpenAPI; its automated PostgreSQL verification has
-  passed, while final release verification for the full increment remains
-  required. Reminders,
+  reconciled with runtime OpenAPI; `CommitmentMergePatch` keeps
+  `description` and `assignedUserId` optional but non-null when present, while
+  `dueDate: null` clears the date. Its automated PostgreSQL and final release
+  verification have passed. Reminders,
   notifications, calendar synchronization, physical deletion and AI
   auto-creation are out of scope.
+- MVP-008.1 is `DONE`. It adds a Customer Commitments tab and keeps the Activity detail
+  commitment section as the shared contextual surface. Global creation can
+  select an Activity only after selecting its Customer; Activity discovery is
+  server-side, bounded, cursor-paged and customer-scoped. Customer changes
+  clear Activity selections and stale responses cannot restore an old choice.
 - A future Dashboard/Home Overview may summarize activities and commitments; it is not part of MVP-007 or MVP-007.1.
 
 ### M4. Dictation, audio upload and AI processing

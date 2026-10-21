@@ -300,8 +300,16 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         Assert.Equal(2000, commitmentSchema.GetProperty("properties").GetProperty("description").GetProperty("maxLength").GetInt32());
         Assert.Equal("date", commitmentSchema.GetProperty("properties").GetProperty("dueDate").GetProperty("format").GetString());
         Assert.True(commitmentSchema.GetProperty("properties").TryGetProperty("assignedUserDisplayName", out _));
+        Assert.Equal("uuid", commitmentSchema.GetProperty("properties").GetProperty("activityId").GetProperty("format").GetString());
+        Assert.Equal("uuid", commitmentSchema.GetProperty("properties").GetProperty("customerId").GetProperty("format").GetString());
         Assert.Equal(new[] { "TASK", "FOLLOW_UP", "DELIVERABLE", "OTHER" }, components.GetProperty("CommitmentCategory").GetProperty("enum").EnumerateArray().Select(value => value.GetString()).ToArray());
         Assert.Equal(new[] { "OPEN", "COMPLETED", "CANCELLED" }, components.GetProperty("CommitmentStatus").GetProperty("enum").EnumerateArray().Select(value => value.GetString()).ToArray());
+        var commitmentMergePatch = components.GetProperty("CommitmentMergePatch").GetProperty("properties");
+        Assert.Equal("string", commitmentMergePatch.GetProperty("description").GetProperty("type").GetString());
+        Assert.Equal("string", commitmentMergePatch.GetProperty("assignedUserId").GetProperty("type").GetString());
+        var dueDateTypes = commitmentMergePatch.GetProperty("dueDate").GetProperty("type").EnumerateArray().Select(item => item.GetString()).ToArray();
+        Assert.Contains("string", dueDateTypes);
+        Assert.Contains("null", dueDateTypes);
         var activitySchema = components.GetProperty("Activity");
         var activityTypeSchema = activitySchema.GetProperty("properties").GetProperty("type");
         var activityTypeEnum = ReadEnumValues(activityTypeSchema, components).ToArray();

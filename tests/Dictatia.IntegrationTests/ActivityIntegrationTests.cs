@@ -677,6 +677,35 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
     }
 
     [Fact]
+    public async Task Activity_timeline_q_search_is_customer_scoped_and_cursor_bound()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var customer = await CreateCustomerAsync(client, csrf, "Activity search customer", "activity-customer-search-01");
+        var otherCustomer = await CreateCustomerAsync(client, csrf, "Other activity search customer", "activity-customer-search-02");
+        await CreateActivityAsync(client, customer.Id, csrf, DateTime.UtcNow.AddMinutes(10), "activity-search-match-01", "PLANNED", title: "Match one");
+        await CreateActivityAsync(client, customer.Id, csrf, DateTime.UtcNow.AddMinutes(20), "activity-search-match-02", "PLANNED", title: "Match two");
+        await CreateActivityAsync(client, otherCustomer.Id, csrf, DateTime.UtcNow.AddMinutes(30), "activity-search-match-03", "PLANNED", title: "Match three");
+
+        var scoped = await GetTimelineAsync(client, $"/api/v1/activities?customerId={customer.Id}&section=upcoming&q=match&limit=1");
+        Assert.Single(scoped.Items);
+        Assert.Equal(customer.Id, scoped.Items[0].CustomerId);
+        Assert.True(scoped.HasMore);
+
+        var next = await GetTimelineAsync(client, $"/api/v1/activities?customerId={customer.Id}&section=upcoming&q=match&limit=1&cursor={Uri.EscapeDataString(scoped.NextCursor!)}");
+        Assert.Single(next.Items);
+        Assert.Equal(customer.Id, next.Items[0].CustomerId);
+        Assert.NotEqual(scoped.Items[0].Id, next.Items[0].Id);
+
+        var mismatchedQuery = await client.GetAsync($"/api/v1/activities?customerId={customer.Id}&section=upcoming&q=other&limit=1&cursor={Uri.EscapeDataString(scoped.NextCursor!)}");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, mismatchedQuery.StatusCode);
+        Assert.Contains("cursor", await mismatchedQuery.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Activity_timeline_requires_read_scope_and_does_not_upgrade_write_only_bearer()
     {
         await postgres.ResetAsync();
@@ -728,10 +757,10 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
     }
 
     private static async Task<ActivityBody> CreateActivityAsync(HttpClient client, Guid customerId, string csrf,
-        DateTime startsAtUtc, string key, string status, string? summary = null)
+        DateTime startsAtUtc, string key, string status, string? summary = null, string? title = null)
     {
         var summaryJson = summary is null ? string.Empty : $",\"summary\":{JsonSerializer.Serialize(summary)}";
-        var payload = $$"""{"title":"Test activity","type":"VISIT","status":"{{status}}","startsAtUtc":"{{startsAtUtc.ToUniversalTime():O}}"{{summaryJson}}}""";
+        var payload = $$"""{"title":{{JsonSerializer.Serialize(title ?? "Test activity")}},"type":"VISIT","status":"{{status}}","startsAtUtc":"{{startsAtUtc.ToUniversalTime():O}}"{{summaryJson}}}""";
         var response = await SendJsonAsync(client, HttpMethod.Post, $"/api/v1/customers/{customerId}/activities", payload, csrf, ("Idempotency-Key", key));
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<ActivityBody>())!;

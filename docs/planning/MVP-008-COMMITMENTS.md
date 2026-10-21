@@ -1,6 +1,6 @@
 # MVP-008 - Commitments
 
-**Status:** `IN_PROGRESS - Slices 1-2 DONE; Slice 3 and final release review pending`
+**Status:** `DONE - Slices 1-3 implemented, validated and accepted`
 **Scope:** MVP-008 only
 **Depends on:** MVP-007 Manual Activities and Timeline (`DONE`)
 **Owner module:** Commitments, with narrow Activities, Customers and Identity
@@ -9,12 +9,11 @@ application contracts
 
 This document is the approved functional, security, persistence and API-first
 baseline for shared Commitments. The explicit human approval recorded for this
-increment moved it to `READY`; Slices 1 and 2 are now implemented. The
-backend domain, runtime endpoints, EF model and additive migration are
-implemented. Slices 1 and 2 have passed their backend and frontend validation;
-the workspace UX and final release review remain pending. MVP-008 is one functional increment; the implementation steps
-below are internal vertical slices and do not create separate product
-increments or approval gates.
+increment moved it to `READY`; Slices 1-3 are implemented and the complete
+release validation has passed. The backend domain, runtime endpoints, EF model,
+additive migration and workspace UX are implemented. MVP-008 is one functional
+increment; the implementation steps below are internal vertical slices and do
+not create separate product increments or approval gates.
 
 ## 1. Scope and governance
 
@@ -40,9 +39,9 @@ AI-created commitments, recurring work, private ownership, physical deletion,
 soft-delete semantics, a new workspace model and speculative infrastructure.
 
 The authoritative OpenAPI file contains the reviewed Commitments paths and
-schemas, and the runtime currently exposes the same backend surface. Final
-contract/runtime reconciliation remains a release gate; the workspace list and
-filter UI remain in Slice 3.
+schemas, and the generated runtime document exposes the same backend surface.
+The release review recorded the contract/runtime, migration, PostgreSQL,
+security and frontend checks described below.
 
 ## 2. Approved domain decisions
 
@@ -81,12 +80,14 @@ update may assign a different active member.
 ### D-04 - Activity and Customer relationships
 
 Both references are optional and immutable after creation. Each supplied ID
-must identify an accessible object in the singleton workspace. An Activity and
-Customer may be supplied together only when their Customer associations match.
-When `activityId` is supplied and `customerId` is omitted, the server derives
-the Customer association from the Activity. A mismatch returns the stable
-`commitment_customer_mismatch` conflict without a partial write. A Commitment
-may have neither reference.
+must identify an accessible object in the singleton workspace. Every Activity
+has exactly one Customer; an Activity-linked Commitment must carry that same
+Customer. When `activityId` is supplied and `customerId` is omitted, the server
+derives the Customer association from the Activity. A mismatch, or an Activity
+with a null Commitment Customer, returns the stable
+`commitment_customer_mismatch`/reference conflict without a partial write. A
+Commitment may have neither reference, or may reference a Customer without an
+Activity.
 
 Commitments do not duplicate Activity or Customer fields. The Contacts module
 is not referenced by this increment.
@@ -135,12 +136,19 @@ approved fields and indexes for deterministic filtering and ordering:
 
 - UUID primary key and opaque concurrency token;
 - required description/category/assigned-user columns and nullable due date;
-- nullable restrictive foreign keys to Activities and Customers;
+- a nullable restrictive Customer FK and a composite restrictive FK from
+  `(ActivityId, CustomerId)` to `(Activities.Id, Activities.CustomerId)`;
+- `CHECK (ActivityId IS NULL OR CustomerId IS NOT NULL)` so PostgreSQL cannot
+  accept an Activity reference without its Customer;
 - attribution and UTC timestamp columns;
 - indexes for status/category/assigned user, due date and immutable relation
   filters as justified by the query plan.
 
-No cascade or silent nulling is permitted. A Customer or Activity with a
+No cascade or silent nulling is permitted. The composite FK also blocks direct
+or concurrent changes to an Activity Customer while a linked Commitment
+exists. The incremental integrity migration validates legacy rows and fails
+with a remediation message if inconsistent Activity/Customer pairs already
+exist; it never rewrites those rows. A Customer or Activity with a
 referenced Commitment remains undeletable and returns a stable protected
 reference conflict (`customer_has_commitments` or `activity_has_commitments`)
 without changing either side. The final SQL FK and transaction behavior, not
@@ -199,8 +207,9 @@ timestamps, nullable relationship IDs and the resolved
 
 `CommitmentMergePatch` follows RFC 7396. Omitted members are preserved,
 `dueDate: null` clears the date, and relationship IDs are not patch members.
-Required resulting fields cannot be cleared. Status changes are limited to
-the approved `OPEN` to terminal transitions.
+`description` and `assignedUserId` are optional but non-null when supplied;
+explicit null values are invalid. Required resulting fields cannot be cleared.
+Status changes are limited to the approved `OPEN` to terminal transitions.
 
 The contract uses the existing cookie/Bearer security alternatives, CSRF,
 `If-Match`, `Idempotency-Key`, RFC 9457 Problem Details and bounded `413`,
@@ -253,6 +262,14 @@ contract, security, frontend, migration, lint/build and diff checks. Reconcile
 the generated runtime OpenAPI with this staged contract and document the
 fictional-data release review.
 
+**Implementation status:** `DONE`. The main navigation exposes an independent
+Commitments workspace with responsive cards, bounded server pagination, stable
+filter query names, stale-response protection, local-calendar overdue
+presentation, independent/customer-only/activity-only/both creation paths,
+strong-ETag editing, one-way terminal transitions, idempotent POST handling,
+reference labels, authorization/error states and the existing central dirty
+navigation guard. Activity-context Commitments remain covered by Slice 2.
+
 ## 8. Acceptance criteria
 
 1. Active Admins and Members can create, list, retrieve and update shared
@@ -286,9 +303,18 @@ fictional-data release review.
 ## 9. Documentation and release governance
 
 `BACKLOG.md`, `ROADMAP.md`, `SPECS.md`, `ARCHITECTURE.md` and `DECISIONS.md`
-record MVP-008 as `IN_PROGRESS` and Slices 1-2 as `DONE`. The workspace UX and
-final release review are still required before MVP-008 can move to `DONE`.
+record MVP-008 as `DONE` after Slices 1-3 and the release review passed. The
+closure hardening retained that historical status while adding the incremental
+composite Commitment Activity/Customer FK and regression coverage. MVP-008.1
+has completed its corrective validation and human review and is now `DONE`. The status
+is not a claim that a later MVP has started.
 
-The current implementation task adds only the Activity-context frontend
-integration and its regression coverage; workspace-wide Commitment UX remains
-deferred to Slice 3.
+Release evidence: `dotnet build Dictatia.slnx --no-restore`, 108 unit tests,
+151 PostgreSQL/Testcontainers integration tests, 15 contract tests,
+`dotnet format --verify-no-changes`, `dotnet ef migrations has-pending-model-changes`,
+frontend TypeScript/lint, 118 Vitest tests, frontend production build and
+`git diff --check` all passed. Runtime OpenAPI checks cover the Commitment
+response relationships, textual enum values, Merge Patch nullability,
+headers and security metadata. The incremental integrity migration was also
+applied through the integration suite, including its deterministic legacy-row
+failure path; no Docker or database result was simulated.

@@ -217,6 +217,7 @@ builder.Services.AddOpenApi("v1", options =>
             if (FindOperation(document, operationId) is not { } activityList) continue;
             AddParameter(activityList, "type", ParameterLocation.Query, false, JsonSchemaType.String);
             AddParameter(activityList, "status", ParameterLocation.Query, false, JsonSchemaType.String);
+            AddParameter(activityList, "q", ParameterLocation.Query, false, JsonSchemaType.String, maxLength: 100);
             AddParameter(activityList, "fromUtc", ParameterLocation.Query, false, JsonSchemaType.String, "date-time");
             AddParameter(activityList, "toUtc", ParameterLocation.Query, false, JsonSchemaType.String, "date-time");
             AddParameter(activityList, "section", ParameterLocation.Query, false, JsonSchemaType.String);
@@ -462,8 +463,7 @@ builder.Services.AddOpenApi("v1", options =>
                 foreach (var name in new[] { "description", "assignedUserId", "dueDate" })
                 {
                     if (!patchProperties.TryGetValue(name, out var property) || property is not OpenApiSchema propertySchema) continue;
-                    propertySchema.Type = name == "description" ? JsonSchemaType.String | JsonSchemaType.Null :
-                        name == "assignedUserId" ? JsonSchemaType.String | JsonSchemaType.Null : JsonSchemaType.String | JsonSchemaType.Null;
+                    propertySchema.Type = name == "dueDate" ? JsonSchemaType.String | JsonSchemaType.Null : JsonSchemaType.String;
                     if (name == "description") propertySchema.MinLength = 1;
                     if (name == "assignedUserId") propertySchema.Format = "uuid";
                     if (name == "dueDate") propertySchema.Format = "date";

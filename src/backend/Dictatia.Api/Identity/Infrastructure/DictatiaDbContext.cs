@@ -435,6 +435,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 table.HasCheckConstraint("CK_Commitments_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
                 table.HasCheckConstraint("CK_Commitments_Category", "\"Category\" IN ('TASK', 'FOLLOW_UP', 'DELIVERABLE', 'OTHER')");
                 table.HasCheckConstraint("CK_Commitments_Status", "\"Status\" IN ('OPEN', 'COMPLETED', 'CANCELLED')");
+                table.HasCheckConstraint("CK_Commitments_ActivityRequiresCustomer", "\"ActivityId\" IS NULL OR \"CustomerId\" IS NOT NULL");
             });
             entity.HasKey(commitment => commitment.Id);
             entity.Property(commitment => commitment.Description).HasMaxLength(2_000).IsRequired();
@@ -451,7 +452,10 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.HasIndex(commitment => new { commitment.CustomerId, commitment.DueDate, commitment.Id }).HasDatabaseName("IX_Commitments_CustomerDueDateId");
             entity.HasIndex(commitment => new { commitment.ActivityId, commitment.DueDate, commitment.Id }).HasDatabaseName("IX_Commitments_ActivityDueDateId");
             entity.HasOne<Customer>().WithMany().HasForeignKey(commitment => commitment.CustomerId).OnDelete(DeleteBehavior.Restrict);
-            entity.HasOne<Activity>().WithMany().HasForeignKey(commitment => commitment.ActivityId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Activity>().WithMany()
+                .HasForeignKey(commitment => new { commitment.ActivityId, commitment.CustomerId })
+                .HasPrincipalKey(activity => new { activity.Id, activity.CustomerId })
+                .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(commitment => commitment.AssignedUserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(commitment => commitment.CreatedByUserId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(commitment => commitment.UpdatedByUserId).OnDelete(DeleteBehavior.SetNull);

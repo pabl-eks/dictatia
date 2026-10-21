@@ -426,12 +426,16 @@ public sealed class OpenApiContractTests
         Assert.Contains("#/components/parameters/ActivityCursor", globalParameters);
         Assert.Contains("#/components/parameters/ActivityTimelineReference", globalParameters);
         Assert.Contains("#/components/parameters/ActivityLimit", globalParameters);
+        Assert.Contains("#/components/parameters/ActivityQuery", globalParameters);
         var customerParameters = Sequence(Mapping(customer, "get"), "parameters").Children
             .Select(node => Scalar(Assert.IsType<YamlMappingNode>(node), "$ref"))
             .ToArray();
         Assert.Contains("#/components/parameters/CustomerId", customerParameters);
         Assert.Contains("#/components/parameters/ActivityTimelineReference", customerParameters);
         Assert.DoesNotContain("#/components/parameters/ActivityCustomerIdFilter", customerParameters);
+        Assert.Contains("#/components/parameters/ActivityQuery", customerParameters);
+        var activityQuery = Mapping(Mapping(components, "parameters"), "ActivityQuery");
+        Assert.Equal("100", Scalar(Mapping(activityQuery, "schema"), "maxLength"));
 
         var timeline = Mapping(schemas, "ActivityTimelineResponse");
         var required = Sequence(timeline, "required").Children.Select(node => node.ToString()).ToArray();
@@ -561,6 +565,12 @@ public sealed class OpenApiContractTests
         Assert.Equal(["OPEN", "COMPLETED", "CANCELLED"], Sequence(Mapping(schemas, "CommitmentStatus"), "enum").Children.Select(node => node.ToString()).ToArray());
         Assert.Contains("description", Sequence(Mapping(schemas, "CreateCommitmentRequest"), "required").Children.Select(node => node.ToString()));
         Assert.Contains("assignedUserId", Sequence(Mapping(schemas, "CreateCommitmentRequest"), "required").Children.Select(node => node.ToString()));
+
+        var mergePatchProperties = Mapping(Mapping(schemas, "CommitmentMergePatch"), "properties");
+        Assert.Equal("string", Scalar(Mapping(mergePatchProperties, "description"), "type"));
+        Assert.Equal("string", Scalar(Mapping(mergePatchProperties, "assignedUserId"), "type"));
+        Assert.DoesNotContain("null", SequenceType(Mapping(mergePatchProperties, "description")));
+        Assert.DoesNotContain("null", SequenceType(Mapping(mergePatchProperties, "assignedUserId")));
     }
 
     private static YamlMappingNode LoadContract()
@@ -587,6 +597,12 @@ public sealed class OpenApiContractTests
     {
         var entry = parent.Children.FirstOrDefault(pair => pair.Key.ToString() == key);
         return (entry.Value as YamlScalarNode)?.Value;
+    }
+
+    private static IEnumerable<string> SequenceType(YamlMappingNode parent)
+    {
+        var type = parent.Children.FirstOrDefault(pair => pair.Key.ToString() == "type").Value as YamlSequenceNode;
+        return type?.Children.Select(node => node.ToString()) ?? [];
     }
 
     private static string FindRepositoryRoot()

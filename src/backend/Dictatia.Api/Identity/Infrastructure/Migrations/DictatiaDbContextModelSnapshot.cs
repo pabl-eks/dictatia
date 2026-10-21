@@ -228,6 +228,8 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
 
                     b.HasIndex("UpdatedByUserId");
 
+                    b.HasIndex("ActivityId", "CustomerId");
+
                     b.HasIndex("ActivityId", "DueDate", "Id")
                         .HasDatabaseName("IX_Commitments_ActivityDueDateId");
 
@@ -236,6 +238,8 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
 
                     b.ToTable("Commitments", "dictatia", t =>
                         {
+                            t.HasCheckConstraint("CK_Commitments_ActivityRequiresCustomer", "\"ActivityId\" IS NULL OR \"CustomerId\" IS NOT NULL");
+
                             t.HasCheckConstraint("CK_Commitments_Category", "\"Category\" IN ('TASK', 'FOLLOW_UP', 'DELIVERABLE', 'OTHER')");
 
                             t.HasCheckConstraint("CK_Commitments_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
@@ -1308,11 +1312,6 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
 
             modelBuilder.Entity("Dictatia.Api.Commitments.Domain.Commitment", b =>
                 {
-                    b.HasOne("Dictatia.Api.Activities.Domain.Activity", null)
-                        .WithMany()
-                        .HasForeignKey("ActivityId")
-                        .OnDelete(DeleteBehavior.Restrict);
-
                     b.HasOne("Dictatia.Api.Identity.Domain.ApplicationUser", null)
                         .WithMany()
                         .HasForeignKey("AssignedUserId")
@@ -1343,6 +1342,12 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .WithMany()
                         .HasForeignKey("UpdatedByUserId")
                         .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Dictatia.Api.Activities.Domain.Activity", null)
+                        .WithMany()
+                        .HasForeignKey("ActivityId", "CustomerId")
+                        .HasPrincipalKey("Id", "CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("Dictatia.Api.Contacts.Domain.Contact", b =>

@@ -19,6 +19,7 @@ public sealed record ActivityTimelineQuery(
     Guid? CommercialGroupId,
     ActivityType? Type,
     ActivityStatus? Status,
+    string? Query,
     DateTime? FromUtc,
     DateTime? ToUtc,
     ActivityTimelineSection Section,
@@ -84,6 +85,15 @@ public sealed class ActivityQueryService(
                 customer.Id == activity.CustomerId && customer.CommercialGroupId == groupId));
         if (request.Type is { } type) query = query.Where(activity => activity.Type == type);
         if (request.Status is { } status) query = query.Where(activity => activity.Status == status);
+        if (!string.IsNullOrWhiteSpace(request.Query))
+        {
+            var pattern = $"%{EscapeLike(request.Query)}%";
+            query = query.Where(activity =>
+                EF.Functions.ILike(activity.Title, pattern) ||
+                EF.Functions.ILike(activity.Notes ?? string.Empty, pattern) ||
+                EF.Functions.ILike(activity.Summary ?? string.Empty, pattern) ||
+                EF.Functions.ILike(activity.Location ?? string.Empty, pattern));
+        }
         if (request.FromUtc is { } fromUtc) query = query.Where(activity => activity.StartsAtUtc >= fromUtc);
         if (request.ToUtc is { } toUtc) query = query.Where(activity => activity.StartsAtUtc <= toUtc);
 
@@ -138,6 +148,7 @@ public sealed class ActivityQueryService(
                 !string.Equals(reference.CommercialGroupId, expectedGroup, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(reference.Type, request.Type?.ToString(), StringComparison.Ordinal) ||
                 !string.Equals(reference.Status, request.Status?.ToString(), StringComparison.Ordinal) ||
+                !string.Equals(reference.Query, request.Query, StringComparison.Ordinal) ||
                 !string.Equals(reference.FromUtc, FormatDate(request.FromUtc), StringComparison.Ordinal) ||
                 !string.Equals(reference.ToUtc, FormatDate(request.ToUtc), StringComparison.Ordinal))
                 return ReferenceError("Timeline reference does not match the requested filters.");
@@ -173,6 +184,7 @@ public sealed class ActivityQueryService(
                 !string.Equals(cursor.CommercialGroupId, expectedGroup, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(cursor.Type, request.Type?.ToString(), StringComparison.Ordinal) ||
                 !string.Equals(cursor.Status, request.Status?.ToString(), StringComparison.Ordinal) ||
+                !string.Equals(cursor.Query, request.Query, StringComparison.Ordinal) ||
                 !string.Equals(cursor.FromUtc, FormatDate(request.FromUtc), StringComparison.Ordinal) ||
                 !string.Equals(cursor.ToUtc, FormatDate(request.ToUtc), StringComparison.Ordinal) ||
                 !string.Equals(cursor.Section, request.Section.ToString(), StringComparison.Ordinal))
@@ -196,6 +208,7 @@ public sealed class ActivityQueryService(
             request.CommercialGroupId?.ToString("D"),
             request.Type?.ToString(),
             request.Status?.ToString(),
+            request.Query,
             FormatDate(request.FromUtc),
             FormatDate(request.ToUtc),
             request.Section.ToString(),
@@ -215,6 +228,7 @@ public sealed class ActivityQueryService(
             request.CommercialGroupId?.ToString("D"),
             request.Type?.ToString(),
             request.Status?.ToString(),
+            request.Query,
             FormatDate(request.FromUtc),
             FormatDate(request.ToUtc),
             FormatDate(asOfUtc)!,
@@ -249,6 +263,7 @@ public sealed class ActivityQueryService(
         string? CommercialGroupId,
         string? Type,
         string? Status,
+        string? Query,
         string? FromUtc,
         string? ToUtc,
         string Section,
@@ -273,6 +288,7 @@ public sealed class ActivityQueryService(
         string? CommercialGroupId,
         string? Type,
         string? Status,
+        string? Query,
         string? FromUtc,
         string? ToUtc,
         string AsOfUtc,
@@ -281,4 +297,9 @@ public sealed class ActivityQueryService(
         [System.Text.Json.Serialization.JsonIgnore]
         public DateTime AsOfUtcValue { get; init; }
     }
+
+    private static string EscapeLike(string value) => value
+        .Replace("\\", "\\\\", StringComparison.Ordinal)
+        .Replace("%", "\\%", StringComparison.Ordinal)
+        .Replace("_", "\\_", StringComparison.Ordinal);
 }

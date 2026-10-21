@@ -1,7 +1,7 @@
 # Dictatia Roadmap
 
 **Status:** Approved plan, incremental execution
-**Updated:** 2026-10-18
+**Updated:** 2026-10-21
 
 Dictatia is delivered through small vertical slices, normally one focused Codex task and one pull request. Completion of an increment never authorizes the next increment automatically; a human review moves only the next selected item to `READY`.
 
@@ -82,17 +82,30 @@ Home Overview remains future functionality and is not a separate increment at
 this stage.
 
 MVP-008 Commitments is the explicitly authorized increment and is now
-`IN_PROGRESS`. Its [approved plan](MVP-008-COMMITMENTS.md) and contract define
+`DONE`. Its [approved plan](MVP-008-COMMITMENTS.md) and contract define
 shared Commitments with a required responsible member, bounded
 description/category fields, optional calendar due dates, immutable
 Activity/Customer references, terminal completion/cancellation, independent
-Bearer permissions, strong ETags and retry-safe creation. Slice 1 backend
+Bearer permissions, strong ETags and retry-safe creation. Every Activity has a
+Customer, and PostgreSQL enforces linked Commitment same-Customer integrity
+with a composite FK plus an Activity-requires-Customer CHECK. Slice 1 backend
 paths, persistence and tests are complete, including the Docker-backed
 PostgreSQL/Testcontainers matrix and runtime enum serialization regressions.
-Slice 2 Activity-context integration is also complete, including paged list,
-create/edit/terminal transitions, ETag/idempotency handling and frontend
-regression coverage; workspace UX and final release review remain pending. Reminders, notifications,
+Slice 2 Activity-context integration and Slice 3 workspace UX/release
+hardening are complete, including paged list, filters, create/edit/terminal
+transitions, ETag/idempotency handling and frontend regression coverage.
+Reminders, notifications,
 calendar synchronization and AI auto-creation remain outside MVP-008.
+
+MVP-008.1 is now `DONE` after implementation, release validation and human
+approval. Its closure hardening keeps
+the central guard tied to actual Commitment draft changes and avoids duplicate
+customer-scoped Activity searches while preserving stale-response protection.
+It adds contextual
+Commitments entry points to Customer details and the existing Activity detail,
+plus customer-scoped server-side Activity discovery for global creation. The
+MVP-008 model, security and lifecycle remain unchanged. No subsequent
+increment is authorized automatically by this completion.
 
 ## Release gates
 

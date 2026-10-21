@@ -1,0 +1,512 @@
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { ConfirmationDialog } from './ConfirmationDialog'
+import { EntityFormDialog } from './EntityFormDialog'
+import { SearchableSelect, type SearchableSelectOption } from './SearchableSelect'
+import type { Commitment } from './Commitments'
+
+type ActiveUser = { id: string; displayName: string; email: string }
+type CustomerOption = { id: string; legalName: string; tradeName: string | null }
+type ActivityOption = { id: string; title: string; customerId: string }
+export type CommitmentCustomerContext = { id: string; label: string }
+type Filters = {
+  status: string
+  category: string
+  assignedUserId: string
+  customerId: string
+  activityId: string
+  dueDateFrom: string
+  dueDateTo: string
+  withoutDueDate: boolean
+}
+type Draft = {
+  description: string
+  category: Commitment['category']
+  assignedUserId: string
+  dueDate: string
+  customerId: string
+  activityId: string
+}
+type ListResponse = { items?: Commitment[]; page?: number; pageSize?: number; total?: number }
+type ActivityListResponse = { items?: ActivityOption[]; nextCursor?: string | null; hasMore?: boolean }
+
+const PAGE_SIZE = 10
+const CATEGORY_OPTIONS: SearchableSelectOption[] = [
+  { value: '', label: 'All categories' },
+  { value: 'TASK', label: 'Task' },
+  { value: 'FOLLOW_UP', label: 'Follow-up' },
+  { value: 'DELIVERABLE', label: 'Deliverable' },
+  { value: 'OTHER', label: 'Other' },
+]
+const STATUS_OPTIONS: SearchableSelectOption[] = [
+  { value: '', label: 'All statuses' },
+  { value: 'OPEN', label: 'Open' },
+  { value: 'COMPLETED', label: 'Completed' },
+  { value: 'CANCELLED', label: 'Cancelled' },
+]
+const EMPTY_FILTERS: Filters = { status: '', category: '', assignedUserId: '', customerId: '', activityId: '', dueDateFrom: '', dueDateTo: '', withoutDueDate: false }
+
+function emptyDraft(userId: string): Draft {
+  return { description: '', category: 'TASK', assignedUserId: userId, dueDate: '', customerId: '', activityId: '' }
+}
+
+function displayCustomer(value: CustomerOption | undefined, fallback: string) {
+  return value ? `${value.legalName}${value.tradeName ? ` (${value.tradeName})` : ''}` : fallback
+}
+
+function statusLabel(status: Commitment['status']) {
+  return status === 'COMPLETED' ? 'Completed' : status === 'CANCELLED' ? 'Cancelled' : 'Open'
+}
+
+function categoryLabel(category: Commitment['category']) {
+  return CATEGORY_OPTIONS.find(option => option.value === category)?.label ?? category
+}
+
+function localCalendarDate() {
+  const now = new Date()
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+}
+
+export function commitmentIsOverdue(commitment: Pick<Commitment, 'status' | 'dueDate'>, today = localCalendarDate()) {
+  return commitment.status === 'OPEN' && Boolean(commitment.dueDate) && (commitment.dueDate as string) < today
+}
+
+function commitmentError(response: Response, fallback: string) {
+  if (response.status === 412) return 'This commitment changed on the server. Reload it before saving.'
+  if (response.status === 428) return 'A current commitment version is required before saving.'
+  if (response.status === 401) return 'Your session has expired. Sign in again to continue.'
+  if (response.status === 403) return 'You are not authorized to modify commitments.'
+  if (response.status === 404) return 'The commitment or selected reference is no longer available.'
+  if (response.status === 409) return 'The commitment conflicts with its current references or state.'
+  if (response.status === 429) return 'Too many requests. Please try again later.'
+  return fallback
+}
+
+async function searchPaged<T>(path: string, query: string, signal: AbortSignal) {
+  const params = new URLSearchParams({ page: '1', pageSize: '25' })
+  if (query.trim()) params.set('q', query.trim())
+  const response = await fetch(`${path}${path.includes('?') ? '&' : '?'}${params.toString()}`, { credentials: 'include', cache: 'no-store', signal })
+  if (!response.ok) throw new Error('Reference options could not be loaded.')
+  const result = await response.json() as { items?: T[] }
+  return result.items ?? []
+}
+
+function CommitmentForm({
+  open,
+  editing,
+  draft,
+  initialDraft,
+  assignedUsers,
+  customers,
+  activities,
+  customerLoading,
+  customerError,
+  activityLoading,
+  activityError,
+  activityDisabled,
+  customerContext,
+  onSearchActivities,
+  onLoadMoreActivities,
+  activitiesHaveMore,
+  formError,
+  submitting,
+  onDraftChange,
+  onSearchCustomers,
+  onSearchUsers,
+  onDirtyChange,
+  onCustomerChange,
+  onActivityChange,
+  onSubmit,
+  onCancel,
+  onRequestClose,
+  returnFocus,
+}: {
+  open: boolean
+  editing: Commitment | null
+  draft: Draft
+  initialDraft: Draft
+  assignedUsers: ActiveUser[]
+  customers: CustomerOption[]
+  activities: ActivityOption[]
+  customerLoading: boolean
+  customerError: string | null
+  activityLoading: boolean
+  activityError: string | null
+  activityDisabled: boolean
+  customerContext?: CommitmentCustomerContext
+  onSearchActivities: (query: string) => void
+  onLoadMoreActivities: () => void
+  activitiesHaveMore: boolean
+  formError: string | null
+  submitting: boolean
+  onDraftChange: <K extends keyof Draft>(key: K, value: Draft[K]) => void
+  onSearchCustomers: (query: string) => void
+  onSearchUsers: (query: string) => void
+  onDirtyChange: (dirty: boolean) => void
+  onCustomerChange: (value: string) => void
+  onActivityChange: (value: string) => void
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void
+  onCancel: () => void
+  onRequestClose: () => void
+  returnFocus: HTMLElement | null
+}) {
+  const customer = customers.find(item => item.id === draft.customerId) ?? (draft.customerId ? { id: draft.customerId, legalName: draft.customerId, tradeName: null } : undefined)
+  const activity = activities.find(item => item.id === draft.activityId)
+  const dirty = JSON.stringify(draft) !== JSON.stringify(initialDraft)
+  useEffect(() => { onDirtyChange(open && dirty) }, [dirty, onDirtyChange, open])
+  return <EntityFormDialog open={open} size="lg" className="commitment-form-dialog" title={editing ? 'Edit commitment' : 'New commitment'} description="Shared workspace commitment." isSubmitting={submitting} returnFocus={returnFocus} onRequestClose={onRequestClose}>
+    {open && <form className="customer-form commitment-form workspace-commitment-form" onSubmit={onSubmit}>
+      <fieldset><legend>{editing ? 'Edit commitment details' : 'New commitment details'}</legend>
+        <label>Description *<textarea required maxLength={2000} data-dialog-autofocus value={draft.description} onChange={event => onDraftChange('description', event.target.value)} /></label>
+        <div className="form-grid">
+          <SearchableSelect label="Category *" value={draft.category} options={CATEGORY_OPTIONS.filter(option => option.value)} onChange={value => onDraftChange('category', value as Commitment['category'])} disabled={Boolean(editing && editing.status !== 'OPEN') || submitting} />
+          <SearchableSelect label="Assigned user *" value={draft.assignedUserId} selectedOption={draft.assignedUserId && !assignedUsers.some(user => user.id === draft.assignedUserId) ? { value: draft.assignedUserId, label: editing?.assignedUserDisplayName ?? draft.assignedUserId } : undefined} options={assignedUsers.map(user => ({ value: user.id, label: user.displayName || user.email || user.id }))} onQueryChange={onSearchUsers} onChange={value => onDraftChange('assignedUserId', value)} disabled={Boolean(editing && editing.status !== 'OPEN') || submitting} />
+          <label>Due date<input type="date" value={draft.dueDate} onChange={event => onDraftChange('dueDate', event.target.value)} disabled={Boolean(editing && editing.status !== 'OPEN') || submitting} /></label>
+        </div>
+        <div className="form-grid commitment-reference-grid">
+          {customerContext ? <label>Customer<input value={customerContext.label} readOnly aria-readonly="true" /></label> : <SearchableSelect label="Customer" value={draft.customerId} selectedOption={customer ? { value: customer.id, label: displayCustomer(customer, customer.id) } : undefined} options={[{ value: '', label: 'No customer' }, ...customers.map(item => ({ value: item.id, label: displayCustomer(item, item.id) }))]} loading={customerLoading} error={customerError} placeholder="Search customers" emptyLabel="No matching customers." onQueryChange={onSearchCustomers} onChange={onCustomerChange} disabled={Boolean(editing) || submitting} />}
+          <SearchableSelect label="Activity" value={draft.activityId} selectedOption={activity ? { value: activity.id, label: `${activity.title} (${activity.id})` } : undefined} options={[...(activityDisabled ? [] : [{ value: '', label: 'No activity' }]), ...activities.map(item => ({ value: item.id, label: `${item.title} (${item.id})` }))]} loading={activityLoading} error={activityError} placeholder={activityDisabled ? 'Select a customer first' : 'Search activities'} emptyLabel="No matching activities for this customer." onQueryChange={onSearchActivities} onLoadMore={onLoadMoreActivities} hasMore={activitiesHaveMore} onChange={onActivityChange} disabled={activityDisabled || Boolean(editing) || submitting} />
+        </div>
+        {editing && <p className="field-hint">Customer and Activity references are immutable after creation.</p>}
+      </fieldset>
+      {formError && <p role="alert" className="feedback error-feedback">{formError}</p>}
+      <div className="record-actions"><button type="submit" disabled={submitting || (editing?.status !== undefined && editing.status !== 'OPEN')}>{submitting ? 'Saving...' : 'Save commitment'}</button><button type="button" className="secondary-button" disabled={submitting} onClick={onCancel}>Cancel</button></div>
+      {dirty && <span className="visually-hidden" aria-live="polite">Unsaved commitment changes</span>}
+    </form>}
+  </EntityFormDialog>
+}
+
+export function CommitmentsWorkspace({
+  currentUserId,
+  readProblem,
+  onEditingChange,
+  onOperationPendingChange,
+  navigate,
+  customerContext,
+}: {
+  currentUserId: string
+  readProblem: (response: Response) => Promise<string>
+  onEditingChange: (editing: boolean) => void
+  onOperationPendingChange: (pending: boolean) => void
+  navigate: (path: string) => boolean
+  customerContext?: CommitmentCustomerContext
+}) {
+  const [items, setItems] = useState<Commitment[]>([])
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(PAGE_SIZE)
+  const [total, setTotal] = useState(0)
+  const [filters, setFilters] = useState<Filters>(() => customerContext ? { ...EMPTY_FILTERS, customerId: customerContext.id } : EMPTY_FILTERS)
+  const [loading, setLoading] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [customers, setCustomers] = useState<CustomerOption[]>([])
+  const [activities, setActivities] = useState<ActivityOption[]>([])
+  const [users, setUsers] = useState<ActiveUser[]>([])
+  const [customerLoading, setCustomerLoading] = useState(false)
+  const [activityLoading, setActivityLoading] = useState(false)
+  const [customerError, setCustomerError] = useState<string | null>(null)
+  const [activityError, setActivityError] = useState<string | null>(null)
+  const [labels, setLabels] = useState<Record<string, { customer?: string; activity?: string }>>({})
+  const [formOpen, setFormOpen] = useState(false)
+  const [editing, setEditing] = useState<Commitment | null>(null)
+  const [draft, setDraft] = useState<Draft>(() => ({ ...emptyDraft(currentUserId), customerId: customerContext?.id ?? '' }))
+  const [baseline, setBaseline] = useState<Draft>(() => ({ ...emptyDraft(currentUserId), customerId: customerContext?.id ?? '' }))
+  const [formError, setFormError] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [detailsId, setDetailsId] = useState<string | null>(null)
+  const [transitionTarget, setTransitionTarget] = useState<{ commitment: Commitment; status: 'COMPLETED' | 'CANCELLED' } | null>(null)
+  const [transitionError, setTransitionError] = useState<string | null>(null)
+  const [transitionSubmitting, setTransitionSubmitting] = useState(false)
+  const [discardOpen, setDiscardOpen] = useState(false)
+  const requestGeneration = useRef(0)
+  const itemsRef = useRef<Commitment[]>([])
+  const abortRef = useRef<AbortController | null>(null)
+  const searchGeneration = useRef(0)
+  const searchAbort = useRef<AbortController | null>(null)
+  const userSearchGeneration = useRef(0)
+  const userSearchAbort = useRef<AbortController | null>(null)
+  const activitySearchGeneration = useRef(0)
+  const activitySearchAbort = useRef<AbortController | null>(null)
+  const activityCursors = useRef<{ upcoming: string | null; history: string | null }>({ upcoming: null, history: null })
+  const activitySearchState = useRef<{ customerId: string; query: string }>({ customerId: '', query: '' })
+  const formTrigger = useRef<HTMLElement | null>(null)
+  const discardTrigger = useRef<HTMLElement | null>(null)
+  const etags = useRef<Record<string, string>>({})
+  const idempotency = useRef<{ key: string; fingerprint: string } | null>(null)
+
+  const updateFilter = (key: keyof Filters, value: string | boolean) => {
+    setFilters(current => {
+      const next = { ...current, [key]: value }
+      if (key === 'withoutDueDate' && value === true) { next.dueDateFrom = ''; next.dueDateTo = '' }
+      if ((key === 'dueDateFrom' || key === 'dueDateTo') && value) next.withoutDueDate = false
+      return next
+    })
+    setPage(1)
+  }
+
+  const loadPage = useCallback(async (targetPage: number) => {
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    const request = ++requestGeneration.current
+    const params = new URLSearchParams({ page: String(targetPage), pageSize: String(PAGE_SIZE) })
+    Object.entries(filters).forEach(([key, value]) => { if (value !== '' && value !== false) params.set(key, String(value)) })
+    if (filters.withoutDueDate) { params.delete('dueDateFrom'); params.delete('dueDateTo') }
+    setLoading(itemsRef.current.length === 0)
+    setRefreshing(itemsRef.current.length > 0)
+    setError(null)
+    try {
+      const response = await fetch(`/api/v1/commitments?${params.toString()}`, { credentials: 'include', cache: 'no-store', signal: controller.signal })
+      if (request !== requestGeneration.current) return
+      if (!response.ok) { setError(await readProblem(response)); return }
+      const result = await response.json() as ListResponse
+      if (request !== requestGeneration.current) return
+      const returnedSize = Math.max(1, result.pageSize ?? PAGE_SIZE)
+      const returnedTotal = result.total ?? (result.items ?? []).length
+      const totalPages = Math.max(1, Math.ceil(returnedTotal / returnedSize))
+      if (targetPage > totalPages) { setPage(totalPages); return }
+      setItems(result.items ?? [])
+      itemsRef.current = result.items ?? []
+      setPage(result.page ?? targetPage)
+      setPageSize(returnedSize)
+      setTotal(returnedTotal)
+    } catch (reason) {
+      if (request === requestGeneration.current && !(reason instanceof DOMException && reason.name === 'AbortError')) setError(reason instanceof Error ? reason.message : 'Commitments could not be loaded.')
+    } finally {
+      if (request === requestGeneration.current) { setLoading(false); setRefreshing(false) }
+    }
+  }, [filters, readProblem])
+
+  const fetchActivityPage = useCallback(async (section: 'upcoming' | 'history', customerId: string, query: string, cursor: string | null, signal: AbortSignal) => {
+    const params = new URLSearchParams({ section, limit: '25' })
+    if (customerId) params.set('customerId', customerId)
+    if (query.trim()) params.set('q', query.trim())
+    if (cursor) params.set('cursor', cursor)
+    const response = await fetch(`/api/v1/activities?${params.toString()}`, { credentials: 'include', cache: 'no-store', signal })
+    if (!response.ok) throw new Error('Activities could not be loaded.')
+    return await response.json() as ActivityListResponse
+  }, [])
+
+  const searchActivities = useCallback((query: string, customerIdOverride?: string) => {
+    const request = ++activitySearchGeneration.current
+    activitySearchAbort.current?.abort()
+    const controller = new AbortController()
+    activitySearchAbort.current = controller
+    const customerId = customerIdOverride ?? customerContext?.id ?? draft.customerId
+    activitySearchState.current = { customerId, query: query.trim() }
+    activityCursors.current = { upcoming: null, history: null }
+    setActivityLoading(true)
+    setActivityError(null)
+    void Promise.allSettled([
+      fetchActivityPage('upcoming', customerId, query, null, controller.signal),
+      fetchActivityPage('history', customerId, query, null, controller.signal),
+    ]).then(results => {
+      if (request !== activitySearchGeneration.current) return
+      const values = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
+      const unique = new Map(values.flatMap(value => value.items ?? []).map(item => [item.id, item]))
+      setActivities([...unique.values()])
+      activityCursors.current = {
+        upcoming: results[0].status === 'fulfilled' ? results[0].value.nextCursor ?? null : null,
+        history: results[1].status === 'fulfilled' ? results[1].value.nextCursor ?? null : null,
+      }
+      setActivityError(results.some(result => result.status === 'rejected') && values.length === 0 ? 'Activities could not be loaded.' : null)
+    }).finally(() => { if (request === activitySearchGeneration.current) setActivityLoading(false) })
+  }, [customerContext?.id, draft.customerId, fetchActivityPage])
+
+  const loadMoreActivities = useCallback(() => {
+    if (activityLoading) return
+    const request = activitySearchGeneration.current
+    const state = activitySearchState.current
+    const cursors = activityCursors.current
+    if (!cursors.upcoming && !cursors.history) return
+    const controller = new AbortController()
+    activitySearchAbort.current?.abort()
+    activitySearchAbort.current = controller
+    setActivityLoading(true)
+    void Promise.allSettled([
+      cursors.upcoming ? fetchActivityPage('upcoming', state.customerId, state.query, cursors.upcoming, controller.signal) : Promise.resolve(null),
+      cursors.history ? fetchActivityPage('history', state.customerId, state.query, cursors.history, controller.signal) : Promise.resolve(null),
+    ]).then(results => {
+      if (request !== activitySearchGeneration.current) return
+      const values = results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : [])
+      setActivities(current => {
+        const unique = new Map(current.map(item => [item.id, item]))
+        values.flatMap(value => value.items ?? []).forEach(item => unique.set(item.id, item))
+        return [...unique.values()]
+      })
+      activityCursors.current = {
+        upcoming: results[0].status === 'fulfilled' ? results[0].value?.nextCursor ?? null : cursors.upcoming,
+        history: results[1].status === 'fulfilled' ? results[1].value?.nextCursor ?? null : cursors.history,
+      }
+    }).finally(() => { if (request === activitySearchGeneration.current) setActivityLoading(false) })
+  }, [activityLoading, fetchActivityPage])
+
+  useEffect(() => { void loadPage(page) }, [filters, page, loadPage])
+  useEffect(() => () => { requestGeneration.current += 1; abortRef.current?.abort(); searchAbort.current?.abort(); userSearchAbort.current?.abort(); activitySearchAbort.current?.abort(); onEditingChange(false); onOperationPendingChange(false) }, [onEditingChange, onOperationPendingChange])
+  useEffect(() => { searchActivities('') }, [searchActivities])
+
+  useEffect(() => {
+    if (!formOpen || !draft.customerId || customers.some(item => item.id === draft.customerId)) return
+    let cancelled = false
+    void fetch(`/api/v1/customers/${draft.customerId}`, { credentials: 'include', cache: 'no-store' })
+      .then(response => response.ok ? response.json() as Promise<CustomerOption> : null)
+      .then(value => { if (!cancelled && value) setCustomers(current => current.some(item => item.id === value.id) ? current : [...current, value]) })
+      .catch(() => undefined)
+    return () => { cancelled = true }
+  }, [customers, draft.customerId, formOpen])
+
+  useEffect(() => {
+    let cancelled = false
+    void fetch('/api/v1/users/active?page=1&pageSize=25', { credentials: 'include', cache: 'no-store' })
+      .then(response => response.ok ? response.json() as Promise<{ items?: ActiveUser[] }> : { items: [] })
+      .then(value => { if (!cancelled) setUsers(value.items ?? []) })
+      .catch(() => undefined)
+    return () => { cancelled = true }
+  }, [])
+
+  useEffect(() => {
+    if (items.length === 0) { setLabels({}); return }
+    let cancelled = false
+    const uniqueCustomers = [...new Set(items.flatMap(item => item.customerId ? [item.customerId] : []))]
+    const uniqueActivities = [...new Set(items.flatMap(item => item.activityId ? [item.activityId] : []))]
+    void Promise.all(uniqueCustomers.map(async id => {
+      try { const response = await fetch(`/api/v1/customers/${id}`, { credentials: 'include', cache: 'no-store' }); return response.ok ? [id, { customer: displayCustomer(await response.json() as CustomerOption, id) }] as const : [id, {}] as const } catch { return [id, {}] as const }
+    })).then(customerValues => Promise.all(uniqueActivities.map(async id => {
+      const customerId = items.find(item => item.activityId === id)?.customerId
+      if (!customerId) return [id, {}] as const
+      try { const response = await fetch(`/api/v1/customers/${customerId}/activities/${id}`, { credentials: 'include', cache: 'no-store' }); const value = response.ok ? await response.json() as { title?: string } : null; return [id, { activity: value?.title ?? id }] as const } catch { return [id, {}] as const }
+    })).then(activityValues => {
+      if (cancelled) return
+      const next: Record<string, { customer?: string; activity?: string }> = {}
+      for (const [id, value] of [...customerValues, ...activityValues]) next[id] = value
+      setLabels(next)
+    }))
+    return () => { cancelled = true }
+  }, [items])
+
+  const searchCustomers = useCallback((query: string) => {
+    const request = ++searchGeneration.current
+    searchAbort.current?.abort()
+    const controller = new AbortController()
+    searchAbort.current = controller
+    setCustomerLoading(true); setCustomerError(null)
+    void searchPaged<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', query, controller.signal).then(value => { if (searchGeneration.current === request) setCustomers(value) }).catch(reason => { if (searchGeneration.current === request && !(reason instanceof DOMException && reason.name === 'AbortError')) setCustomerError(reason instanceof Error ? reason.message : 'Customers could not be searched.') }).finally(() => { if (searchGeneration.current === request) setCustomerLoading(false) })
+  }, [])
+  const searchUsers = useCallback((query: string) => {
+    const request = ++userSearchGeneration.current
+    userSearchAbort.current?.abort()
+    const controller = new AbortController()
+    userSearchAbort.current = controller
+    void searchPaged<ActiveUser>('/api/v1/users/active', query, controller.signal).then(value => { if (userSearchGeneration.current === request) setUsers(value) }).catch(() => undefined)
+  }, [])
+
+  const openCreate = (trigger: HTMLElement) => {
+    const next = { ...emptyDraft(currentUserId), customerId: customerContext?.id ?? '' }
+    formTrigger.current = trigger; setEditing(null); setDraft(next); setBaseline(next); setFormError(null); idempotency.current = null; setFormOpen(true)
+  }
+  const openEdit = async (commitment: Commitment, trigger: HTMLElement) => {
+    if (commitment.status !== 'OPEN') { setDetailsId(commitment.id); return }
+    formTrigger.current = trigger; setFormError(null); setFormOpen(true); setSubmitting(true); onOperationPendingChange(true)
+    try {
+      const response = await fetch(`/api/v1/commitments/${commitment.id}`, { credentials: 'include', cache: 'no-store' })
+      if (!response.ok) { setFormOpen(false); onEditingChange(false); setError(await readProblem(response)); return }
+      const detail = await response.json() as Commitment
+      const etag = response.headers.get('ETag'); if (etag) etags.current[detail.id] = etag
+      const next: Draft = { description: detail.description, category: detail.category, assignedUserId: detail.assignedUserId, dueDate: detail.dueDate ?? '', customerId: detail.customerId ?? '', activityId: detail.activityId ?? '' }
+      setEditing(detail); setDraft(next); setBaseline(next)
+      if (detail.customerId && !customers.some(item => item.id === detail.customerId)) setCustomers(current => [...current, { id: detail.customerId as string, legalName: detail.customerId as string, tradeName: null }])
+      if (detail.activityId && !activities.some(item => item.id === detail.activityId)) setActivities(current => [...current, { id: detail.activityId as string, title: detail.activityId as string, customerId: detail.customerId ?? '' }])
+    } catch (reason) { setFormOpen(false); onEditingChange(false); setError(reason instanceof Error ? reason.message : 'Commitment could not be loaded.') }
+    finally { setSubmitting(false); onOperationPendingChange(false) }
+  }
+  const closeForm = (force = false) => { if (submitting && !force) return; setDiscardOpen(false); setFormOpen(false); setEditing(null); setFormError(null); idempotency.current = null; onEditingChange(false) }
+  const cancelForm = () => { if (submitting) return; if (JSON.stringify(draft) === JSON.stringify(baseline)) { closeForm(); return }; discardTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setDiscardOpen(true) }
+  const updateDraft = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft(current => ({ ...current, [key]: value }))
+  const onCustomerChange = (value: string) => {
+    if (customerContext) return
+    setDraft(current => ({ ...current, customerId: value, activityId: '' }))
+    setActivities([])
+    activitySearchGeneration.current += 1
+    activitySearchAbort.current?.abort()
+    activitySearchAbort.current = null
+    activityCursors.current = { upcoming: null, history: null }
+    setActivityLoading(false)
+    setActivityError(null)
+  }
+  const onActivityChange = (value: string) => { const activity = activities.find(item => item.id === value); setDraft(current => ({ ...current, activityId: value, customerId: activity?.customerId || current.customerId })) }
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); setFormError(null)
+    const description = draft.description.trim()
+    if (!description || description.length > 2000) { setFormError('Description is required and must not exceed 2000 characters.'); return }
+    if (!draft.assignedUserId) { setFormError('An assigned user is required.'); return }
+    if (draft.activityId && draft.customerId && activities.find(item => item.id === draft.activityId)?.customerId && activities.find(item => item.id === draft.activityId)?.customerId !== draft.customerId) { setFormError('The selected Activity belongs to another Customer.'); return }
+    const body = { description, category: draft.category, assignedUserId: draft.assignedUserId, dueDate: draft.dueDate || null, ...(!editing ? { activityId: draft.activityId || null, customerId: draft.customerId || null } : {}) }
+    const fingerprint = JSON.stringify(body)
+    if (!editing && (!idempotency.current || idempotency.current.fingerprint !== fingerprint)) idempotency.current = { key: crypto.randomUUID(), fingerprint }
+    setSubmitting(true); onOperationPendingChange(true)
+    try {
+      const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' }); if (!csrfResponse.ok) throw new Error('Unable to obtain a CSRF token.')
+      const csrf = await csrfResponse.json() as { token: string }
+      const headers: Record<string, string> = { 'Content-Type': editing ? 'application/merge-patch+json' : 'application/json', 'X-CSRF-TOKEN': csrf.token }
+      if (editing) headers['If-Match'] = etags.current[editing.id] ?? ''
+      else headers['Idempotency-Key'] = idempotency.current?.key ?? crypto.randomUUID()
+      const response = await fetch(editing ? `/api/v1/commitments/${editing.id}` : '/api/v1/commitments', { method: editing ? 'PATCH' : 'POST', credentials: 'include', headers, body: JSON.stringify(body), cache: 'no-store' })
+      if (!response.ok) { setFormError(commitmentError(response, await readProblem(response))); return }
+      const etag = response.headers.get('ETag'); if (editing && etag) etags.current[editing.id] = etag
+      closeForm(true); await loadPage(page)
+    } catch (reason) { setFormError(reason instanceof Error ? reason.message : 'Commitment could not be saved.') }
+    finally { setSubmitting(false); onOperationPendingChange(false) }
+  }
+
+  const confirmTransition = async () => {
+    if (!transitionTarget) return
+    setTransitionSubmitting(true); setTransitionError(null); onOperationPendingChange(true)
+    try {
+      const detailResponse = await fetch(`/api/v1/commitments/${transitionTarget.commitment.id}`, { credentials: 'include', cache: 'no-store' }); if (!detailResponse.ok) { setTransitionError(await readProblem(detailResponse)); return }
+      const etag = detailResponse.headers.get('ETag'); if (!etag) { setTransitionError('A current commitment version is required before saving.'); return }
+      const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' }); if (!csrfResponse.ok) throw new Error('Unable to obtain a CSRF token.')
+      const csrf = await csrfResponse.json() as { token: string }
+      const response = await fetch(`/api/v1/commitments/${transitionTarget.commitment.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': csrf.token, 'If-Match': etag }, body: JSON.stringify({ status: transitionTarget.status }), cache: 'no-store' })
+      if (!response.ok) { setTransitionError(commitmentError(response, await readProblem(response))); return }
+      setTransitionTarget(null); await loadPage(page)
+    } catch (reason) { setTransitionError(reason instanceof Error ? reason.message : 'Commitment could not be updated.') }
+    finally { setTransitionSubmitting(false); onOperationPendingChange(false) }
+  }
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+  const filterCustomer = filters.customerId ? customers.find(item => item.id === filters.customerId) : undefined
+  const filterActivity = filters.activityId ? activities.find(item => item.id === filters.activityId) : undefined
+  const activitiesHaveMore = Boolean(activityCursors.current.upcoming || activityCursors.current.history)
+  const searchFilterActivities = useCallback((query: string) => searchActivities(query, filters.customerId), [filters.customerId, searchActivities])
+  return <section className="page-section commitments-workspace" aria-labelledby="commitments-title">
+    <div className="page-header"><div><p className="eyebrow">{customerContext ? 'Customer / Commitments' : 'Workspace / Commitments'}</p><h2 id="commitments-title">Commitments</h2><p className="page-description">{customerContext ? `Shared follow-ups for ${customerContext.label}.` : 'Shared follow-ups across customers and activities.'}</p></div><button type="button" onClick={event => openCreate(event.currentTarget)} disabled={submitting || transitionSubmitting}>New commitment</button></div>
+    <div className="customer-filters commitment-filters">
+      <SearchableSelect label="Status" ariaLabel="Filter commitments by status" value={filters.status} options={STATUS_OPTIONS} onChange={value => updateFilter('status', value)} disabled={formOpen || submitting || transitionSubmitting} />
+      <SearchableSelect label="Category" ariaLabel="Filter commitments by category" value={filters.category} options={CATEGORY_OPTIONS} onChange={value => updateFilter('category', value)} disabled={formOpen || submitting || transitionSubmitting} />
+      <SearchableSelect label="Assigned user" ariaLabel="Filter commitments by assigned user" value={filters.assignedUserId} selectedOption={filters.assignedUserId && !users.some(user => user.id === filters.assignedUserId) ? { value: filters.assignedUserId, label: filters.assignedUserId } : undefined} options={[{ value: '', label: 'All users' }, ...users.map(user => ({ value: user.id, label: user.displayName || user.email || user.id }))]} onQueryChange={searchUsers} onChange={value => updateFilter('assignedUserId', value)} disabled={formOpen || submitting || transitionSubmitting} />
+      {!customerContext && <SearchableSelect label="Customer" ariaLabel="Filter commitments by customer" value={filters.customerId} selectedOption={filterCustomer ? { value: filterCustomer.id, label: displayCustomer(filterCustomer, filterCustomer.id) } : filters.customerId ? { value: filters.customerId, label: filters.customerId } : undefined} options={[{ value: '', label: 'All customers' }, ...customers.map(item => ({ value: item.id, label: displayCustomer(item, item.id) }))]} loading={customerLoading} error={customerError} placeholder="Search customers" onQueryChange={searchCustomers} onChange={value => updateFilter('customerId', value)} disabled={formOpen || submitting || transitionSubmitting} />}
+      <SearchableSelect label="Activity" ariaLabel="Filter commitments by activity" value={filters.activityId} selectedOption={filterActivity ? { value: filterActivity.id, label: `${filterActivity.title} (${filterActivity.id})` } : filters.activityId ? { value: filters.activityId, label: filters.activityId } : undefined} options={[{ value: '', label: 'All activities' }, ...activities.map(item => ({ value: item.id, label: `${item.title} (${item.id})` }))]} loading={activityLoading} error={activityError} placeholder="Search activities" onQueryChange={searchFilterActivities} onLoadMore={loadMoreActivities} hasMore={activitiesHaveMore} onChange={value => updateFilter('activityId', value)} disabled={formOpen || submitting || transitionSubmitting} />
+      <label>Due from<input type="date" value={filters.dueDateFrom} onChange={event => updateFilter('dueDateFrom', event.target.value)} disabled={filters.withoutDueDate || formOpen || submitting || transitionSubmitting} /></label>
+      <label>Due to<input type="date" value={filters.dueDateTo} onChange={event => updateFilter('dueDateTo', event.target.value)} disabled={filters.withoutDueDate || formOpen || submitting || transitionSubmitting} /></label>
+      <label className="checkbox-label"><input type="checkbox" checked={filters.withoutDueDate} onChange={event => updateFilter('withoutDueDate', event.target.checked)} disabled={formOpen || submitting || transitionSubmitting} />Without due date</label>
+    </div>
+    {loading && <p role="status">Loading commitments...</p>}{refreshing && !loading && <p role="status">Refreshing commitments...</p>}{error && <p role="alert" className="feedback error-feedback">{error} <button type="button" className="link-button inline-action" onClick={() => void loadPage(page)}>Retry</button></p>}
+    {!loading && !error && items.length === 0 && <p role="status" className="empty-state">No commitments match the selected filters.</p>}
+    {items.length > 0 && <ul className="record-list commitment-workspace-list">{items.map(commitment => {
+      const overdue = commitmentIsOverdue(commitment)
+      const mapped = labels[commitment.customerId ?? ''] ?? {}
+      const activityMapped = labels[commitment.activityId ?? ''] ?? {}
+      return <li className="commitment-card commitment-workspace-card" key={commitment.id}>
+        <div className="commitment-card-header"><strong>{commitment.description}</strong><span className={`status-pill status-${commitment.status.toLowerCase()}`}>{statusLabel(commitment.status)}</span></div>
+        <div className="commitment-card-meta"><span>{categoryLabel(commitment.category)}</span><span>Responsible: {commitment.assignedUserDisplayName ?? commitment.assignedUserId}</span>{commitment.dueDate && <time dateTime={commitment.dueDate} className={overdue ? 'commitment-overdue' : undefined}>Due {commitment.dueDate}{overdue ? ' (overdue)' : ''}</time>}</div>
+        <div className="commitment-card-links"><span>Customer: {mapped.customer ?? commitment.customerId ?? 'None'}</span><span>Activity: {activityMapped.activity ?? commitment.activityId ?? 'None'}</span></div>
+        {detailsId === commitment.id && <div className="commitment-card-details"><p><strong>Created:</strong> {new Date(commitment.createdAtUtc).toLocaleString()}</p><p><strong>Updated:</strong> {new Date(commitment.updatedAtUtc).toLocaleString()}</p></div>}
+        <div className="record-actions"><button type="button" className="secondary-button" onClick={() => setDetailsId(current => current === commitment.id ? null : commitment.id)}>{detailsId === commitment.id ? 'Hide details' : 'View details'}</button>{commitment.customerId && <button type="button" className="secondary-button" onClick={() => navigate(`/customers/${commitment.customerId}?tab=activities`)}>Open customer</button>}{commitment.status === 'OPEN' && <><button type="button" onClick={event => void openEdit(commitment, event.currentTarget)}>Edit commitment</button><button type="button" className="secondary-button" onClick={() => { setTransitionError(null); setTransitionTarget({ commitment, status: 'COMPLETED' }) }}>Mark completed</button><button type="button" className="danger-action" onClick={() => { setTransitionError(null); setTransitionTarget({ commitment, status: 'CANCELLED' }) }}>Cancel commitment</button></>}</div>
+      </li>
+    })}</ul>}
+    {totalPages > 1 && <nav className="pagination commitment-pagination" aria-label="Commitments pagination"><button type="button" className="secondary-button" disabled={page <= 1 || loading || refreshing} onClick={() => setPage(current => Math.max(1, current - 1))}>Previous</button><span>Page {page} of {totalPages}</span><button type="button" className="secondary-button" disabled={page >= totalPages || loading || refreshing} onClick={() => setPage(current => Math.min(totalPages, current + 1))}>Next</button></nav>}
+    <CommitmentForm open={formOpen} editing={editing} draft={draft} initialDraft={baseline} assignedUsers={users} customers={customers} activities={activities} customerLoading={customerLoading} customerError={customerError} activityLoading={activityLoading} activityError={activityError} activityDisabled={!draft.customerId} customerContext={customerContext} onSearchActivities={searchActivities} onLoadMoreActivities={loadMoreActivities} activitiesHaveMore={activitiesHaveMore} formError={formError} submitting={submitting} onDraftChange={updateDraft} onSearchCustomers={searchCustomers} onSearchUsers={searchUsers} onDirtyChange={onEditingChange} onCustomerChange={onCustomerChange} onActivityChange={onActivityChange} onSubmit={submit} onCancel={cancelForm} onRequestClose={cancelForm} returnFocus={formTrigger.current} />
+    {transitionTarget && <ConfirmationDialog title={`${transitionTarget.status === 'COMPLETED' ? 'Complete' : 'Cancel'} commitment?`} description="This state transition cannot be reversed." confirmLabel={transitionTarget.status === 'COMPLETED' ? 'Mark completed' : 'Cancel commitment'} confirmClassName={transitionTarget.status === 'CANCELLED' ? 'danger-action' : undefined} busyLabel="Saving..." error={transitionError} isSubmitting={transitionSubmitting} onCancel={() => { if (!transitionSubmitting) setTransitionTarget(null) }} onConfirm={() => void confirmTransition()} />}
+    {discardOpen && <ConfirmationDialog title="Discard unsaved commitment changes?" description="Finish editing the commitment to continue." confirmLabel="Discard changes" returnFocus={discardTrigger.current} onCancel={() => setDiscardOpen(false)} onConfirm={() => closeForm(true)} />}
+  </section>
+}

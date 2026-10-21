@@ -139,6 +139,8 @@ public static class ActivityEndpoints
             if (Enum.TryParse(statusText, false, out ActivityStatus parsedStatus)) status = parsedStatus;
             else errors["status"] = ["status must be PLANNED, COMPLETED or CANCELLED."];
         }
+        var queryText = context.Request.Query["q"].ToString().Trim();
+        if (queryText.Length > 100) errors["q"] = ["q must not exceed 100 characters."];
         var from = ParseDate(context.Request.Query["fromUtc"].ToString(), "fromUtc", errors);
         var to = ParseDate(context.Request.Query["toUtc"].ToString(), "toUtc", errors);
         if (from is not null && to is not null && from > to) errors["toUtc"] = ["toUtc cannot precede fromUtc."];
@@ -158,7 +160,8 @@ public static class ActivityEndpoints
         var limit = 25;
         var limitText = context.Request.Query["limit"].ToString();
         if (!string.IsNullOrWhiteSpace(limitText) && (!int.TryParse(limitText, out limit) || limit is < 1 or > 100)) errors["limit"] = ["limit must be between 1 and 100."];
-        query = new ActivityTimelineQuery(customerId, groupId, type, status, from, to, section ?? ActivityTimelineSection.Upcoming,
+        query = new ActivityTimelineQuery(customerId, groupId, type, status, string.IsNullOrWhiteSpace(queryText) ? null : queryText,
+            from, to, section ?? ActivityTimelineSection.Upcoming,
             string.IsNullOrWhiteSpace(cursor) ? null : cursor,
             string.IsNullOrWhiteSpace(timelineReference) ? null : timelineReference,
             limit, customerRoute);
