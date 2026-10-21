@@ -200,7 +200,7 @@ and concurrency rules.
 - **Security/tests:** Members create/read/update shared customers; customer deletion remains Admin-only. Admins, Members and Bearer integrations with explicit `customers.write` may delete addresses, subject to `If-Match`, object authorization, CSRF for cookies and protected-reference checks. `customers.read` remains independent from write access. Validate strict Spanish fiscal algorithms, structural rules for all other EU countries, basic non-EU validation, bounds, search/sorts, same-address filters, atomic address changes, cross-creator collaboration, stale ETag, idempotency and duplicate suggestions. EF migrations must provision `pg_trgm` and `unaccent` before dependent objects.
 - **Acceptance/demo:** Member B reads and updates a customer created by Member A; a stale edit is rejected; customer and address writes are atomic; fiscal uniqueness and authorization are enforced server-side; customer deletion is impossible through Bearer; address deletion follows the approved exception; all criteria are covered by the slice test plan.
 - **Detailed plan:** [MVP-005.1 — Customers and Addresses](MVP-005.1-CUSTOMERS-ADDRESSES.md). Slices 1, 2 and 3 are `DONE`; MVP-005.1 is complete. MVP-005 remains `IN_PROGRESS`.
-- **Completed increments:** MVP-005.2 Commercial Groups, MVP-006 Shared Contacts, MVP-007 Manual Activities and MVP-007.1 AI Activity Summaries are `DONE` after implementation, release validation and human approval. MVP-008 Commitments is the next `READY` increment.
+- **Completed increments:** MVP-005.2 Commercial Groups, MVP-006 Shared Contacts, MVP-007 Manual Activities, MVP-007.1 AI Activity Summaries, MVP-008 Commitments and MVP-008.1 Contextual Commitments UX are `DONE` after implementation, release validation and human approval.
 - **Dependencies:** MVP-004.
 - **Commit:** `feat(customers): add shared customer management`
 
@@ -244,16 +244,37 @@ and concurrency rules.
 
 ### MVP-008 — Commitments
 
-- **Status:** READY - approved functional and contract design; runtime not implemented
+- **Status:** DONE - Slices 1-3 implemented, validated and accepted
 - **Value:** Follow-ups become trackable shared records.
-- **Detailed plan:** [MVP-008 - Commitments](MVP-008-COMMITMENTS.md). The approved baseline defines shared records, `OPEN`/`COMPLETED`/`CANCELLED` lifecycle, required responsible member, optional due date and immutable Activity/Customer references, independent Bearer scopes, ETags and seven-day idempotent creation. The staged OpenAPI paths are not runtime-available until implementation and reconciliation.
+- **Detailed plan:** [MVP-008 - Commitments](MVP-008-COMMITMENTS.md). The approved baseline defines shared records, `OPEN`/`COMPLETED`/`CANCELLED` lifecycle, required responsible member, optional due date and immutable Activity/Customer references, independent Bearer scopes, ETags and seven-day idempotent creation. Every Activity has a Customer; PostgreSQL now enforces Activity-linked Commitment same-Customer integrity with a composite FK and an Activity-requires-Customer CHECK, while legacy inconsistencies fail migration with remediation guidance. Slices 1-3 are `DONE`, including backend paths, migration, enum serialization, PostgreSQL/Testcontainers tests, Activity-context integration, workspace navigation, server-side pagination, filters and ETag/idempotency UX.
 - **Scope:** Shared Commitment create/list/get/update, description/category/responsible member, optional calendar due date, terminal status transitions, optional originating Activity and Customer, bounded filters/pagination, attribution, concurrency and Activity/customer UI integration.
 - **Excludes:** Physical deletion, reminders, notifications, recurring work, calendar synchronization, private ownership and AI auto-creation.
-- **Security/tests:** Enforce active membership, CSRF, independent `commitments.read`/`commitments.write`, same-workspace references, Activity/Customer consistency, strong ETags, idempotency, restrictive deletion references and safe denial paths with PostgreSQL concurrency coverage.
+- **Security/tests:** Enforce active membership, CSRF, independent `commitments.read`/`commitments.write`, same-workspace references, Activity/Customer consistency, strong ETags, idempotency, restrictive deletion references and safe denial paths with PostgreSQL concurrency coverage. Commitment forms report actual dirty state, pending writes remain locked, and customer-scoped Activity searches issue one logical request sequence without stale-response contamination.
 - **Acceptance/demo:** A Member creates a shared commitment, another Member reads and updates it, and the Activity flow can create or update a commitment without cross-customer references.
 - **Dependencies:** MVP-007.
-- **Implementation:** One functional increment with internal implementation slices for domain/API, Activity/customer integration and workspace UX/release hardening. No runtime or migration work has started.
+- **Implementation:** One functional increment with internal implementation slices for domain/API, Activity/customer integration and workspace UX/release hardening. Slices 1-3 and the final release review are complete; the increment is `DONE`.
 - **Commit:** `feat(commitments): add activity commitments`
+
+### MVP-008.1 — Contextual Commitments UX
+
+- **Status:** DONE
+- **Value:** Make shared commitments discoverable from the global workspace,
+  a Customer detail and an Activity detail without weakening reference safety.
+- **Detailed plan:** [MVP-008.1 - Contextual Commitments UX](MVP-008.1-CONTEXTUAL-COMMITMENTS-UX.md).
+- **Scope:** Customer Commitments tab, customer-dependent global selectors,
+  server-side Activity search/pagination and reuse of the existing Activity
+  commitment section.
+- **Excludes:** Changes to the Commitment model/lifecycle, reminders,
+  notifications, automatic creation, private ownership and new infrastructure.
+- **Security/tests:** Preserve active membership, independent commitment and
+  activity read/write permissions, CSRF, ETags, idempotency and stale-response
+  isolation. Verify same-customer references and negative authorization paths.
+- **Dependencies:** MVP-008 DONE; Activities timeline contract.
+- **Acceptance/demo:** A global or Customer-context user can find only valid
+  Activities for the selected Customer, while Customer and Activity context
+  lists remain bounded, deterministic and navigation-safe. The complete
+  backend, PostgreSQL, contract, frontend and hardening checks passed and
+  human approval recorded closure.
 
 ### MVP-009 — Private note capture and upload
 
@@ -397,3 +418,8 @@ and concurrency rules.
 | 2026-10-18 | Audited MVP-007.1 Slice 4: verified security/privacy boundaries, runtime OpenAPI parity, frontend and backend checks; corrected acceptance of provider `output_text` without terminal `status: "completed"` and added a regression test. Docker-backed PostgreSQL/Testcontainers and the manual fictional-data run with a real provider remain pending, so the increment stays `IN_PROGRESS`. |
 | 2026-10-18 | Human confirmation recorded for the PostgreSQL/Testcontainers checks and the fictional-data real-provider validation. Slice 4 was accepted and MVP-007.1 moved to `DONE`. |
 | 2026-10-18 | Consolidated the approved MVP-008 Commitments model, lifecycle, security, persistence and staged OpenAPI contract. Human authorization moved MVP-008 from `PLANNED` to `READY`; runtime, migration and frontend implementation remain pending. |
+| 2026-10-18 | Implemented MVP-008 Slice 1 backend domain, persistence migration, secured four-operation API, OpenAPI metadata and unit/contract/integration coverage. Runtime OpenAPI was manually reconciled; Docker-backed PostgreSQL verification and later slices remain pending, so MVP-008 is `IN_PROGRESS`. |
+| 2026-10-19 | Corrected Commitment response enum serialization to the approved JSON strings, added explicit POST/GET/list/PATCH/replay assertions and direct PostgreSQL FK/restrictive-delete coverage. Rebuilt and passed 145 integration, 108 unit and 15 contract tests, format and `git diff --check`; MVP-008 Slice 1 is `DONE` while the increment remains `IN_PROGRESS`. |
+| 2026-10-19 | Implemented MVP-008 Slice 2 Activity-context integration: filtered paged Commitment list, create/edit/terminal transitions with Activity-derived references, stable creation idempotency, per-resource ETags and frontend regression coverage. Slice 2 is `DONE`; workspace UX and final release review remain pending. |
+| 2026-10-19 | Implemented MVP-008 Slice 3 workspace UX and release hardening: independent navigation, server-side pagination and filters, bounded reference selectors, date handling, ETag/idempotency editing, terminal-state controls and navigation-guard regressions. Backend, PostgreSQL/Testcontainers, contract, frontend, build, format, migration and diff checks passed; MVP-008 moved to `DONE`. |
+| 2026-10-21 | Closure hardening for MVP-008/MVP-008.1: added the incremental composite Commitment Activity/Customer FK and Activity-requires-Customer CHECK with deterministic legacy-data validation, direct SQL/EF/concurrency regressions, response relationship assertions, actual Commitment dirty-state propagation, central App navigation-guard regression, duplicate Activity-search elimination and OpenAPI Merge Patch/runtime nullability alignment. Rebuilt validation passed with 108 unit, 151 PostgreSQL/Testcontainers integration, 15 contract and 118 frontend tests plus lint/build/format/EF checks. Human approval recorded closure; MVP-008 and MVP-008.1 are `DONE`. |

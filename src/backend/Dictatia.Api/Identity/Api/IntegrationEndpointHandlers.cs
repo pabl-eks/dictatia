@@ -389,9 +389,9 @@ public static class IntegrationEndpoints
     {
         if (permissions is null) return false;
         var values = permissions.Where(permission => !string.IsNullOrWhiteSpace(permission)).ToArray();
-        return values.Length is >= 1 and <= 8 &&
+        return values.Length is >= 1 and <= 9 &&
                values.Distinct(StringComparer.Ordinal).Count() == values.Length &&
-            values.All(permission => permission is IntegrationPermissions.SelfRead or IntegrationPermissions.CustomersRead or IntegrationPermissions.CustomersWrite or IntegrationPermissions.ContactsRead or IntegrationPermissions.ContactsWrite or IntegrationPermissions.ActivitiesRead or IntegrationPermissions.ActivitiesWrite);
+            values.All(permission => permission is IntegrationPermissions.SelfRead or IntegrationPermissions.CustomersRead or IntegrationPermissions.CustomersWrite or IntegrationPermissions.ContactsRead or IntegrationPermissions.ContactsWrite or IntegrationPermissions.ActivitiesRead or IntegrationPermissions.ActivitiesWrite or IntegrationPermissions.CommitmentsRead or IntegrationPermissions.CommitmentsWrite);
     }
 
     private static bool TryGetIdempotencyKey(HttpContext context, out string key)

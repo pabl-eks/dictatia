@@ -426,12 +426,16 @@ public sealed class OpenApiContractTests
         Assert.Contains("#/components/parameters/ActivityCursor", globalParameters);
         Assert.Contains("#/components/parameters/ActivityTimelineReference", globalParameters);
         Assert.Contains("#/components/parameters/ActivityLimit", globalParameters);
+        Assert.Contains("#/components/parameters/ActivityQuery", globalParameters);
         var customerParameters = Sequence(Mapping(customer, "get"), "parameters").Children
             .Select(node => Scalar(Assert.IsType<YamlMappingNode>(node), "$ref"))
             .ToArray();
         Assert.Contains("#/components/parameters/CustomerId", customerParameters);
         Assert.Contains("#/components/parameters/ActivityTimelineReference", customerParameters);
         Assert.DoesNotContain("#/components/parameters/ActivityCustomerIdFilter", customerParameters);
+        Assert.Contains("#/components/parameters/ActivityQuery", customerParameters);
+        var activityQuery = Mapping(Mapping(components, "parameters"), "ActivityQuery");
+        Assert.Equal("100", Scalar(Mapping(activityQuery, "schema"), "maxLength"));
 
         var timeline = Mapping(schemas, "ActivityTimelineResponse");
         var required = Sequence(timeline, "required").Children.Select(node => node.ToString()).ToArray();
@@ -527,6 +531,48 @@ public sealed class OpenApiContractTests
             Assert.Contains(responses.Children.Keys, key => key.ToString() == status);
     }
 
+    [Fact]
+    public void Mvp008_slice_one_contract_defines_commitment_lifecycle_and_scope_separation()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var components = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]);
+        var schemas = Mapping(components, "schemas");
+        var collection = Mapping(paths, "/api/v1/commitments");
+        var detail = Mapping(paths, "/api/v1/commitments/{commitmentId}");
+
+        Assert.Equal("listCommitments", Scalar(Mapping(collection, "get"), "operationId"));
+        Assert.Equal("createCommitment", Scalar(Mapping(collection, "post"), "operationId"));
+        Assert.Equal("getCommitment", Scalar(Mapping(detail, "get"), "operationId"));
+        Assert.Equal("updateCommitment", Scalar(Mapping(detail, "patch"), "operationId"));
+        Assert.DoesNotContain("delete", detail.Children.Keys.Select(key => key.ToString()), StringComparer.OrdinalIgnoreCase);
+
+        var createParameters = Sequence(Mapping(collection, "post"), "parameters");
+        Assert.Contains(createParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CommitmentIdempotencyKey");
+        var patchParameters = Sequence(Mapping(detail, "patch"), "parameters");
+        Assert.Contains(patchParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CommitmentIfMatch");
+        Assert.Equal("#/components/responses/CommitmentConflict",
+            Scalar(Assert.IsType<YamlMappingNode>(Mapping(Mapping(detail, "patch"), "responses")[new YamlScalarNode("409")]), "$ref"));
+
+        var commitment = Mapping(schemas, "Commitment");
+        var properties = Mapping(commitment, "properties");
+        Assert.Equal("2000", Scalar(Mapping(properties, "description"), "maxLength"));
+        Assert.Equal("date", Scalar(Mapping(properties, "dueDate"), "format"));
+        Assert.Contains("assignedUserDisplayName", properties.Children.Keys.Select(key => key.ToString()));
+        Assert.Contains("commitments.read", Sequence(Mapping(schemas, "IntegrationPermission"), "enum").Children.Select(node => node.ToString()));
+        Assert.Contains("commitments.write", Sequence(Mapping(schemas, "IntegrationPermission"), "enum").Children.Select(node => node.ToString()));
+        Assert.Equal(["TASK", "FOLLOW_UP", "DELIVERABLE", "OTHER"], Sequence(Mapping(schemas, "CommitmentCategory"), "enum").Children.Select(node => node.ToString()).ToArray());
+        Assert.Equal(["OPEN", "COMPLETED", "CANCELLED"], Sequence(Mapping(schemas, "CommitmentStatus"), "enum").Children.Select(node => node.ToString()).ToArray());
+        Assert.Contains("description", Sequence(Mapping(schemas, "CreateCommitmentRequest"), "required").Children.Select(node => node.ToString()));
+        Assert.Contains("assignedUserId", Sequence(Mapping(schemas, "CreateCommitmentRequest"), "required").Children.Select(node => node.ToString()));
+
+        var mergePatchProperties = Mapping(Mapping(schemas, "CommitmentMergePatch"), "properties");
+        Assert.Equal("string", Scalar(Mapping(mergePatchProperties, "description"), "type"));
+        Assert.Equal("string", Scalar(Mapping(mergePatchProperties, "assignedUserId"), "type"));
+        Assert.DoesNotContain("null", SequenceType(Mapping(mergePatchProperties, "description")));
+        Assert.DoesNotContain("null", SequenceType(Mapping(mergePatchProperties, "assignedUserId")));
+    }
+
     private static YamlMappingNode LoadContract()
     {
         var root = FindRepositoryRoot();
@@ -551,6 +597,12 @@ public sealed class OpenApiContractTests
     {
         var entry = parent.Children.FirstOrDefault(pair => pair.Key.ToString() == key);
         return (entry.Value as YamlScalarNode)?.Value;
+    }
+
+    private static IEnumerable<string> SequenceType(YamlMappingNode parent)
+    {
+        var type = parent.Children.FirstOrDefault(pair => pair.Key.ToString() == "type").Value as YamlSequenceNode;
+        return type?.Children.Select(node => node.ToString()) ?? [];
     }
 
     private static string FindRepositoryRoot()

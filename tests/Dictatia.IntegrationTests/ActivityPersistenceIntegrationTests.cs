@@ -90,6 +90,37 @@ public sealed class ActivityPersistenceIntegrationTests(IdentityPostgresFixture 
     }
 
     [Fact]
+    public async Task Database_rejects_activity_without_a_customer()
+    {
+        await postgres.ResetAsync();
+        await using var db = CreateContext();
+        await db.Database.MigrateAsync();
+        var (userId, customer, _) = await SeedCustomerAndContactAsync(db);
+        var activity = NewActivity(customer.Id, userId);
+
+        await using var connection = new NpgsqlConnection(postgres.Container.GetConnectionString());
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO "dictatia"."Activities"
+                ("Id", "CustomerId", "Type", "Status", "StartsAtUtc", "EndsAtUtc", "Notes", "Summary", "Location",
+                 "ResponsibleUserId", "CreatedAtUtc", "UpdatedAtUtc", "CreatedByUserId", "CreatedByIntegrationId",
+                 "UpdatedByUserId", "UpdatedByIntegrationId", "ConcurrencyToken")
+            VALUES (@id, NULL, 'VISIT', 'PLANNED', @startsAtUtc, NULL, NULL, NULL, NULL,
+                    NULL, @now, @now, @userId, NULL, @userId, NULL, @token)
+            """;
+        command.Parameters.AddWithValue("id", activity.Id);
+        command.Parameters.AddWithValue("startsAtUtc", activity.StartsAtUtc);
+        command.Parameters.AddWithValue("now", DateTime.UtcNow);
+        command.Parameters.AddWithValue("userId", userId);
+        command.Parameters.AddWithValue("token", Guid.NewGuid());
+        var exception = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+        Assert.Equal(PostgresErrorCodes.NotNullViolation, exception.SqlState);
+
+        Assert.Empty(await db.Activities.Where(item => item.Id == activity.Id).ToListAsync());
+    }
+
+    [Fact]
     public async Task Activity_contact_links_reject_missing_and_duplicate_contacts()
     {
         await postgres.ResetAsync();

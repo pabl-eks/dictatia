@@ -168,7 +168,7 @@ button:disabled { cursor: wait; opacity: .65; }
 .commercial-group-search { grid-template-columns: minmax(12rem, 24rem); }
 .customer-filters label, .admin-form label, .customer-form label { display: flex; flex-direction: column; gap: .4rem; color: #d6e0e9; font-weight: 650; }
 .customer-filters input, .customer-filters select, .admin-form input, .admin-form select, .customer-form input, .customer-form select, .customer-form textarea, .address-edit-form input, .address-edit-form select { width: 100%; min-width: 0; padding: .65rem .7rem; border: 1px solid #527085; border-radius: .45rem; color: #e8edf4; background: #10202b; font: inherit; }
-.customer-filters input[type="datetime-local"], .customer-form input[type="datetime-local"] { color-scheme: dark; }
+.customer-filters input[type="date"], .customer-filters input[type="datetime-local"], .customer-form input[type="date"], .customer-form input[type="datetime-local"] { color-scheme: dark; }
 .customer-filters input:focus, .customer-filters select:focus, .admin-form input:focus, .admin-form select:focus, .customer-form input:focus, .customer-form select:focus, .customer-form textarea:focus, .address-edit-form input:focus, .address-edit-form select:focus { outline: 2px solid #78d5c5; outline-offset: 2px; }
 .contact-email-link, .customer-website-link { color: #78d5c5; text-decoration: underline; text-underline-offset: .12em; }
 .contact-email-link:focus-visible, .customer-website-link:focus-visible { outline: 2px solid #78d5c5; outline-offset: 2px; border-radius: .2rem; }
@@ -215,6 +215,34 @@ button:disabled { cursor: wait; opacity: .65; }
 .activity-card-summary { display: grid; gap: .25rem; color: #b4c4d0; font-size: .9rem; }
 .activity-card-details { display: grid; gap: .35rem; padding-top: .65rem; border-top: 1px solid #294453; color: #d6e0e9; }
 .activity-card-details p { margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.commitments-section { display: grid; gap: .75rem; margin-top: .65rem; padding-top: .75rem; border-top: 1px solid #294453; }
+.commitments-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; }
+.commitments-heading h4 { margin: 0; color: #78d5c5; }
+.commitments-heading .page-description { margin: .2rem 0 0; }
+.commitment-list { display: grid; gap: .6rem; margin: 0; padding: 0; list-style: none; }
+.commitment-card { display: grid; gap: .45rem; padding: .75rem; border: 1px solid #294453; border-radius: .55rem; background: #10232c; }
+.commitment-card-header, .commitment-card-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem .7rem; }
+.commitment-card-header strong { min-width: 0; overflow-wrap: anywhere; }
+.commitment-card-meta { color: #9db0bd; font-size: .86rem; }
+.commitment-card-meta time { margin-left: auto; }
+.commitment-card-details { display: grid; gap: .2rem; padding-top: .45rem; border-top: 1px solid #294453; color: #b4c4d0; }
+.commitment-card-details p { margin: 0; overflow-wrap: anywhere; }
+.commitment-pagination { margin: .2rem 0 0; }
+.commitment-form { gap: 1rem; }
+.commitment-form textarea { min-height: 7rem; resize: vertical; }
+.commitment-form fieldset { display: grid; gap: 1rem; }
+.commitments-workspace { display: grid; gap: 1rem; }
+.commitment-filters { align-items: end; }
+.commitment-filters .checkbox-label { align-self: center; }
+.commitment-reference-grid { margin-top: .85rem; }
+.workspace-commitment-form textarea { min-height: 7rem; resize: vertical; }
+.commitment-workspace-list { margin-top: 0; }
+.commitment-workspace-card { gap: .6rem; }
+.commitment-card-links { display: flex; flex-wrap: wrap; gap: .35rem 1rem; color: #b4c4d0; font-size: .88rem; }
+.commitment-overdue { color: #ffd0a0; font-weight: 750; }
+@media (max-width: 48rem) {
+  .commitment-filters { grid-template-columns: 1fr; }
+}
 .status-planned { color: #ffe7b0; background: #4e3c1e; }
 .status-completed { color: #bff3d7; background: #1d4a3a; }
 .status-cancelled, .status-overdue { color: #ffd0d0; background: #542d35; }
@@ -288,7 +316,7 @@ button:disabled { cursor: wait; opacity: .65; }
 .customer-delete-dialog h2, .confirmation-dialog h2 { margin-top: 0; }
 .customer-delete-dialog p, .confirmation-dialog p { color: #c4d1da; line-height: 1.5; }
 .customer-delete-actions, .confirmation-dialog-actions { display: flex; justify-content: flex-end; gap: .6rem; margin-top: 1.25rem; }
-.detail-tabs { display: flex; gap: .25rem; margin-bottom: 1rem; border-bottom: 1px solid #294453; }
+.detail-tabs { display: flex; flex-wrap: wrap; gap: .25rem; margin-bottom: 1rem; border-bottom: 1px solid #294453; }
 .detail-tabs button { margin: 0; padding: .7rem 1rem; border-radius: .45rem .45rem 0 0; color: #9db0bd; background: transparent; }
 .detail-tabs button.active { color: #102019; background: #78d5c5; }
 .tab-count { margin-left: .25rem; font-size: .8rem; }

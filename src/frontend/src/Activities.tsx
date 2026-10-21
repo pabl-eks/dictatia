@@ -4,6 +4,7 @@ import { DurationInput } from './DurationInput'
 import { EntityFormDialog } from './EntityFormDialog'
 import { ActivityIcon } from './icons'
 import { SearchableMultiSelect, SearchableSelect } from './SearchableSelect'
+import { CommitmentsSection } from './Commitments'
 
 export type Activity = {
   id: string
@@ -176,7 +177,7 @@ function isExpiredReference(response: Response) {
   return response.clone().json().then((problem: { code?: string }) => problem.code === 'activity_timeline_reference_expired' || problem.code === 'activity_cursor_expired').catch(() => false)
 }
 
-function ActivityCard({ activity, section, customer, responsible, contactNames, expanded, onToggle, onEdit, onDelete }: { activity: Activity; section: TimelineSection; customer?: CustomerOption; responsible?: ActiveUser; contactNames: ContactNameMap; expanded: boolean; onToggle: () => void; onEdit: (trigger: HTMLButtonElement) => void; onDelete: () => void }) {
+function ActivityCard({ activity, section, customer, responsible, contactNames, expanded, onToggle, onEdit, onDelete, currentUserId, activeUsers, activeUserSearchOptions, onSearchUsers, readProblem, onEditingChange, onOperationPendingChange }: { activity: Activity; section: TimelineSection; customer?: CustomerOption; responsible?: ActiveUser; contactNames: ContactNameMap; expanded: boolean; onToggle: () => void; onEdit: (trigger: HTMLButtonElement) => void; onDelete: () => void; currentUserId?: string; activeUsers: ActiveUser[]; activeUserSearchOptions: ActiveUser[]; onSearchUsers: (query: string) => void; readProblem: (response: Response) => Promise<string>; onEditingChange: (editing: boolean) => void; onOperationPendingChange?: (pending: boolean) => void }) {
   const overdue = section === 'history' && activity.status === 'PLANNED' && new Date(activity.startsAtUtc).getTime() < Date.now()
   const titleId = `activity-${activity.id}-title`
   const contactText = activity.contactIds.length
@@ -193,6 +194,7 @@ function ActivityCard({ activity, section, customer, responsible, contactNames, 
       {activity.location && <p><strong>Location:</strong> {activity.location}</p>}
       {activity.notes && <p><strong>Notes:</strong> {activity.notes}</p>}
       <div className="record-actions"><button type="button" onClick={event => onEdit(event.currentTarget)}>Edit activity</button><button type="button" className="danger-action" onClick={onDelete}>Delete activity</button></div>
+      <CommitmentsSection activityId={activity.id} customerId={activity.customerId} customerLabel={displayName(customer, activity.customerId)} currentUserId={currentUserId} activeUsers={activeUsers} activeUserSearchOptions={activeUserSearchOptions} onSearchUsers={onSearchUsers} readProblem={readProblem} onEditingChange={onEditingChange} onOperationPendingChange={onOperationPendingChange} />
     </div>}
   </li>
 }
@@ -819,7 +821,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
       else void loadSection(section, generation.current, undefined, timelineReference)
     }}>Retry {section}</button></p>}
     {!state.loading && state.items.length === 0 && !state.error && <p role="status" className="empty-state">No {section} activities.</p>}
-     {state.items.length > 0 && <ul className="record-list">{state.items.map(activity => <ActivityCard key={activity.id} activity={activity} section={section} customer={customers.find(item => item.id === activity.customerId) ?? (customerId === activity.customerId && customerName ? { id: activity.customerId, legalName: customerName, tradeName: null } : undefined)} responsible={activeUsers.find(user => user.id === activity.responsibleUserId)} contactNames={activityContactNames} expanded={expandedId === activity.id} onToggle={() => setExpandedId(current => current === activity.id ? null : activity.id)} onEdit={trigger => void openEdit(activity, trigger)} onDelete={() => openDelete(activity)} />)}</ul>}
+     {state.items.length > 0 && <ul className="record-list">{state.items.map(activity => <ActivityCard key={activity.id} activity={activity} section={section} customer={customers.find(item => item.id === activity.customerId) ?? (customerId === activity.customerId && customerName ? { id: activity.customerId, legalName: customerName, tradeName: null } : undefined)} responsible={activeUsers.find(user => user.id === activity.responsibleUserId)} contactNames={activityContactNames} expanded={expandedId === activity.id} onToggle={() => setExpandedId(current => current === activity.id ? null : activity.id)} onEdit={trigger => void openEdit(activity, trigger)} onDelete={() => openDelete(activity)} currentUserId={currentUserId} activeUsers={activeUsers} activeUserSearchOptions={activeUserSearchOptions} onSearchUsers={searchResponsibleUsers} readProblem={readProblem} onEditingChange={onEditingChange} onOperationPendingChange={onOperationPendingChange} />)}</ul>}
     <div ref={sentinel} aria-hidden="true" className="activity-load-sentinel" />
     {state.hasMore && <button type="button" className="secondary-button activity-load-more" disabled={state.loading} onClick={() => loadMore(section)}>Load more {section} activities</button>}
   </section>

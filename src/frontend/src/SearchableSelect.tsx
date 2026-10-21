@@ -16,6 +16,8 @@ type SearchableSelectProps = {
   loading?: boolean
   error?: string | null
   onQueryChange?: (query: string) => void
+  onLoadMore?: () => void
+  hasMore?: boolean
 }
 
 /**
@@ -23,7 +25,7 @@ type SearchableSelectProps = {
  * input keeps native form serialization available while the visible input
  * provides keyboard search and an ARIA listbox relationship.
  */
-export function SearchableSelect({ label, ariaLabel, value, options, selectedOption, onChange, disabled = false, required = false, placeholder = 'Search options', emptyLabel = 'No matching options.', loading = false, error = null, onQueryChange }: SearchableSelectProps) {
+export function SearchableSelect({ label, ariaLabel, value, options, selectedOption, onChange, disabled = false, required = false, placeholder = 'Search options', emptyLabel = 'No matching options.', loading = false, error = null, onQueryChange, onLoadMore, hasMore = false }: SearchableSelectProps) {
   const listboxId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
   const selectedOptionRef = useRef<SearchableSelectOption | undefined>(undefined)
@@ -98,6 +100,7 @@ export function SearchableSelect({ label, ariaLabel, value, options, selectedOpt
     <input type="hidden" name={label} value={value} readOnly />
     {open && !disabled && <ul id={listboxId} role="listbox" aria-label={`${inputAriaLabel} options`} className="searchable-select-options">
       {loading ? <li role="status" className="searchable-select-empty">Loading options…</li> : error ? <li role="status" className="searchable-select-empty">{error}</li> : filtered.length === 0 ? <li role="status" className="searchable-select-empty">{emptyLabel}</li> : filtered.map((option, index) => <li id={`${listboxId}-option-${index}`} role="option" aria-selected={option.value === value} aria-disabled={option.disabled || undefined} key={option.value} className={option.value === value ? 'selected' : ''} onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}>{option.label}</li>)}
+      {!loading && !error && hasMore && onLoadMore && <li className="searchable-select-load-more"><button type="button" className="link-button" onMouseDown={event => event.preventDefault()} onClick={onLoadMore}>Load more options</button></li>}
     </ul>}
   </div>
 }

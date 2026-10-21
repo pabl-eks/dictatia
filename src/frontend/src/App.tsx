@@ -1,6 +1,7 @@
 import { FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { NavigationIcon, type NavigationIconName } from './icons'
 import { ActivityTimelinePage } from './Activities'
+import { CommitmentsWorkspace } from './CommitmentsWorkspace'
 import { ConfirmationDialog, type ConfirmationDialogConfig } from './ConfirmationDialog'
 import { EntityFormDialog } from './EntityFormDialog'
 import { SearchableSelect } from './SearchableSelect'
@@ -22,7 +23,7 @@ type CustomerAddress = { id: string; customerId: string; label: string | null; a
 type Contact = { id: string; customerId: string; name: string; role: string | null; email: string | null; phone: string | null; createdAtUtc: string; updatedAtUtc: string; createdByUserId: string | null; createdByIntegrationId: string | null; updatedByUserId: string | null; updatedByIntegrationId: string | null }
 type CustomerListItem = Pick<Customer, 'id' | 'legalName' | 'tradeName' | 'taxIdentifier' | 'taxCountryCode' | 'commercialGroupId' | 'email' | 'phone' | 'isActive'> & { updatedAtUtc: string }
 type AdminSection = 'users' | 'invitations' | 'integrations'
-type CustomerTab = 'general' | 'addresses' | 'contacts' | 'activities'
+type CustomerTab = 'general' | 'addresses' | 'contacts' | 'activities' | 'commitments'
 const ADDRESS_EDITING_REASON = 'Finish editing the address to continue.'
 const ADDRESS_EDITING_HELP_ID = 'address-editing-help'
 const COMMERCIAL_GROUP_EDITING_REASON = 'Finish editing the commercial group to continue.'
@@ -31,6 +32,9 @@ const COMMERCIAL_GROUP_EDITING_DESCRIPTION = 'Finish editing the commercial grou
 const ACTIVITY_EDITING_REASON = 'Finish the activity operation or discard the activity draft to continue.'
 const ACTIVITY_EDITING_TITLE = 'Discard unsaved activity changes?'
 const ACTIVITY_EDITING_DESCRIPTION = 'Finish editing the activity to continue.'
+const COMMITMENT_EDITING_TITLE = 'Discard unsaved commitment changes?'
+const COMMITMENT_EDITING_REASON = 'Finish the commitment operation or discard the commitment draft to continue.'
+const COMMITMENT_EDITING_DESCRIPTION = 'Finish editing the commitment to continue.'
 const CUSTOMER_EDITING_TITLE = 'Discard unsaved customer changes?'
 const CUSTOMER_EDITING_DESCRIPTION = 'Finish editing the customer to continue.'
 const WITHOUT_GROUP_FILTER = '__without_group__'
@@ -66,6 +70,10 @@ function isActivitiesPath(path: string) {
   return getPathWithoutQuery(path) === '/activities'
 }
 
+function isCommitmentsPath(path: string) {
+  return getPathWithoutQuery(path) === '/commitments'
+}
+
 function authenticatedNotificationContext(path: string) {
   const route = getPathWithoutQuery(path)
   const customerId = customerIdFromPath(path)
@@ -73,6 +81,7 @@ function authenticatedNotificationContext(path: string) {
   if (route === '/customers/new') return 'customers:new'
   if (route === '/customers') return 'customers:list'
   if (route === '/activities') return 'activities:global'
+  if (route === '/commitments') return 'commitments:workspace'
   const adminSection = adminSectionFromPath(path)
   if (adminSection) return `admin:${adminSection}`
   return route
@@ -136,6 +145,8 @@ export default function App() {
   const [commercialGroupOperationPending, setCommercialGroupOperationPending] = useState(false)
   const [activityEditing, setActivityEditing] = useState(false)
   const [activityOperationPending, setActivityOperationPending] = useState(false)
+  const [commitmentEditing, setCommitmentEditing] = useState(false)
+  const [commitmentOperationPending, setCommitmentOperationPending] = useState(false)
   const [creationLock, setCreationLock] = useState(false)
   const [pendingNavigation, setPendingNavigation] = useState<{ path: string; replace: boolean; returnFocus: HTMLElement | null } | null>(null)
   const [navigationWarning, setNavigationWarning] = useState<string | null>(null)
@@ -149,6 +160,8 @@ export default function App() {
   const commercialGroupOperationPendingRef = useRef(commercialGroupOperationPending)
   const activityEditingRef = useRef(activityEditing)
   const activityOperationPendingRef = useRef(activityOperationPending)
+  const commitmentEditingRef = useRef(commitmentEditing)
+  const commitmentOperationPendingRef = useRef(commitmentOperationPending)
   const creationLockRef = useRef(creationLock)
   const pendingNavigationRef = useRef<{ path: string; replace: boolean; returnFocus: HTMLElement | null } | null>(null)
   const previousNotificationContext = useRef<string | null>(null)
@@ -160,6 +173,8 @@ export default function App() {
   commercialGroupOperationPendingRef.current = commercialGroupOperationPending
   activityEditingRef.current = activityEditing
   activityOperationPendingRef.current = activityOperationPending
+  commitmentEditingRef.current = commitmentEditing
+  commitmentOperationPendingRef.current = commitmentOperationPending
   creationLockRef.current = creationLock
 
   const setCreationLockImmediate = useCallback((locked: boolean) => {
@@ -211,6 +226,18 @@ export default function App() {
     }
     if (activityOperationPendingRef.current) {
       setNavigationWarning(ACTIVITY_EDITING_REASON)
+      return false
+    }
+    if (commitmentOperationPendingRef.current) {
+      setNavigationWarning(COMMITMENT_EDITING_REASON)
+      return false
+    }
+    if (commitmentEditingRef.current) {
+      if (pendingNavigationRef.current) return false
+      const activeElement = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      const next = { path, replace, returnFocus: activeElement }
+      pendingNavigationRef.current = next
+      setPendingNavigation(next)
       return false
     }
     if (activityEditingRef.current) {
@@ -274,6 +301,20 @@ export default function App() {
         setNavigationWarning(ACTIVITY_EDITING_REASON)
         return
       }
+      if (commitmentOperationPendingRef.current) {
+        window.history.pushState({}, '', locationPathRef.current)
+        setNavigationWarning(COMMITMENT_EDITING_REASON)
+        return
+      }
+      if (commitmentEditingRef.current) {
+        window.history.pushState({}, '', locationPathRef.current)
+        if (!pendingNavigationRef.current) {
+          const next = { path: nextPath, replace: false, returnFocus: null }
+          pendingNavigationRef.current = next
+          setPendingNavigation(next)
+        }
+        return
+      }
       if (activityEditingRef.current) {
         window.history.pushState({}, '', locationPathRef.current)
         if (!pendingNavigationRef.current) {
@@ -299,7 +340,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (!addressEditing && !generalEditing && !commercialGroupEditing && !activityEditing && !creationLock) {
+    if (!addressEditing && !generalEditing && !commercialGroupEditing && !commercialGroupOperationPending && !activityEditing && !activityOperationPending && !commitmentEditing && !commitmentOperationPending && !creationLock) {
       setNavigationWarning(null)
       return
     }
@@ -309,7 +350,7 @@ export default function App() {
     }
     window.addEventListener('beforeunload', handleBeforeUnload)
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
-  }, [addressEditing, generalEditing, commercialGroupEditing, commercialGroupOperationPending, activityEditing, creationLock])
+  }, [addressEditing, generalEditing, commercialGroupEditing, commercialGroupOperationPending, activityEditing, commitmentEditing, commitmentOperationPending, creationLock])
 
   const confirmPendingNavigation = useCallback(() => {
     const next = pendingNavigation
@@ -319,6 +360,7 @@ export default function App() {
     setGeneralEditing(false)
     setCommercialGroupEditing(false)
     setActivityEditing(false)
+    setCommitmentEditing(false)
     navigate(next.path, next.replace)
   }, [navigate, pendingNavigation])
 
@@ -382,7 +424,7 @@ export default function App() {
       return
     }
     if (path === '/' && window.location.pathname !== '/') return
-    if (path === '/' || (!isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCommercialGroupsPath(locationPath) && adminSectionFromPath(locationPath) === null)) {
+    if (path === '/' || (!isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && adminSectionFromPath(locationPath) === null)) {
       navigate(defaultPathForUser(user), true)
     }
   }, [locationPath, navigate, screen, user])
@@ -758,22 +800,24 @@ export default function App() {
     if (screen === 'change-password') return <ChangePasswordForm onSubmit={submitPasswordChange} error={error} onBack={() => setScreen('authenticated')} />
 
     const adminSection = adminSectionFromPath(locationPath) ?? 'invitations'
-    const navigationBlocked = creationLock || addressEditing || commercialGroupOperationPending || activityOperationPending
+    const navigationBlocked = creationLock || addressEditing || commercialGroupOperationPending || activityOperationPending || commitmentOperationPending
     const navigationBlockedReason = activityOperationPending
       ? ACTIVITY_EDITING_REASON
+      : commitmentOperationPending ? COMMITMENT_EDITING_REASON
       : commercialGroupOperationPending ? COMMERCIAL_GROUP_EDITING_REASON : commercialGroupEditing ? COMMERCIAL_GROUP_EDITING_REASON : ADDRESS_EDITING_REASON
-    return <ApplicationShell user={user as User} path={locationPath} mobileOpen={mobileNavigationOpen} collapsed={sidebarCollapsed} navigationBlocked={navigationBlocked} navigationBlockedReason={navigationBlockedReason} onToggleMobile={() => setMobileNavigationOpen(value => !value)} onToggleCollapsed={() => setSidebarCollapsed(value => !value)} onNavigate={guardedNavigate} onChangePassword={() => { if (!creationLockRef.current && !addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current && !commercialGroupOperationPendingRef.current && !activityEditingRef.current) setScreen('change-password') }} onLogout={() => { if (!creationLockRef.current && !addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current && !commercialGroupOperationPendingRef.current && !activityEditingRef.current) void logout() }}>
+    return <ApplicationShell user={user as User} path={locationPath} mobileOpen={mobileNavigationOpen} collapsed={sidebarCollapsed} navigationBlocked={navigationBlocked} navigationBlockedReason={navigationBlockedReason} onToggleMobile={() => setMobileNavigationOpen(value => !value)} onToggleCollapsed={() => setSidebarCollapsed(value => !value)} onNavigate={guardedNavigate} onChangePassword={() => { if (!creationLockRef.current && !addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current && !commercialGroupOperationPendingRef.current && !activityEditingRef.current && !commitmentEditingRef.current && !commitmentOperationPendingRef.current) setScreen('change-password') }} onLogout={() => { if (!creationLockRef.current && !addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current && !commercialGroupOperationPendingRef.current && !activityEditingRef.current && !commitmentEditingRef.current && !commitmentOperationPendingRef.current) void logout() }}>
       <div className="workspace-heading"><p className="eyebrow">Shared workspace</p><h1 id="title">Welcome, {user?.displayName}</h1><p className="lead">You are signed in as {user?.role}.</p></div>
       {message && <p role="status" className="feedback success-feedback">{message}</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{navigationWarning && <p role="status" className="feedback warning-feedback">{navigationWarning}</p>}
-      {isCustomerPath(locationPath) && <CustomerArea locationPath={locationPath} navigate={guardedNavigate} forceNavigate={navigate} readProblem={readProblem} role={user!.role} creationLock={creationLock} activityOperationPending={activityOperationPending} onAddressEditingChange={setAddressEditing} onGeneralEditingChange={setGeneralEditing} onActivityEditingChange={setActivityEditing} onActivityOperationPendingChange={setActivityOperationPending} onCreationLockChange={setCreationLockImmediate} currentUserId={user!.id} />}
+      {isCustomerPath(locationPath) && <CustomerArea locationPath={locationPath} navigate={guardedNavigate} forceNavigate={navigate} readProblem={readProblem} role={user!.role} creationLock={creationLock} activityOperationPending={activityOperationPending} commitmentEditing={commitmentEditing} commitmentOperationPending={commitmentOperationPending} onAddressEditingChange={setAddressEditing} onGeneralEditingChange={setGeneralEditing} onActivityEditingChange={setActivityEditing} onActivityOperationPendingChange={setActivityOperationPending} onCommitmentEditingChange={setCommitmentEditing} onCommitmentOperationPendingChange={setCommitmentOperationPending} onCreationLockChange={setCreationLockImmediate} currentUserId={user!.id} />}
       {isActivitiesPath(locationPath) && <ActivityTimelinePage scope="global" groupId={new URLSearchParams(locationPath.split('?')[1] ?? '').get('commercialGroupId') ?? undefined} currentUserId={user!.id} readProblem={readProblem} onEditingChange={setActivityEditing} onOperationPendingChange={setActivityOperationPending} onCreationLockChange={setCreationLockImmediate} />}
+      {isCommitmentsPath(locationPath) && <CommitmentsWorkspace currentUserId={user!.id} readProblem={readProblem} onEditingChange={setCommitmentEditing} onOperationPendingChange={setCommitmentOperationPending} navigate={guardedNavigate} />}
       {isCommercialGroupsPath(locationPath) && <CommercialGroupsPage readProblem={readProblem} onEditingChange={setCommercialGroupEditing} onOperationPendingChange={setCommercialGroupOperationPending} navigate={guardedNavigate} onCreationLockChange={setCreationLockImmediate} />}
       {user?.role === 'ADMIN' && adminSectionFromPath(locationPath) !== null && <AdminPanel section={adminSection} invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} />}
-      {!isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCommercialGroupsPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>Choose a workspace area</h2><p className="page-description">Use the navigation to open Customers, Activities or Commercial Groups{user?.role === 'ADMIN' ? ' or an administration page' : ''}.</p></section>}
+      {!isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>Choose a workspace area</h2><p className="page-description">Use the navigation to open Customers, Activities, Commitments or Commercial Groups{user?.role === 'ADMIN' ? ' or an administration page' : ''}.</p></section>}
     </ApplicationShell>
   }
 
-  return <>{renderContent()}{pendingNavigation && <ConfirmationDialog title={activityEditing ? ACTIVITY_EDITING_TITLE : commercialGroupEditing ? COMMERCIAL_GROUP_EDITING_TITLE : CUSTOMER_EDITING_TITLE} description={activityEditing ? ACTIVITY_EDITING_DESCRIPTION : commercialGroupEditing ? COMMERCIAL_GROUP_EDITING_DESCRIPTION : CUSTOMER_EDITING_DESCRIPTION} confirmLabel="Discard changes" returnFocus={pendingNavigation.returnFocus} onCancel={() => { pendingNavigationRef.current = null; setPendingNavigation(null) }} onConfirm={confirmPendingNavigation} />}{emailSendingMessage && <EmailSendingOverlay message={emailSendingMessage} />}{secretResponse && <IntegrationSecretModal result={secretResponse} onClose={() => setSecretResponse(null)} />}</>
+  return <>{renderContent()}{pendingNavigation && <ConfirmationDialog title={commitmentEditing ? COMMITMENT_EDITING_TITLE : activityEditing ? ACTIVITY_EDITING_TITLE : commercialGroupEditing ? COMMERCIAL_GROUP_EDITING_TITLE : CUSTOMER_EDITING_TITLE} description={commitmentEditing ? COMMITMENT_EDITING_DESCRIPTION : activityEditing ? ACTIVITY_EDITING_DESCRIPTION : commercialGroupEditing ? COMMERCIAL_GROUP_EDITING_DESCRIPTION : CUSTOMER_EDITING_DESCRIPTION} confirmLabel="Discard changes" returnFocus={pendingNavigation.returnFocus} onCancel={() => { pendingNavigationRef.current = null; setPendingNavigation(null) }} onConfirm={confirmPendingNavigation} />}{emailSendingMessage && <EmailSendingOverlay message={emailSendingMessage} />}{secretResponse && <IntegrationSecretModal result={secretResponse} onClose={() => setSecretResponse(null)} />}</>
 }
 
 function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked, navigationBlockedReason, onToggleMobile, onToggleCollapsed, onNavigate, onChangePassword, onLogout, children }: {
@@ -795,6 +839,7 @@ function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked
   const customerActive = activePath === '/customers' || activePath === '/customers/new' || activePath.startsWith('/customers/')
   const commercialGroupsActive = activePath === '/commercial-groups'
   const activitiesActive = activePath === '/activities'
+  const commitmentsActive = activePath === '/commitments'
   const adminSection = adminSectionFromPath(path)
   const navigationProps = navigationBlocked ? { title: navigationBlockedReason, 'aria-describedby': ADDRESS_EDITING_HELP_ID } : {}
   const navButton = (label: string, target: string, active: boolean, icon: NavigationIconName) => <button type="button" className={`nav-item${active ? ' active' : ''}`} aria-label={label} title={label} aria-current={active ? 'page' : undefined} disabled={navigationBlocked} {...navigationProps} onClick={() => onNavigate(target)}><NavigationIcon name={icon} /><span className="nav-item-label">{label}</span></button>
@@ -806,6 +851,7 @@ function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked
         {navButton('Customers', '/customers', customerActive, 'users')}
         {navButton('Commercial Groups', '/commercial-groups', commercialGroupsActive, 'network')}
         {navButton('Activities', '/activities', activitiesActive, 'calendar-clock')}
+        {navButton('Commitments', '/commitments', commitmentsActive, 'clipboard-check')}
         {isAdmin && <>
           <p className="nav-label admin-nav-label">Administration</p>
           {navButton('Users', '/admin/users', adminSection === 'users', 'user-cog')}
@@ -1136,7 +1182,7 @@ function CommercialGroupSelect({ groups, loading, error, currentGroupId, default
   </div>
 }
 
-function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role, currentUserId, creationLock, activityOperationPending, onAddressEditingChange, onGeneralEditingChange, onActivityEditingChange, onActivityOperationPendingChange, onCreationLockChange }: { locationPath: string; navigate: (path: string) => boolean; forceNavigate: (path: string, replace?: boolean) => void; readProblem: (response: Response) => Promise<string>; role: User['role']; currentUserId: string; creationLock: boolean; activityOperationPending: boolean; onAddressEditingChange: (editing: boolean) => void; onGeneralEditingChange: (editing: boolean) => void; onActivityEditingChange: (editing: boolean) => void; onActivityOperationPendingChange: (pending: boolean) => void; onCreationLockChange: (locked: boolean) => void }) {
+function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role, currentUserId, creationLock, activityOperationPending, commitmentEditing, commitmentOperationPending, onAddressEditingChange, onGeneralEditingChange, onActivityEditingChange, onActivityOperationPendingChange, onCommitmentEditingChange, onCommitmentOperationPendingChange, onCreationLockChange }: { locationPath: string; navigate: (path: string) => boolean; forceNavigate: (path: string, replace?: boolean) => void; readProblem: (response: Response) => Promise<string>; role: User['role']; currentUserId: string; creationLock: boolean; activityOperationPending: boolean; commitmentEditing: boolean; commitmentOperationPending: boolean; onAddressEditingChange: (editing: boolean) => void; onGeneralEditingChange: (editing: boolean) => void; onActivityEditingChange: (editing: boolean) => void; onActivityOperationPendingChange: (pending: boolean) => void; onCommitmentEditingChange: (editing: boolean) => void; onCommitmentOperationPendingChange: (pending: boolean) => void; onCreationLockChange: (locked: boolean) => void }) {
   const [items, setItems] = useState<CustomerListItem[]>([])
   const [total, setTotal] = useState(0)
   const [query, setQuery] = useState('')
@@ -1215,7 +1261,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
   // Creation is a strict navigation lock. An edit form follows the shared
   // dirty-draft guard instead, so opening an unchanged contact does not make
   // the surrounding customer navigation unavailable.
-  const navigationBlocked = creationLock || activityOperationPending || addAddressOpen || addressSubmitting || Boolean(addressUpdatingId) || contactFormMode === 'create' || contactSubmitting || contactDeleteSubmitting
+  const navigationBlocked = creationLock || activityOperationPending || commitmentOperationPending || addAddressOpen || addressSubmitting || Boolean(addressUpdatingId) || contactFormMode === 'create' || contactSubmitting || contactDeleteSubmitting
 
   useEffect(() => {
     onCreationLockChange(isCreate || addAddressOpen || contactFormMode === 'create')
@@ -1372,6 +1418,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
 
   useEffect(() => () => onGeneralEditingChange(false), [onGeneralEditingChange])
   useEffect(() => () => onActivityEditingChange(false), [onActivityEditingChange])
+  useEffect(() => () => { onCommitmentEditingChange(false); onCommitmentOperationPendingChange(false) }, [onCommitmentEditingChange, onCommitmentOperationPendingChange])
 
   useEffect(() => () => {
     const resolve = confirmationResolver.current
@@ -1387,7 +1434,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     setGroupFilter(searchParams.get('withoutGroup') === 'true' ? WITHOUT_GROUP_FILTER : searchParams.get('groupId') ?? '')
     setSort(searchParams.get('sort') ?? 'legalName')
     setPage(Math.max(1, Number(searchParams.get('page') ?? '1') || 1))
-    setDetailTab(searchParams.get('tab') === 'addresses' ? 'addresses' : searchParams.get('tab') === 'contacts' ? 'contacts' : searchParams.get('tab') === 'activities' ? 'activities' : 'general')
+    setDetailTab(searchParams.get('tab') === 'addresses' ? 'addresses' : searchParams.get('tab') === 'contacts' ? 'contacts' : searchParams.get('tab') === 'activities' ? 'activities' : searchParams.get('tab') === 'commitments' ? 'commitments' : 'general')
   }, [searchParams])
 
   useEffect(() => {
@@ -1920,7 +1967,8 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
   const addressPageCount = Math.max(1, Math.ceil((selected?.addresses.length ?? 0) / DETAIL_PAGE_SIZE))
   const visibleAddresses = selected?.addresses.slice((addressesPage - 1) * DETAIL_PAGE_SIZE, addressesPage * DETAIL_PAGE_SIZE) ?? []
   const editingAddress = selected?.addresses.find(address => address.id === editingAddressId) ?? null
-  const detailControlsBlocked = navigationBlocked || addressEditActive
+  const detailControlsBlocked = navigationBlocked || addressEditActive || commitmentEditing
+  const navigationControlsBlocked = navigationBlocked || addressEditActive
   const selectedGroupFilterOption = groupFilter && groupFilter !== WITHOUT_GROUP_FILTER
     ? commercialGroups.find(group => group.id === groupFilter) ?? commercialGroupFilterOptions.find(group => group.id === groupFilter) ?? { id: groupFilter, name: 'Selected group', description: null }
     : undefined
@@ -1958,8 +2006,8 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
   </section>
   if (isCreate) return <section className="page-section customer-page" aria-labelledby="customer-create-title"><div className="page-header"><div><p className="eyebrow">Customers</p><h2 id="customer-create-title">New customer</h2><p className="page-description">Create a shared customer record and, optionally, its first address.</p></div><button type="button" className="secondary-button" onClick={() => { onCreationLockChange(false); forceNavigate('/customers') }}>Cancel</button></div><form className="customer-form" onSubmit={createCustomer}><fieldset><legend>Identity</legend><div className="form-grid"><label>Legal name<input name="legalName" required maxLength={100} /></label><label>Trade name<input name="tradeName" maxLength={100} /></label><label>Tax identifier<input name="taxIdentifier" maxLength={20} /></label><label>Tax country<select name="taxCountryCode" defaultValue="ES"><option value="ES">Spain (ES)</option>{countries.filter(country => country.code !== 'ES').map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label></div></fieldset><fieldset><legend>Contact</legend><div className="form-grid"><label>Email<input name="email" type="email" /></label><label>Phone<input name="phone" /></label><label>Website<input name="website" type="url" /></label><label>Notes<textarea name="notes" maxLength={4000} /></label></div></fieldset><fieldset><legend>Initial address</legend><div className="form-grid"><label>Address line<input name="addressLine1" maxLength={50} /></label><label>Locality<input name="locality" maxLength={50} /></label><label>Country<select name="addressCountryCode" defaultValue="ES">{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" defaultChecked /> Primary address</label></div></fieldset>{error && <p role="alert" className="feedback error-feedback">{error}</p>}<button type="submit">Create customer</button></form></section>
   if (isDetail && selected) return <section className="page-section customer-page" aria-labelledby="customer-detail-title">
-     <div className="page-header customer-detail-header"><div><p className="eyebrow">Customers / Detail</p><h2 id="customer-detail-title">Customer detail</h2><div className="customer-identity"><strong>{selected.legalName}</strong>{selected.tradeName && <span>{selected.tradeName}</span>}<span className={`status-pill ${selected.isActive ? 'status-active' : 'status-inactive'}`}>{selected.isActive ? 'Active' : 'Inactive'}</span></div></div><div className="customer-detail-actions">{detailTab === 'general' && !generalFormOpen && <button type="button" onClick={event => openGeneralForm(event.currentTarget)} disabled={navigationBlocked} title={navigationBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined}>Edit customer</button>}{role === 'ADMIN' && <button type="button" className="danger-action" disabled={detailControlsBlocked} title={detailControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={detailControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => setDeleteDialogOpen(true)}>Delete customer</button>}<button type="button" className="secondary-button" disabled={detailControlsBlocked} title={detailControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={detailControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => navigate('/customers')}>Back to customers</button></div></div>
-     <div className="detail-tabs" role="tablist" aria-label="Customer sections"><button type="button" role="tab" aria-selected={detailTab === 'general'} disabled={detailControlsBlocked} title={detailControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={detailControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'general' ? 'active' : ''} onClick={() => { if (detailControlsBlocked) return; if (navigate(`/customers/${selected.id}?tab=general`)) setDetailTab('general') }}>General</button><button type="button" role="tab" aria-selected={detailTab === 'addresses'} disabled={detailControlsBlocked} title={detailControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={detailControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'addresses' ? 'active' : ''} onClick={() => { if (detailControlsBlocked) return; if (navigate(`/customers/${selected.id}?tab=addresses`)) setDetailTab('addresses') }}>Addresses <span className="tab-count">{selected.addresses.length}</span></button><button type="button" role="tab" aria-selected={detailTab === 'contacts'} disabled={detailControlsBlocked} title={detailControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={detailControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'contacts' ? 'active' : ''} onClick={() => { if (detailControlsBlocked) return; if (navigate(`/customers/${selected.id}?tab=contacts`)) { setDetailTab('contacts'); setContactFormMode(null); setEditingContact(null); resetContactForm() } }}>Contacts <span className="tab-count">{contactsTotal}</span></button><button type="button" role="tab" aria-selected={detailTab === 'activities'} disabled={detailControlsBlocked} title={detailControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={detailControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'activities' ? 'active' : ''} onClick={() => { if (detailControlsBlocked) return; if (navigate(`/customers/${selected.id}?tab=activities`)) setDetailTab('activities') }}>Activities</button></div>
+     <div className="page-header customer-detail-header"><div><p className="eyebrow">Customers / Detail</p><h2 id="customer-detail-title">Customer detail</h2><div className="customer-identity"><strong>{selected.legalName}</strong>{selected.tradeName && <span>{selected.tradeName}</span>}<span className={`status-pill ${selected.isActive ? 'status-active' : 'status-inactive'}`}>{selected.isActive ? 'Active' : 'Inactive'}</span></div></div><div className="customer-detail-actions">{detailTab === 'general' && !generalFormOpen && <button type="button" onClick={event => openGeneralForm(event.currentTarget)} disabled={navigationBlocked} title={navigationBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined}>Edit customer</button>}{role === 'ADMIN' && <button type="button" className="danger-action" disabled={detailControlsBlocked} title={detailControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={detailControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => setDeleteDialogOpen(true)}>Delete customer</button>}<button type="button" className="secondary-button" disabled={navigationControlsBlocked} title={navigationControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => navigate('/customers')}>Back to customers</button></div></div>
+     <div className="detail-tabs" role="tablist" aria-label="Customer sections"><button type="button" role="tab" aria-selected={detailTab === 'general'} disabled={navigationControlsBlocked} title={navigationControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'general' ? 'active' : ''} onClick={() => { if (navigationControlsBlocked) return; if (navigate(`/customers/${selected.id}?tab=general`)) setDetailTab('general') }}>General</button><button type="button" role="tab" aria-selected={detailTab === 'addresses'} disabled={navigationControlsBlocked} title={navigationControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'addresses' ? 'active' : ''} onClick={() => { if (navigationControlsBlocked) return; if (navigate(`/customers/${selected.id}?tab=addresses`)) setDetailTab('addresses') }}>Addresses <span className="tab-count">{selected.addresses.length}</span></button><button type="button" role="tab" aria-selected={detailTab === 'contacts'} disabled={navigationControlsBlocked} title={navigationControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'contacts' ? 'active' : ''} onClick={() => { if (navigationControlsBlocked) return; if (navigate(`/customers/${selected.id}?tab=contacts`)) { setDetailTab('contacts'); setContactFormMode(null); setEditingContact(null); resetContactForm() } }}>Contacts <span className="tab-count">{contactsTotal}</span></button><button type="button" role="tab" aria-selected={detailTab === 'activities'} disabled={navigationControlsBlocked} title={navigationControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'activities' ? 'active' : ''} onClick={() => { if (navigationControlsBlocked) return; if (navigate(`/customers/${selected.id}?tab=activities`)) setDetailTab('activities') }}>Activities</button><button type="button" role="tab" aria-selected={detailTab === 'commitments'} disabled={navigationControlsBlocked} title={navigationControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'commitments' ? 'active' : ''} onClick={() => { if (navigationControlsBlocked) return; if (navigate(`/customers/${selected.id}?tab=commitments`)) setDetailTab('commitments') }}>Commitments</button></div>
      {error && (!generalFormOpen || detailTab !== 'general') && <p role="alert" className="feedback error-feedback">{error}</p>}
      {detailTab === 'general' ? generalFormOpen ? <EntityFormDialog open size="lg" title="Edit customer" description="Update the shared customer record." isSubmitting={customerSubmitting} returnFocus={generalEditTriggerRef.current} onRequestClose={() => void closeGeneralForm(document.activeElement instanceof HTMLElement ? document.activeElement : null)}>
           <form key={selected.id} id="customer-detail-form" className="customer-form" onSubmit={updateCustomer} onChange={event => updateGeneralFormDirty(event.currentTarget)}><fieldset><legend>General information</legend><div className="form-grid"><label>Legal name<input name="legalName" required maxLength={100} defaultValue={selected.legalName} data-dialog-autofocus /></label><label>Trade name<input name="tradeName" maxLength={100} defaultValue={selected.tradeName ?? ''} /></label><label>Tax ID (CIF/NIF)<input name="taxIdentifier" maxLength={20} defaultValue={selected.taxIdentifier ?? ''} /></label><CommercialGroupSelect groups={commercialGroups} loading={commercialGroupsLoading} error={commercialGroupsError} currentGroupId={selected.commercialGroupId} defaultValue={selected.commercialGroupId ?? ''} onRetry={retryCommercialGroups} /><label>Email<input name="email" type="email" defaultValue={selected.email ?? ''} /></label><label>Phone<input name="phone" defaultValue={selected.phone ?? ''} /></label><label>Website<input name="website" type="url" defaultValue={selected.website ?? ''} /></label><label>Notes<textarea name="notes" defaultValue={selected.notes ?? ''} maxLength={4000} /></label></div></fieldset><p className="concurrency-note">Changes use the current customer ETag and preserve the draft when the server reports a conflict.</p>{error && <p role="alert" className="feedback error-feedback">{error}</p>}<div className="record-actions"><button type="submit" disabled={customerSubmitting}>{customerSubmitting ? 'Saving customer…' : 'Save customer'}</button><button type="button" className="secondary-button" disabled={customerSubmitting} onClick={() => void closeGeneralForm(document.activeElement instanceof HTMLElement ? document.activeElement : null)}>Cancel</button></div></form>
@@ -1972,7 +2020,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
         <EntityFormDialog open={addAddressOpen} size="md" title="Create address" description={`Add an address for ${selected.legalName}.`} isSubmitting={addressSubmitting} returnFocus={addAddressButtonRef.current} onRequestClose={cancelAddAddress}>
           <form className="customer-form address-create-form" onSubmit={addAddress}><fieldset><legend>Address details</legend><AddressFields countries={countries} autoFocusFirstField /></fieldset><div className="record-actions address-form-actions"><button type="submit" disabled={addressSubmitting}>{addressSubmitting ? 'Adding address…' : 'Add address'}</button><button type="button" className="secondary-button" onClick={cancelAddAddress} disabled={addressSubmitting}>Cancel</button></div></form>
         </EntityFormDialog>
-    </section> : detailTab === 'contacts' ? <ContactsSection contacts={contacts} total={contactsTotal} page={contactsPage} query={contactsQuery} loading={contactsLoading} error={contactsError} formMode={contactFormMode} editingContact={editingContact} submitting={contactSubmitting} deleteSubmitting={contactDeleteSubmitting} onQueryChange={value => { contactsRequestId.current += 1; setContactsLoading(false); setContactsQuery(value) }} onPageChange={value => setContactsPage(value)} onStartCreate={() => { setContactsError(null); setEditingContact(null); setContactFormMode('create'); resetContactForm() }} onStartEdit={beginContactEdit} onCancel={cancelContactForm} onCreate={createContact} onUpdate={updateContact} onDelete={(contact, trigger) => void deleteContact(contact, trigger)} onDirtyChange={updateContactFormDirty} /> : <ActivityTimelinePage key={selected.id} scope="customer" customerId={selected.id} customerName={selected.legalName} currentUserId={currentUserId} readProblem={readProblem} onEditingChange={onActivityEditingChange} onOperationPendingChange={onActivityOperationPendingChange} onCreationLockChange={onCreationLockChange} />}
+    </section> : detailTab === 'contacts' ? <ContactsSection contacts={contacts} total={contactsTotal} page={contactsPage} query={contactsQuery} loading={contactsLoading} error={contactsError} formMode={contactFormMode} editingContact={editingContact} submitting={contactSubmitting} deleteSubmitting={contactDeleteSubmitting} onQueryChange={value => { contactsRequestId.current += 1; setContactsLoading(false); setContactsQuery(value) }} onPageChange={value => setContactsPage(value)} onStartCreate={() => { setContactsError(null); setEditingContact(null); setContactFormMode('create'); resetContactForm() }} onStartEdit={beginContactEdit} onCancel={cancelContactForm} onCreate={createContact} onUpdate={updateContact} onDelete={(contact, trigger) => void deleteContact(contact, trigger)} onDirtyChange={updateContactFormDirty} /> : detailTab === 'commitments' ? <CommitmentsWorkspace key={selected.id} currentUserId={currentUserId} readProblem={readProblem} onEditingChange={onCommitmentEditingChange} onOperationPendingChange={onCommitmentOperationPendingChange} navigate={navigate} customerContext={{ id: selected.id, label: selected.legalName }} /> : <ActivityTimelinePage key={selected.id} scope="customer" customerId={selected.id} customerName={selected.legalName} currentUserId={currentUserId} readProblem={readProblem} onEditingChange={onActivityEditingChange} onOperationPendingChange={onActivityOperationPendingChange} onCreationLockChange={onCreationLockChange} />}
     {deleteDialogOpen && <div className="customer-delete-overlay"><div className="customer-delete-dialog" role="dialog" aria-modal="true" aria-labelledby="customer-delete-title" aria-describedby="customer-delete-description"><h2 id="customer-delete-title">Delete customer?</h2><p id="customer-delete-description">This will permanently delete <strong>{selected.legalName}</strong> and its addresses. This action cannot be undone.</p>{error && <p role="alert" className="feedback error-feedback">{error}</p>}<div className="customer-delete-actions"><button type="button" className="secondary-button" onClick={() => setDeleteDialogOpen(false)} disabled={deleteSubmitting}>Cancel</button><button type="button" className="danger-action" onClick={() => void deleteCustomer()} disabled={deleteSubmitting}>{deleteSubmitting ? 'Deleting…' : 'Delete'}</button></div></div></div>}
     {confirmationDialog && <ConfirmationDialog {...confirmationDialog} onCancel={() => settleConfirmation(false)} onConfirm={() => settleConfirmation(true)} />}
   </section>

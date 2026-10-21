@@ -25,6 +25,16 @@ public interface IContactActivityReferenceChecker
     Task<bool> HasActivitiesAsync(Guid contactId, CancellationToken cancellationToken);
 }
 
+public interface IActivityCommitmentReferenceChecker
+{
+    Task<bool> HasCommitmentsAsync(Guid activityId, CancellationToken cancellationToken);
+}
+
+public interface IActivityCustomerReferenceChecker
+{
+    Task<Guid?> GetCustomerIdAsync(Guid activityId, CancellationToken cancellationToken);
+}
+
 public sealed record ActivityCreateResult(Activity? Activity, bool Replayed, Dictionary<string, string[]> Errors, string? ConflictCode)
 {
     public static ActivityCreateResult Validation(Dictionary<string, string[]> errors) => new(null, false, errors, null);
@@ -45,7 +55,8 @@ public sealed record ActivityMutationResult(Activity? Activity, Dictionary<strin
 public sealed class ActivityService(
     DictatiaDbContext db,
     CustomerService customers,
-    IActivityContactReferenceChecker contactReferences)
+    IActivityContactReferenceChecker contactReferences,
+    IActivityCommitmentReferenceChecker commitmentReferences)
 {
     private const string CreateOperation = "activity.create";
 
@@ -202,6 +213,8 @@ public sealed class ActivityService(
         if (activity is null) return ActivityMutationResult.NotFound;
         await db.Entry(activity).Collection(item => item.Contacts).LoadAsync(cancellationToken);
         if (!CustomerService.ETagMatches(activity.ConcurrencyToken, ifMatch)) return ActivityMutationResult.PreconditionFailed;
+        if (await commitmentReferences.HasCommitmentsAsync(activityId, cancellationToken))
+            return ActivityMutationResult.Conflict("activity_has_commitments");
         db.ActivityContacts.RemoveRange(activity.Contacts);
         db.Activities.Remove(activity);
         try

@@ -151,6 +151,105 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                     b.ToTable("ActivityContacts", "dictatia");
                 });
 
+            modelBuilder.Entity("Dictatia.Api.Commitments.Domain.Commitment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ActivityId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AssignedUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<Guid>("ConcurrencyToken")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CreatedByIntegrationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("CustomerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateOnly?>("DueDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UpdatedByIntegrationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("UpdatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AssignedUserId")
+                        .HasDatabaseName("IX_Commitments_AssignedUserId");
+
+                    b.HasIndex("Category")
+                        .HasDatabaseName("IX_Commitments_Category");
+
+                    b.HasIndex("CreatedByIntegrationId");
+
+                    b.HasIndex("CreatedByUserId");
+
+                    b.HasIndex("DueDate")
+                        .HasDatabaseName("IX_Commitments_DueDate");
+
+                    b.HasIndex("Status")
+                        .HasDatabaseName("IX_Commitments_Status");
+
+                    b.HasIndex("UpdatedByIntegrationId");
+
+                    b.HasIndex("UpdatedByUserId");
+
+                    b.HasIndex("ActivityId", "CustomerId");
+
+                    b.HasIndex("ActivityId", "DueDate", "Id")
+                        .HasDatabaseName("IX_Commitments_ActivityDueDateId");
+
+                    b.HasIndex("CustomerId", "DueDate", "Id")
+                        .HasDatabaseName("IX_Commitments_CustomerDueDateId");
+
+                    b.ToTable("Commitments", "dictatia", t =>
+                        {
+                            t.HasCheckConstraint("CK_Commitments_ActivityRequiresCustomer", "\"ActivityId\" IS NULL OR \"CustomerId\" IS NOT NULL");
+
+                            t.HasCheckConstraint("CK_Commitments_Category", "\"Category\" IN ('TASK', 'FOLLOW_UP', 'DELIVERABLE', 'OTHER')");
+
+                            t.HasCheckConstraint("CK_Commitments_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
+
+                            t.HasCheckConstraint("CK_Commitments_Status", "\"Status\" IN ('OPEN', 'COMPLETED', 'CANCELLED')");
+
+                            t.HasCheckConstraint("CK_Commitments_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
+                        });
+                });
+
             modelBuilder.Entity("Dictatia.Api.Contacts.Domain.Contact", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1209,6 +1308,46 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .HasPrincipalKey("Id", "CustomerId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Dictatia.Api.Commitments.Domain.Commitment", b =>
+                {
+                    b.HasOne("Dictatia.Api.Identity.Domain.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("AssignedUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Dictatia.Api.Identity.Domain.Integration", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedByIntegrationId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Dictatia.Api.Identity.Domain.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Dictatia.Api.Customers.Domain.Customer", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Dictatia.Api.Identity.Domain.Integration", null)
+                        .WithMany()
+                        .HasForeignKey("UpdatedByIntegrationId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Dictatia.Api.Identity.Domain.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UpdatedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Dictatia.Api.Activities.Domain.Activity", null)
+                        .WithMany()
+                        .HasForeignKey("ActivityId", "CustomerId")
+                        .HasPrincipalKey("Id", "CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("Dictatia.Api.Contacts.Domain.Contact", b =>

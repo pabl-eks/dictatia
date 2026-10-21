@@ -1,4 +1,4 @@
-import { CalendarClock, KeyRound, LogOut, Mail, MessageCircle, Network, Phone, Plug, UserCog, Users, Video } from 'lucide-react'
+import { CalendarClock, ClipboardCheck, KeyRound, LogOut, Mail, MessageCircle, Network, Phone, Plug, UserCog, Users, Video } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
 export const navigationIcons = {
@@ -8,6 +8,7 @@ export const navigationIcons = {
   mail: Mail,
   plug: Plug,
   'calendar-clock': CalendarClock,
+  'clipboard-check': ClipboardCheck,
   'key-round': KeyRound,
   'log-out': LogOut,
 } satisfies Record<string, LucideIcon>

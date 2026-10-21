@@ -40,6 +40,19 @@ Follow `docs/planning/BACKLOG.md` and `docs/planning/DEVELOPMENT_WORKFLOW.md`.
 
 When a requested change conflicts with an established architectural decision: identify the conflict, explain why the existing approach is insufficient, propose the smallest viable alternative, assess impacts on API/security/tests/deployment, and request approval before deviating. Once approved, update `ARCHITECTURE.md` and add an ADR if warranted.
 
+## Docker and Testcontainers
+
+Integration tests use PostgreSQL through Testcontainers.
+
+When Docker access fails due to sandbox restrictions (e.g. permission denied on npipe://./pipe/docker_engine):
+
+1. Do not assume Docker is unavailable on the host.
+2. Rerun the required command outside the sandbox, using the current user's permissions.
+3. Do not modify Docker permissions, Windows groups, system configuration, or sandbox security.
+4. Do not use administrator privileges.
+5. If escalation is unavailable, report the limitation and provide the exact command for manual execution.
+6. Never report integration tests as passed unless they were actually executed successfully.
+
 ### Documentation and precedence
 
 Keep `SPECS.md` synchronized with requirement changes, `ARCHITECTURE.md` with architectural changes, `README.md` with installation and public capability changes, and OpenAPI with contract changes. Avoid unnecessary edits.

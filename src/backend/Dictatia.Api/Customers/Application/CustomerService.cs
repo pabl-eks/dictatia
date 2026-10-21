@@ -16,7 +16,12 @@ public interface ICustomerContactReferenceChecker
     Task<bool> HasContactsAsync(Guid customerId, CancellationToken cancellationToken);
 }
 
-public sealed class CustomerService(DictatiaDbContext db, ICustomerContactReferenceChecker contactReferences, ICustomerActivityReferenceChecker activityReferences)
+public interface ICustomerCommitmentReferenceChecker
+{
+    Task<bool> HasCommitmentsAsync(Guid customerId, CancellationToken cancellationToken);
+}
+
+public sealed class CustomerService(DictatiaDbContext db, ICustomerContactReferenceChecker contactReferences, ICustomerActivityReferenceChecker activityReferences, ICustomerCommitmentReferenceChecker commitmentReferences)
 {
     public async Task<(CustomerCreateResult? Result, Dictionary<string, string[]> Errors, string? ConflictCode)> CreateAsync(
         CreateCustomerCommand request,
@@ -294,6 +299,8 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
             return CustomerDeletionResult.ContactReferenceConflict;
         if (await activityReferences.HasActivitiesAsync(customerId, cancellationToken))
             return CustomerDeletionResult.ActivityReferenceConflict;
+        if (await commitmentReferences.HasCommitmentsAsync(customerId, cancellationToken))
+            return CustomerDeletionResult.CommitmentReferenceConflict;
 
         db.CustomerDeletionAudits.Add(new CustomerDeletionAudit(
             customer.Id,
@@ -568,4 +575,5 @@ public readonly record struct CustomerDeletionResult(string? ConflictCode)
     public static CustomerDeletionResult ProtectedReferenceConflict => new("customer_protected_reference_conflict");
     public static CustomerDeletionResult ContactReferenceConflict => new("customer_has_contacts");
     public static CustomerDeletionResult ActivityReferenceConflict => new("customer_has_activities");
+    public static CustomerDeletionResult CommitmentReferenceConflict => new("customer_has_commitments");
 }

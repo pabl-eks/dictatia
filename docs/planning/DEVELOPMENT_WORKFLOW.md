@@ -79,6 +79,14 @@ Each implementation handoff includes:
 - **Unverified gaps:** checks not run and why.
 - **Residual risk:** concrete remaining security, privacy, compatibility or operational risk.
 
+### Integration Tests
+
+PostgreSQL integration tests use Docker and Testcontainers.
+
+If Docker is inaccessible from the Codex sandbox, follow the authorization procedure defined in `AGENTS.md`.
+
+Database-related changes require successful integration tests before the corresponding slice can be marked `DONE`. Tests blocked by infrastructure must be reported as not executed, not as application failures.
+
 ## Exceptions and changes
 
 ### Defects

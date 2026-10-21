@@ -164,7 +164,7 @@ MVP-007 adds an Activities module for shared manual `VISIT`, `CALL`, `EMAIL`,
 `ActivityContact` join table;
 Customer and Contact existence and object authorization are accessed through
 narrow application contracts rather than another module's `DbSet`. Each
-Activity has one immutable Customer, a required trimmed Title (maximum 200
+Activity has exactly one immutable, non-null Customer, a required trimmed Title (maximum 200
 characters), optional Contacts from that Customer, attribution, an optional
 responsible member and an opaque concurrency token. Historical responsible
 references are resolved to display labels through a least-privilege lookup;
@@ -216,7 +216,11 @@ MVP-008 adds the approved Commitments vertical slice. The Commitments module
 owns a shared Commitment table and application use-cases, and depends only on
 narrow Activities, Customers and Identity application contracts. A Commitment
 has a required description/category/responsible member, optional calendar due
-date and immutable Activity/Customer references; no module reaches into another
+date and immutable Activity/Customer references; an Activity-linked Commitment
+must carry the same Customer as its Activity. PostgreSQL enforces this with the
+composite `(ActivityId, CustomerId)` foreign key and
+`CHECK (ActivityId IS NULL OR CustomerId IS NOT NULL)`; an incremental migration
+fails clearly on legacy inconsistent rows. No module reaches into another
 module's `DbSet`. Status is `OPEN`, `COMPLETED` or `CANCELLED`, with one-way
 terminal transitions and no physical DELETE operation. `commitments.read` and
 `commitments.write` are independent Bearer permissions; cookie mutations retain
@@ -224,9 +228,25 @@ CSRF, and PATCH uses strong ETags. Creation reuses the existing seven-day,
 actor-isolated idempotency canonicalization. Restrictive foreign keys and
 transactional checks protect Customer/Activity deletion and same-customer
 references under concurrency; no trigger, worker, repository, mediator or
-new workspace infrastructure is introduced. The reviewed `/api/v1/commitments`
-contract is staged in OpenAPI and is not runtime-available until the approved
-implementation and contract/runtime reconciliation.
+new workspace infrastructure is introduced. Slice 1 implements the reviewed
+`/api/v1/commitments` contract and its additive persistence migration. Its
+runtime enum serialization, PostgreSQL/Testcontainers FK and concurrency
+checks, unit/contract tests and build validation pass. Slice 2 integrates
+Commitments into the Activity detail context with filtered pagination,
+Activity-derived references, ETag/idempotency handling and frontend
+regressions. Slice 3 adds the independent Commitments workspace, bounded
+server-side filters/pagination, reference-label loading, local-calendar due
+date presentation and the central dirty-navigation guard. The guard tracks
+actual Commitment draft changes separately from pending writes, and Activity
+selector searches use one state-driven trigger per Customer selection. The complete
+increment is implemented and release-validated; no dashboard or new
+infrastructure was introduced.
+
+MVP-008.1 reuses the Commitments workspace and Activity commitment section for
+global, Customer-detail and Activity-detail entry points. Customer-dependent
+Activity selectors use the existing Activities application contract with a
+bounded `q` search and protected cursor filter binding; no module reaches into
+another module's DbSet and no new persistence is introduced.
 
 All entity creation and editing forms use the shared `EntityFormDialog` pattern
 unless an explicit architectural exception is documented. The dialog provides
