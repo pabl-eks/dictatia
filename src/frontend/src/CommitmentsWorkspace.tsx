@@ -4,6 +4,7 @@ import { EntityFormDialog } from './EntityFormDialog'
 import { ReferenceLabel, referenceOption } from './ReferenceLabel'
 import { SearchableSelect, type SearchableSelectOption } from './SearchableSelect'
 import type { Commitment } from './Commitments'
+import { cacheContextKey, isAccessFailure, queryKey as buildCacheKey, serverStateCache, ServerQueryError } from './serverStateCache'
 
 type ActiveUser = { id: string; displayName: string; email: string }
 type CustomerOption = { id: string; legalName: string; tradeName: string | null }
@@ -87,7 +88,7 @@ async function searchPaged<T>(path: string, query: string, signal: AbortSignal) 
   const params = new URLSearchParams({ page: '1', pageSize: '25' })
   if (query.trim()) params.set('q', query.trim())
   const response = await fetch(`${path}${path.includes('?') ? '&' : '?'}${params.toString()}`, { credentials: 'include', cache: 'no-store', signal })
-  if (!response.ok) throw new Error('Reference options could not be loaded.')
+  if (!response.ok) throw new ServerQueryError(response.status, 'Reference options could not be loaded.')
   const result = await response.json() as { items?: T[] }
   return result.items ?? []
 }
@@ -183,6 +184,7 @@ function CommitmentForm({
 
 export function CommitmentsWorkspace({
   currentUserId,
+  role = 'MEMBER',
   readProblem,
   onEditingChange,
   onOperationPendingChange,
@@ -190,12 +192,14 @@ export function CommitmentsWorkspace({
   customerContext,
 }: {
   currentUserId: string
+  role?: 'ADMIN' | 'MEMBER'
   readProblem: (response: Response) => Promise<string>
   onEditingChange: (editing: boolean) => void
   onOperationPendingChange: (pending: boolean) => void
   navigate: (path: string) => boolean
   customerContext?: CommitmentCustomerContext
 }) {
+  const cacheContext = cacheContextKey(currentUserId, role)
   const [items, setItems] = useState<Commitment[]>([])
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(PAGE_SIZE)
@@ -262,40 +266,55 @@ export function CommitmentsWorkspace({
     const params = new URLSearchParams({ page: String(targetPage), pageSize: String(PAGE_SIZE) })
     Object.entries(filters).forEach(([key, value]) => { if (value !== '' && value !== false) params.set(key, String(value)) })
     if (filters.withoutDueDate) { params.delete('dueDateFrom'); params.delete('dueDateTo') }
-    setLoading(itemsRef.current.length === 0)
-    setRefreshing(itemsRef.current.length > 0)
+    const key = buildCacheKey(cacheContext, 'commitments:list', { page: targetPage, pageSize: PAGE_SIZE, ...filters })
+    const cached = serverStateCache.getState<{ items: Commitment[]; page: number; pageSize: number; total: number }>(key)
+    if (cached.data) {
+      setItems(cached.data.items); itemsRef.current = cached.data.items; setPage(cached.data.page); setPageSize(cached.data.pageSize); setTotal(cached.data.total)
+      setLoading(cached.refreshing ? false : false); setRefreshing(cached.refreshing)
+    } else {
+      setLoading(itemsRef.current.length === 0)
+      setRefreshing(itemsRef.current.length > 0)
+    }
     setError(null)
     try {
-      const response = await fetch(`/api/v1/commitments?${params.toString()}`, { credentials: 'include', cache: 'no-store', signal: controller.signal })
+      const result = await serverStateCache.ensure(key, async signal => {
+        const response = await fetch(`/api/v1/commitments?${params.toString()}`, { credentials: 'include', cache: 'no-store', signal })
+        if (!response.ok) throw new ServerQueryError(response.status, await readProblem(response))
+        const value = await response.json() as ListResponse
+        const returnedSize = Math.max(1, value.pageSize ?? PAGE_SIZE)
+        return { items: value.items ?? [], page: value.page ?? targetPage, pageSize: returnedSize, total: value.total ?? (value.items ?? []).length }
+      }, { staleTimeMs: 20_000, signal: controller.signal })
+      if (request !== requestGeneration.current || !result) return
       if (request !== requestGeneration.current) return
-      if (!response.ok) { setError(await readProblem(response)); return }
-      const result = await response.json() as ListResponse
-      if (request !== requestGeneration.current) return
-      const returnedSize = Math.max(1, result.pageSize ?? PAGE_SIZE)
-      const returnedTotal = result.total ?? (result.items ?? []).length
+      const returnedSize = result.pageSize
+      const returnedTotal = result.total
       const totalPages = Math.max(1, Math.ceil(returnedTotal / returnedSize))
       if (targetPage > totalPages) { setPage(totalPages); return }
-      setItems(result.items ?? [])
-      itemsRef.current = result.items ?? []
-      setPage(result.page ?? targetPage)
+      setItems(result.items)
+      itemsRef.current = result.items
+      setPage(result.page)
       setPageSize(returnedSize)
       setTotal(returnedTotal)
     } catch (reason) {
+      if (isAccessFailure(reason)) { setItems([]); itemsRef.current = []; setTotal(0) }
       if (request === requestGeneration.current && !(reason instanceof DOMException && reason.name === 'AbortError')) setError(reason instanceof Error ? reason.message : 'Commitments could not be loaded.')
     } finally {
       if (request === requestGeneration.current) { setLoading(false); setRefreshing(false) }
     }
-  }, [filters, readProblem])
+  }, [cacheContext, filters, readProblem])
 
   const fetchActivityPage = useCallback(async (section: 'upcoming' | 'history', customerId: string, query: string, cursor: string | null, signal: AbortSignal) => {
-    const params = new URLSearchParams({ section, limit: '25' })
-    if (customerId) params.set('customerId', customerId)
-    if (query.trim()) params.set('q', query.trim())
-    if (cursor) params.set('cursor', cursor)
-    const response = await fetch(`/api/v1/activities?${params.toString()}`, { credentials: 'include', cache: 'no-store', signal })
-    if (!response.ok) throw new Error('Activities could not be loaded.')
-    return await response.json() as ActivityListResponse
-  }, [])
+    const key = buildCacheKey(cacheContext, 'activities:search', { section, customerId, q: query.trim(), cursor: cursor ?? '', limit: 25 })
+    return await serverStateCache.ensure(key, async requestSignal => {
+      const params = new URLSearchParams({ section, limit: '25' })
+      if (customerId) params.set('customerId', customerId)
+      if (query.trim()) params.set('q', query.trim())
+      if (cursor) params.set('cursor', cursor)
+      const response = await fetch(`/api/v1/activities?${params.toString()}`, { credentials: 'include', cache: 'no-store', signal: requestSignal })
+      if (!response.ok) throw new ServerQueryError(response.status, 'Activities could not be loaded.')
+      return await response.json() as ActivityListResponse
+    }, { staleTimeMs: 15_000, signal })
+  }, [cacheContext])
 
   const searchActivities = useCallback((query: string, customerIdOverride?: string) => {
     const request = ++activitySearchGeneration.current
@@ -312,12 +331,12 @@ export function CommitmentsWorkspace({
       fetchActivityPage('history', customerId, query, null, controller.signal),
     ]).then(results => {
       if (request !== activitySearchGeneration.current) return
-      const values = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
+      const values = results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : [])
       const unique = new Map(values.flatMap(value => value.items ?? []).map(item => [item.id, item]))
       setActivities([...unique.values()])
       activityCursors.current = {
-        upcoming: results[0].status === 'fulfilled' ? results[0].value.nextCursor ?? null : null,
-        history: results[1].status === 'fulfilled' ? results[1].value.nextCursor ?? null : null,
+        upcoming: results[0].status === 'fulfilled' ? results[0].value?.nextCursor ?? null : null,
+        history: results[1].status === 'fulfilled' ? results[1].value?.nextCursor ?? null : null,
       }
       setActivityError(results.some(result => result.status === 'rejected') && values.length === 0 ? 'Activities could not be loaded.' : null)
     }).finally(() => { if (request === activitySearchGeneration.current) setActivityLoading(false) })
@@ -359,36 +378,59 @@ export function CommitmentsWorkspace({
     if (!formOpen || !draft.customerId || customers.some(item => item.id === draft.customerId)) { setCustomerReferenceLoading(false); return }
     let cancelled = false
     setCustomerReferenceLoading(true)
-    void fetch(`/api/v1/customers/${draft.customerId}`, { credentials: 'include', cache: 'no-store' })
-      .then(response => response.ok ? response.json() as Promise<CustomerOption> : null)
+    const key = buildCacheKey(cacheContext, 'customer:detail', { id: draft.customerId })
+    const cached = serverStateCache.getState<{ customer: CustomerOption; etag: string | null }>(key).data
+    if (cached?.customer) setCustomers(current => current.some(item => item.id === cached.customer.id) ? current : [...current, cached.customer])
+    void serverStateCache.ensure(key, async signal => {
+      const response = await fetch(`/api/v1/customers/${draft.customerId}`, { credentials: 'include', cache: 'no-store', signal })
+      if (!response.ok) throw new ServerQueryError(response.status, 'Customer could not be loaded.')
+      return { customer: await response.json() as CustomerOption, etag: response.headers.get('ETag') }
+    }, { staleTimeMs: 30_000 })
+      .then(value => value?.customer ?? null)
       .then(value => { if (!cancelled && value) setCustomers(current => current.some(item => item.id === value.id) ? current : [...current, value]) })
-      .catch(() => undefined)
+      .catch(reason => { if (isAccessFailure(reason)) setCustomers([]) })
       .finally(() => { if (!cancelled) setCustomerReferenceLoading(false) })
     return () => { cancelled = true }
-  }, [customers, draft.customerId, formOpen])
+  }, [cacheContext, customers, draft.customerId, formOpen])
 
   useEffect(() => {
     if (!formOpen || !draft.activityId || activities.some(item => item.id === draft.activityId) || !draft.customerId) { setActivityReferenceLoading(false); return }
     let cancelled = false
     setActivityReferenceLoading(true)
-    void fetch(`/api/v1/customers/${draft.customerId}/activities/${draft.activityId}`, { credentials: 'include', cache: 'no-store' })
-      .then(response => response.ok ? response.json() as Promise<{ id?: string; title?: string; customerId?: string }> : null)
+    const key = buildCacheKey(cacheContext, 'activity:detail', { id: draft.activityId, customerId: draft.customerId })
+    const cached = serverStateCache.getState<{ id?: string; title?: string; customerId?: string }>(key).data
+    if (cached?.id && cached.title) {
+      const cachedId = cached.id
+      const cachedTitle = cached.title
+      setActivities(current => current.some(item => item.id === cachedId) ? current : [...current, { id: cachedId, title: cachedTitle, customerId: cached.customerId ?? draft.customerId }])
+    }
+    void serverStateCache.ensure(key, async signal => {
+      const response = await fetch(`/api/v1/customers/${draft.customerId}/activities/${draft.activityId}`, { credentials: 'include', cache: 'no-store', signal })
+      if (!response.ok) throw new ServerQueryError(response.status, 'Activity could not be loaded.')
+      return await response.json() as { id?: string; title?: string; customerId?: string }
+    }, { staleTimeMs: 30_000 })
       .then(value => {
         if (!cancelled && value?.id && value.title) setActivities(current => current.some(item => item.id === value.id) ? current : [...current, { id: value.id as string, title: value.title as string, customerId: value.customerId ?? draft.customerId }])
       })
-      .catch(() => undefined)
+      .catch(reason => { if (isAccessFailure(reason)) setActivities([]) })
       .finally(() => { if (!cancelled) setActivityReferenceLoading(false) })
     return () => { cancelled = true }
-  }, [activities, draft.activityId, draft.customerId, formOpen])
+  }, [activities, cacheContext, draft.activityId, draft.customerId, formOpen])
 
   useEffect(() => {
     let cancelled = false
-    void fetch('/api/v1/users/active?page=1&pageSize=25', { credentials: 'include', cache: 'no-store' })
-      .then(response => response.ok ? response.json() as Promise<{ items?: ActiveUser[] }> : { items: [] })
-      .then(value => { if (!cancelled) setUsers(value.items ?? []) })
-      .catch(() => undefined)
+    const key = buildCacheKey(cacheContext, 'users:active', { pageSize: 25 })
+    const cached = serverStateCache.getState<{ items?: ActiveUser[] }>(key).data
+    if (cached) setUsers(cached.items ?? [])
+    void serverStateCache.ensure(key, async signal => {
+      const response = await fetch('/api/v1/users/active?page=1&pageSize=25', { credentials: 'include', cache: 'no-store', signal })
+      if (!response.ok) throw new ServerQueryError(response.status, 'Users could not be loaded.')
+      return await response.json() as { items?: ActiveUser[] }
+    }, { staleTimeMs: 30_000 })
+      .then(value => { if (!cancelled && value) setUsers(value.items ?? []) })
+      .catch(reason => { if (isAccessFailure(reason)) setUsers([]) })
     return () => { cancelled = true }
-  }, [])
+  }, [cacheContext])
 
   useEffect(() => {
     const requestId = ++labelsRequest.current
@@ -406,37 +448,55 @@ export function CommitmentsWorkspace({
       setLabels(current => ({ ...current, [id]: { ...current[id], [kind]: value ?? null } }))
     }
     customerIdsToLoad.forEach(id => {
-      void fetch(`/api/v1/customers/${id}`, { credentials: 'include', cache: 'no-store' })
-        .then(async response => response.ok ? displayCustomer(await response.json() as CustomerOption) : undefined)
-        .catch(() => undefined)
+      const key = buildCacheKey(cacheContext, 'customer:detail', { id })
+      void serverStateCache.ensure(key, async signal => {
+        const response = await fetch(`/api/v1/customers/${id}`, { credentials: 'include', cache: 'no-store', signal })
+        if (!response.ok) throw new ServerQueryError(response.status, 'Customer could not be loaded.')
+        const customer = await response.json() as CustomerOption
+        return { customer, etag: response.headers.get('ETag') }
+      }, { staleTimeMs: 30_000 })
+        .then(result => result ? displayCustomer(result.customer) : undefined)
+        .catch(reason => { if (isAccessFailure(reason)) applyLabel(id, 'customer', undefined); return undefined })
         .then(value => applyLabel(id, 'customer', value))
     })
     activityIdsToLoad.forEach(id => {
       const customerId = items.find(item => item.activityId === id)?.customerId
       if (!customerId) { applyLabel(id, 'activity', undefined); return }
-      void fetch(`/api/v1/customers/${customerId}/activities/${id}`, { credentials: 'include', cache: 'no-store' })
-        .then(async response => response.ok ? (await response.json() as { title?: string }).title : undefined)
-        .catch(() => undefined)
+      const key = buildCacheKey(cacheContext, 'activity:detail', { id, customerId })
+      void serverStateCache.ensure(key, async signal => {
+        const response = await fetch(`/api/v1/customers/${customerId}/activities/${id}`, { credentials: 'include', cache: 'no-store', signal })
+        if (!response.ok) throw new ServerQueryError(response.status, 'Activity could not be loaded.')
+        return await response.json() as { id?: string; title?: string; customerId?: string }
+      }, { staleTimeMs: 30_000 })
+        .then(result => result?.title)
+        .catch(reason => { if (isAccessFailure(reason)) applyLabel(id, 'activity', undefined); return undefined })
         .then(value => applyLabel(id, 'activity', value))
     })
     return () => { cancelled = true }
-  }, [items])
+  }, [cacheContext, items])
 
   const searchCustomers = useCallback((query: string) => {
     const request = ++searchGeneration.current
     searchAbort.current?.abort()
     const controller = new AbortController()
     searchAbort.current = controller
-    setCustomerLoading(true); setCustomerError(null)
-    void searchPaged<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', query, controller.signal).then(value => { if (searchGeneration.current === request) setCustomers(value) }).catch(reason => { if (searchGeneration.current === request && !(reason instanceof DOMException && reason.name === 'AbortError')) setCustomerError(reason instanceof Error ? reason.message : 'Customers could not be searched.') }).finally(() => { if (searchGeneration.current === request) setCustomerLoading(false) })
-  }, [])
+    const key = buildCacheKey(cacheContext, 'customers:search', { q: query.trim(), pageSize: 25, sort: 'legalName', direction: 'asc' })
+    const cached = serverStateCache.getState<CustomerOption[]>(key)
+    if (cached.data) { setCustomers(cached.data); setCustomerLoading(cached.refreshing) }
+    else setCustomerLoading(true)
+    setCustomerError(null)
+    void serverStateCache.ensure(key, signal => searchPaged<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', query, signal), { staleTimeMs: 15_000, signal: controller.signal }).then(value => { if (searchGeneration.current === request && value) setCustomers(value) }).catch(reason => { if (searchGeneration.current === request && !(reason instanceof DOMException && reason.name === 'AbortError')) { if (isAccessFailure(reason)) setCustomers([]); setCustomerError(reason instanceof Error ? reason.message : 'Customers could not be searched.') } }).finally(() => { if (searchGeneration.current === request) setCustomerLoading(false) })
+  }, [cacheContext])
   const searchUsers = useCallback((query: string) => {
     const request = ++userSearchGeneration.current
     userSearchAbort.current?.abort()
     const controller = new AbortController()
     userSearchAbort.current = controller
-    void searchPaged<ActiveUser>('/api/v1/users/active', query, controller.signal).then(value => { if (userSearchGeneration.current === request) setUsers(value) }).catch(() => undefined)
-  }, [])
+    const key = buildCacheKey(cacheContext, 'users:search', { q: query.trim(), pageSize: 25 })
+    const cached = serverStateCache.getState<ActiveUser[]>(key)
+    if (cached.data) setUsers(cached.data)
+    void serverStateCache.ensure(key, signal => searchPaged<ActiveUser>('/api/v1/users/active', query, signal), { staleTimeMs: 15_000, signal: controller.signal }).then(value => { if (userSearchGeneration.current === request && value) setUsers(value) }).catch(reason => { if (isAccessFailure(reason)) setUsers([]) })
+  }, [cacheContext])
 
   const openCreate = (trigger: HTMLElement) => {
     const next = { ...emptyDraft(currentUserId), customerId: customerContext?.id ?? '' }
@@ -490,6 +550,7 @@ export function CommitmentsWorkspace({
       const response = await fetch(editing ? `/api/v1/commitments/${editing.id}` : '/api/v1/commitments', { method: editing ? 'PATCH' : 'POST', credentials: 'include', headers, body: JSON.stringify(body), cache: 'no-store' })
       if (!response.ok) { setFormError(commitmentError(response, await readProblem(response))); return }
       const etag = response.headers.get('ETag'); if (editing && etag) etags.current[editing.id] = etag
+      serverStateCache.invalidate(buildCacheKey(cacheContext, 'commitments:list'))
       closeForm(true); await loadPage(page)
     } catch (reason) { setFormError(reason instanceof Error ? reason.message : 'Commitment could not be saved.') }
     finally { setSubmitting(false); onOperationPendingChange(false) }
@@ -505,6 +566,7 @@ export function CommitmentsWorkspace({
       const csrf = await csrfResponse.json() as { token: string }
       const response = await fetch(`/api/v1/commitments/${transitionTarget.commitment.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': csrf.token, 'If-Match': etag }, body: JSON.stringify({ status: transitionTarget.status }), cache: 'no-store' })
       if (!response.ok) { setTransitionError(commitmentError(response, await readProblem(response))); return }
+      serverStateCache.invalidate(buildCacheKey(cacheContext, 'commitments:list'))
       setTransitionTarget(null); await loadPage(page)
     } catch (reason) { setTransitionError(reason instanceof Error ? reason.message : 'Commitment could not be updated.') }
     finally { setTransitionSubmitting(false); onOperationPendingChange(false) }

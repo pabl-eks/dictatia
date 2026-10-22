@@ -2085,6 +2085,29 @@ describe('App', () => {
     expect.soft(patchRequests).toEqual([{ path: '/api/v1/customers/' + secondCustomerId, etag: '"customer-second-etag"' }])
   })
 
+  it('reuses a cached customer detail when returning from another customer', async () => {
+    const firstCustomer = navigationCustomer('00000000-0000-0000-0000-000000000191', 'Cached customer A')
+    const secondCustomer = navigationCustomer('00000000-0000-0000-0000-000000000192', 'Cached customer B')
+    const { fetchMock } = mockNavigationApi([firstCustomer, secondCustomer])
+    const firstRoute = `/customers/${firstCustomer.id}`
+    const firstApiPath = `/api/v1/customers/${firstCustomer.id}`
+    const countDetailLoads = () => fetchMock.mock.calls.filter(([input, init]) => String(input) === firstApiPath && (!init || init.method === undefined)).length
+
+    window.history.replaceState({}, '', firstRoute)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Customer detail' })).toBeInTheDocument())
+    await waitFor(() => expect(countDetailLoads()).toBe(1))
+
+    window.history.pushState({}, '', `/customers/${secondCustomer.id}`)
+    await act(async () => window.dispatchEvent(new PopStateEvent('popstate')))
+    await waitFor(() => expect(screen.getAllByText('Cached customer B').length).toBeGreaterThan(0))
+
+    window.history.pushState({}, '', firstRoute)
+    await act(async () => window.dispatchEvent(new PopStateEvent('popstate')))
+    await waitFor(() => expect(screen.getAllByText('Cached customer A').length).toBeGreaterThan(0))
+    expect(countDetailLoads()).toBe(1)
+  })
+
   it('protects a dirty General form during lateral navigation and preserves the draft when cancelled', async () => {
     const customerId = '00000000-0000-0000-0000-000000000179'
     const customer = { id: customerId, legalName: 'Dirty general customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', commercialGroupId: null, email: null, phone: null, website: null, notes: 'Original notes', isActive: true, addresses: [] }

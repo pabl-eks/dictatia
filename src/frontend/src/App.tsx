@@ -5,6 +5,7 @@ import { CommitmentsWorkspace } from './CommitmentsWorkspace'
 import { ConfirmationDialog, type ConfirmationDialogConfig } from './ConfirmationDialog'
 import { EntityFormDialog } from './EntityFormDialog'
 import { SearchableSelect } from './SearchableSelect'
+import { cacheContextKey, isAccessFailure, queryKey, serverStateCache, ServerQueryError } from './serverStateCache'
 
 type Screen = 'checking' | 'unavailable' | 'bootstrap' | 'login' | 'invite-request' | 'invite-accept' | 'password-recovery-request' | 'password-recovery-confirm' | 'change-password' | 'authenticated'
 type User = { id: string; email: string; displayName: string; role: 'ADMIN' | 'MEMBER' }
@@ -165,6 +166,7 @@ export default function App() {
   const creationLockRef = useRef(creationLock)
   const pendingNavigationRef = useRef<{ path: string; replace: boolean; returnFocus: HTMLElement | null } | null>(null)
   const previousNotificationContext = useRef<string | null>(null)
+  const sessionCacheContext = useRef<string | null>(null)
 
   locationPathRef.current = locationPath
   addressEditingRef.current = addressEditing
@@ -264,6 +266,9 @@ export default function App() {
   }, [navigate, pendingNavigation])
 
   const enterAuthenticatedSession = useCallback((nextUser: User, resetCustomerDetail = false) => {
+    const nextContext = cacheContextKey(nextUser.id, nextUser.role)
+    if (sessionCacheContext.current !== nextContext) serverStateCache.clear()
+    sessionCacheContext.current = nextContext
     if (resetCustomerDetail && customerIdFromPath(window.location.pathname + window.location.search) !== undefined) navigate('/customers', true)
     setUser(nextUser)
     setScreen('authenticated')
@@ -593,7 +598,7 @@ export default function App() {
         email: form.get('email'), code: form.get('code'), newPassword: form.get('newPassword'),
       })
       if (!response.ok) { setError(await readProblem(response)); return }
-      setUser(null)
+      serverStateCache.clear(); sessionCacheContext.current = null; setUser(null)
       navigate('/', true)
       setMessage('Your password was changed. Sign in with your new password.')
       setScreen('login')
@@ -613,10 +618,10 @@ export default function App() {
         currentPassword: form.get('currentPassword'), newPassword: form.get('newPassword'),
       })
       if (!response.ok) {
-        if (response.status === 401) { setUser(null); setScreen('login') }
+        if (response.status === 401) { serverStateCache.clear(); sessionCacheContext.current = null; setUser(null); setScreen('login') }
         setError(await readProblem(response)); return
       }
-       setUser(null)
+       serverStateCache.clear(); sessionCacheContext.current = null; setUser(null)
        navigate('/', true)
       setMessage('Your password was changed. Sign in again.')
       setScreen('login')
@@ -628,7 +633,7 @@ export default function App() {
     try {
       const response = await postWithCsrf('/api/v1/auth/logout')
       if (!response.ok) { setError(await readProblem(response)); return }
-      setUser(null); adminLoadStarted.current = false; navigate('/', true); setScreen('login')
+      serverStateCache.clear(); sessionCacheContext.current = null; setUser(null); adminLoadStarted.current = false; navigate('/', true); setScreen('login')
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'The request failed.') }
   }
 
@@ -809,9 +814,9 @@ export default function App() {
       <div className="workspace-heading"><p className="eyebrow">Shared workspace</p><h1 id="title">Welcome, {user?.displayName}</h1><p className="lead">You are signed in as {user?.role}.</p></div>
       {message && <p role="status" className="feedback success-feedback">{message}</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{navigationWarning && <p role="status" className="feedback warning-feedback">{navigationWarning}</p>}
       {isCustomerPath(locationPath) && <CustomerArea locationPath={locationPath} navigate={guardedNavigate} forceNavigate={navigate} readProblem={readProblem} role={user!.role} creationLock={creationLock} activityOperationPending={activityOperationPending} commitmentEditing={commitmentEditing} commitmentOperationPending={commitmentOperationPending} onAddressEditingChange={setAddressEditing} onGeneralEditingChange={setGeneralEditing} onActivityEditingChange={setActivityEditing} onActivityOperationPendingChange={setActivityOperationPending} onCommitmentEditingChange={setCommitmentEditing} onCommitmentOperationPendingChange={setCommitmentOperationPending} onCreationLockChange={setCreationLockImmediate} currentUserId={user!.id} />}
-      {isActivitiesPath(locationPath) && <ActivityTimelinePage scope="global" groupId={new URLSearchParams(locationPath.split('?')[1] ?? '').get('commercialGroupId') ?? undefined} currentUserId={user!.id} readProblem={readProblem} onEditingChange={setActivityEditing} onOperationPendingChange={setActivityOperationPending} onCreationLockChange={setCreationLockImmediate} />}
-      {isCommitmentsPath(locationPath) && <CommitmentsWorkspace currentUserId={user!.id} readProblem={readProblem} onEditingChange={setCommitmentEditing} onOperationPendingChange={setCommitmentOperationPending} navigate={guardedNavigate} />}
-      {isCommercialGroupsPath(locationPath) && <CommercialGroupsPage readProblem={readProblem} onEditingChange={setCommercialGroupEditing} onOperationPendingChange={setCommercialGroupOperationPending} navigate={guardedNavigate} onCreationLockChange={setCreationLockImmediate} />}
+      {isActivitiesPath(locationPath) && <ActivityTimelinePage scope="global" groupId={new URLSearchParams(locationPath.split('?')[1] ?? '').get('commercialGroupId') ?? undefined} currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setActivityEditing} onOperationPendingChange={setActivityOperationPending} onCreationLockChange={setCreationLockImmediate} />}
+      {isCommitmentsPath(locationPath) && <CommitmentsWorkspace currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setCommitmentEditing} onOperationPendingChange={setCommitmentOperationPending} navigate={guardedNavigate} />}
+      {isCommercialGroupsPath(locationPath) && <CommercialGroupsPage currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setCommercialGroupEditing} onOperationPendingChange={setCommercialGroupOperationPending} navigate={guardedNavigate} onCreationLockChange={setCreationLockImmediate} />}
       {user?.role === 'ADMIN' && adminSectionFromPath(locationPath) !== null && <AdminPanel section={adminSection} invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} />}
       {!isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>Choose a workspace area</h2><p className="page-description">Use the navigation to open Customers, Activities, Commitments or Commercial Groups{user?.role === 'ADMIN' ? ' or an administration page' : ''}.</p></section>}
     </ApplicationShell>
@@ -1183,6 +1188,7 @@ function CommercialGroupSelect({ groups, loading, error, currentGroupId, default
 }
 
 function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role, currentUserId, creationLock, activityOperationPending, commitmentEditing, commitmentOperationPending, onAddressEditingChange, onGeneralEditingChange, onActivityEditingChange, onActivityOperationPendingChange, onCommitmentEditingChange, onCommitmentOperationPendingChange, onCreationLockChange }: { locationPath: string; navigate: (path: string) => boolean; forceNavigate: (path: string, replace?: boolean) => void; readProblem: (response: Response) => Promise<string>; role: User['role']; currentUserId: string; creationLock: boolean; activityOperationPending: boolean; commitmentEditing: boolean; commitmentOperationPending: boolean; onAddressEditingChange: (editing: boolean) => void; onGeneralEditingChange: (editing: boolean) => void; onActivityEditingChange: (editing: boolean) => void; onActivityOperationPendingChange: (pending: boolean) => void; onCommitmentEditingChange: (editing: boolean) => void; onCommitmentOperationPendingChange: (pending: boolean) => void; onCreationLockChange: (locked: boolean) => void }) {
+  const cacheContext = cacheContextKey(currentUserId, role)
   const [items, setItems] = useState<CustomerListItem[]>([])
   const [total, setTotal] = useState(0)
   const [query, setQuery] = useState('')
@@ -1450,32 +1456,38 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     if (!customerRoute) return
 
     const requestId = ++groupCatalogRequestId.current
-    setCommercialGroupsLoading(true)
+    const catalogKey = queryKey(cacheContext, 'commercial-groups:catalog', { pageSize: 100 })
+    const cachedCatalog = serverStateCache.getState<CommercialGroup[]>(catalogKey)
+    if (cachedCatalog.data) { setCommercialGroups(cachedCatalog.data); setCommercialGroupFilterOptions(cachedCatalog.data.slice(0, 25)); setCommercialGroupsLoading(cachedCatalog.refreshing) }
+    else setCommercialGroupsLoading(true)
     setCommercialGroupsError(null)
 
     const loadGroupCatalog = async () => {
       try {
-        const firstResponse = await fetch('/api/v1/commercial-groups?page=1&pageSize=100', { credentials: 'include', cache: 'no-store' })
-        if (!firstResponse.ok) throw new Error(await readProblem(firstResponse))
-        const firstPage = await firstResponse.json() as { items: CommercialGroup[]; page: number; pageSize: number; total: number }
-        const pageSize = Math.max(1, firstPage.pageSize || 100)
-        const totalPages = Math.max(1, Math.ceil(firstPage.total / pageSize))
-        const groups = [...firstPage.items]
-
-        for (let nextPage = 2; nextPage <= totalPages; nextPage += 1) {
-          if (groupCatalogRequestId.current !== requestId) return
-          const response = await fetch(`/api/v1/commercial-groups?page=${nextPage}&pageSize=${pageSize}`, { credentials: 'include', cache: 'no-store' })
-          if (!response.ok) throw new Error(await readProblem(response))
-          const page = await response.json() as { items: CommercialGroup[] }
-          groups.push(...page.items)
-        }
+        const key = catalogKey
+        const result = await serverStateCache.ensure(key, async signal => {
+          const firstResponse = await fetch('/api/v1/commercial-groups?page=1&pageSize=100', { credentials: 'include', cache: 'no-store', signal })
+          if (!firstResponse.ok) throw new ServerQueryError(firstResponse.status, await readProblem(firstResponse))
+          const firstPage = await firstResponse.json() as { items: CommercialGroup[]; pageSize: number; total: number }
+          const pageSize = Math.max(1, firstPage.pageSize || 100)
+          const totalPages = Math.max(1, Math.ceil(firstPage.total / pageSize))
+          const groups = [...firstPage.items]
+          for (let nextPage = 2; nextPage <= totalPages; nextPage += 1) {
+            const response = await fetch(`/api/v1/commercial-groups?page=${nextPage}&pageSize=${pageSize}`, { credentials: 'include', cache: 'no-store', signal })
+            if (!response.ok) throw new ServerQueryError(response.status, await readProblem(response))
+            const page = await response.json() as { items: CommercialGroup[] }
+            groups.push(...page.items)
+          }
+          return groups
+        })
 
         if (groupCatalogRequestId.current !== requestId) return
-        setCommercialGroups(groups)
-        setCommercialGroupFilterOptions(groups.slice(0, 25))
+        setCommercialGroups(result ?? [])
+        setCommercialGroupFilterOptions((result ?? []).slice(0, 25))
         setCommercialGroupsLoading(false)
       } catch (reason) {
         if (groupCatalogRequestId.current !== requestId) return
+        if (isAccessFailure(reason)) { setCommercialGroups([]); setCommercialGroupFilterOptions([]) }
         setCommercialGroupsLoading(false)
         setCommercialGroupsError(reason instanceof Error ? reason.message : 'Commercial groups could not be loaded.')
       }
@@ -1492,7 +1504,11 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
   }
 
   const loadList = async () => {
-    setLoading(true); setError(null)
+    const key = queryKey(cacheContext, 'customers:list', { page, pageSize: 25, q: query.trim(), locality: locality.trim(), countryCode, isActive: activeFilter, groupId: groupFilter, sort, direction: 'asc' })
+    const cached = serverStateCache.getState<{ items: CustomerListItem[]; total: number }>(key)
+    if (cached.data) { setItems(cached.data.items); setTotal(cached.data.total); setLoading(cached.refreshing) }
+    else setLoading(true)
+    setError(null)
     try {
       const params = new URLSearchParams({ page: String(page), pageSize: '25', sort, direction: 'asc' })
       if (query.trim()) params.set('q', query.trim())
@@ -1501,31 +1517,42 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       if (activeFilter) params.set('isActive', activeFilter)
       if (groupFilter === WITHOUT_GROUP_FILTER) params.set('withoutGroup', 'true')
       else if (groupFilter) params.set('groupId', groupFilter)
-      const response = await fetch(`/api/v1/customers?${params.toString()}`, { credentials: 'include', cache: 'no-store' })
-      if (!response.ok) { setError(await readProblem(response)); return }
-      const result = await response.json() as { items: CustomerListItem[]; total?: number; totalCount?: number }
-      setItems(result.items); setTotal(result.total ?? result.totalCount ?? 0)
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Customers could not be loaded.') }
-    finally { setLoading(false) }
+      const result = await serverStateCache.ensure(key, async signal => {
+        const response = await fetch(`/api/v1/customers?${params.toString()}`, { credentials: 'include', cache: 'no-store', signal })
+        if (!response.ok) throw new ServerQueryError(response.status, await readProblem(response))
+        const value = await response.json() as { items: CustomerListItem[]; total?: number; totalCount?: number }
+        return { items: value.items, total: value.total ?? value.totalCount ?? 0 }
+      })
+      if (result) { setItems(result.items); setTotal(result.total) }
+      setLoading(false)
+    } catch (reason) {
+      if (isAccessFailure(reason)) { setItems([]); setTotal(0) }
+      setLoading(false); setError(reason instanceof Error ? reason.message : 'Customers could not be loaded.')
+    }
   }
 
   const loadCustomer = async (id: string) => {
     const requestId = ++customerLoadRequestId.current
-    setLoading(true); setError(null)
+    const key = queryKey(cacheContext, 'customer:detail', { id })
+    const cached = serverStateCache.getState<{ customer: Customer; etag: string | null }>(key)
+    if (cached.data) { setCurrentCustomer(cached.data.customer, cached.data.etag); setLoading(cached.refreshing) }
+    else { setCurrentCustomer(null, null); setLoading(true) }
+    setError(null)
     try {
-      const response = await fetch(`/api/v1/customers/${id}`, { credentials: 'include', cache: 'no-store' })
-      if (!response.ok) {
-        const problem = await readProblem(response)
-        if (isCurrentCustomerLoad(id, requestId)) setError(problem)
-        return
-      }
-      const customer = await response.json() as Customer
-      if (!isCurrentCustomerLoad(id, requestId)) return
-      setCurrentCustomer(customer, response.headers.get('ETag'))
+      const result = await serverStateCache.ensure(key, async signal => {
+        const response = await fetch(`/api/v1/customers/${id}`, { credentials: 'include', cache: 'no-store', signal })
+        if (!response.ok) throw new ServerQueryError(response.status, await readProblem(response))
+        return { customer: await response.json() as Customer, etag: response.headers.get('ETag') }
+      })
+      if (!result || !isCurrentCustomerLoad(id, requestId)) return
+      setCurrentCustomer(result.customer, result.etag)
       setEditingAddressId(null)
       setAddressEditDirtyState(false)
     } catch (reason) {
-      if (isCurrentCustomerLoad(id, requestId)) setError(reason instanceof Error ? reason.message : 'Customer could not be loaded.')
+      if (isCurrentCustomerLoad(id, requestId)) {
+        if (isAccessFailure(reason)) setCurrentCustomer(null, null)
+        setError(reason instanceof Error ? reason.message : 'Customer could not be loaded.')
+      }
     } finally {
       if (isCurrentCustomerLoad(id, requestId)) setLoading(false)
     }
@@ -1533,18 +1560,21 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
 
   const loadContacts = async (id: string, requestedPage = contactsPage, requestedQuery = contactsAppliedQuery) => {
     const requestId = ++contactsRequestId.current
-    setContactsLoading(true)
+    const key = queryKey(cacheContext, 'contacts:list', { customerId: id, page: requestedPage, pageSize: DETAIL_PAGE_SIZE, q: requestedQuery.trim() })
+    const cached = serverStateCache.getState<{ items: Contact[]; total: number; page: number }>(key)
+    if (cached.data) { setContacts(cached.data.items); setContactsTotal(cached.data.total); setContactsPage(cached.data.page); setContactsLoading(cached.refreshing) }
+    else { setContacts([]); setContactsLoading(true) }
     setContactsError(null)
     try {
       const params = new URLSearchParams({ page: String(requestedPage), pageSize: String(DETAIL_PAGE_SIZE) })
       if (requestedQuery.trim()) params.set('q', requestedQuery.trim())
-      const response = await fetch(`/api/v1/customers/${id}/contacts?${params.toString()}`, { credentials: 'include', cache: 'no-store' })
-      if (!response.ok) {
-        const problem = await readProblem(response)
-        if (contactsRequestId.current === requestId && customerIdFromPath(locationPathRef.current) === id) setContactsError(problem)
-        return
-      }
-      const result = await response.json() as { items: Contact[]; total: number }
+      const result = await serverStateCache.ensure(key, async signal => {
+        const response = await fetch(`/api/v1/customers/${id}/contacts?${params.toString()}`, { credentials: 'include', cache: 'no-store', signal })
+        if (!response.ok) throw new ServerQueryError(response.status, await readProblem(response))
+        const value = await response.json() as { items: Contact[]; total: number }
+        return { items: value.items, total: value.total, page: requestedPage }
+      })
+      if (!result) return
       if (contactsRequestId.current !== requestId || customerIdFromPath(locationPathRef.current) !== id) return
       const availablePageCount = Math.max(1, Math.ceil(result.total / DETAIL_PAGE_SIZE))
       if (requestedPage > availablePageCount) {
@@ -1555,8 +1585,10 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       setContactsTotal(result.total)
       setContactsPage(availablePageCount === 1 ? 1 : requestedPage)
     } catch (reason) {
-      if (contactsRequestId.current === requestId && customerIdFromPath(locationPathRef.current) === id)
+      if (contactsRequestId.current === requestId && customerIdFromPath(locationPathRef.current) === id) {
+        if (isAccessFailure(reason)) { setContacts([]); setContactsTotal(0); setContactsPage(1) }
         setContactsError(reason instanceof Error ? reason.message : 'Contacts could not be loaded.')
+      }
     } finally {
       if (contactsRequestId.current === requestId && customerIdFromPath(locationPathRef.current) === id) setContactsLoading(false)
     }
@@ -1587,12 +1619,11 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       return
     }
     setGeneralFormOpen(false)
-    setCurrentCustomer(null, null)
     setAddAddressOpen(false)
     setAddressEditDirtyState(false)
     contactsRequestId.current += 1
     void loadCustomer(customerId)
-    return () => { customerLoadRequestId.current += 1 }
+    return () => { customerLoadRequestId.current += 1; serverStateCache.cancel(queryKey(cacheContext, 'customer:detail', { id: customerId })) }
   }, [customerId, isDetail])
 
   useEffect(() => {
@@ -1661,26 +1692,31 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     commercialGroupFilterAbort.current?.abort()
     const controller = new AbortController()
     commercialGroupFilterAbort.current = controller
-    setCommercialGroupFilterLoading(true)
+    const key = queryKey(cacheContext, 'commercial-groups:search', { q: query.trim(), pageSize: 25 })
+    const cached = serverStateCache.getState<CommercialGroup[]>(key)
+    if (cached.data) setCommercialGroupFilterOptions(cached.data)
+    setCommercialGroupFilterLoading(!cached.data || cached.refreshing)
     setCommercialGroupFilterError(null)
     const params = new URLSearchParams({ page: '1', pageSize: '25' })
     if (query.trim()) params.set('query', query.trim())
-    void fetch(`/api/v1/commercial-groups?${params.toString()}`, { credentials: 'include', cache: 'no-store', signal: controller.signal })
-      .then(async response => {
-        if (!response.ok) throw new Error(await readProblem(response))
-        return await response.json() as { items?: CommercialGroup[] }
-      })
+    void serverStateCache.ensure(key, async signal => {
+      const response = await fetch(`/api/v1/commercial-groups?${params.toString()}`, { credentials: 'include', cache: 'no-store', signal })
+      if (!response.ok) throw new ServerQueryError(response.status, await readProblem(response))
+      const result = await response.json() as { items?: CommercialGroup[] }
+      return result.items ?? []
+    }, { staleTimeMs: 15_000, signal: controller.signal })
       .then(result => {
         if (commercialGroupFilterRequestId.current !== requestId) return
-        setCommercialGroupFilterOptions(result.items ?? [])
+        if (result) setCommercialGroupFilterOptions(result)
         setCommercialGroupFilterLoading(false)
       })
       .catch(reason => {
         if (commercialGroupFilterRequestId.current !== requestId || (reason instanceof DOMException && reason.name === 'AbortError')) return
+        if (isAccessFailure(reason)) setCommercialGroupFilterOptions([])
         setCommercialGroupFilterLoading(false)
         setCommercialGroupFilterError(reason instanceof Error ? reason.message : 'Commercial groups could not be searched.')
       })
-  }, [readProblem])
+  }, [cacheContext, readProblem])
 
   useEffect(() => () => commercialGroupFilterAbort.current?.abort(), [])
 
@@ -1718,7 +1754,11 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       if (!response.ok) { setError(await readProblem(response)); return }
       if (locationPathRef.current !== requestRoute) return
       const created = await response.json() as Customer
-      setCurrentCustomer(created, response.headers.get('ETag')); onCreationLockChange(false); forceNavigate(`/customers/${created.id}`)
+      const createdEtag = response.headers.get('ETag')
+      serverStateCache.set(queryKey(cacheContext, 'customer:detail', { id: created.id }), { customer: created, etag: createdEtag })
+      serverStateCache.invalidate(queryKey(cacheContext, 'customers:list'))
+      serverStateCache.invalidate(queryKey(cacheContext, 'customers:catalog'))
+      setCurrentCustomer(created, createdEtag); onCreationLockChange(false); forceNavigate(`/customers/${created.id}`)
     } catch (reason) { if (locationPathRef.current === requestRoute) setError(reason instanceof Error ? reason.message : 'Customer could not be created.') }
     finally { customerCreateInFlight.current = false; setCustomerSubmitting(false) }
   }
@@ -1752,7 +1792,12 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
         return
       }
       if (locationPathRef.current !== requestRoute || currentDetail()?.customer.id !== target.customer.id || currentDetail()?.etag !== target.etag) return
-      setCurrentCustomer(await response.json() as Customer, response.headers.get('ETag'))
+      const updated = await response.json() as Customer
+      const updatedEtag = response.headers.get('ETag')
+      serverStateCache.set(queryKey(cacheContext, 'customer:detail', { id: target.customer.id }), { customer: updated, etag: updatedEtag })
+      serverStateCache.invalidate(queryKey(cacheContext, 'customers:list'))
+      serverStateCache.invalidate(queryKey(cacheContext, 'customers:catalog'))
+      setCurrentCustomer(updated, updatedEtag)
       setGeneralFormOpen(false)
     } catch (reason) {
       if (locationPathRef.current === requestRoute && currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) {
@@ -1778,6 +1823,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       const response = await fetch(`/api/v1/customers/${target.customer.id}/addresses`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken, 'If-Match': target.etag, 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(address) })
       if (!response.ok) { if (currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) setError(await readProblem(response)); return }
       if (currentDetail()?.customer.id !== target.customer.id || currentDetail()?.etag !== target.etag) return
+      serverStateCache.invalidate(queryKey(cacheContext, 'customer:detail', { id: target.customer.id }))
       await loadCustomer(target.customer.id)
       setEditingAddressId(null)
       setAddressEditDirtyState(false)
@@ -1819,6 +1865,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       const response = await fetch(`/api/v1/customers/${target.customer.id}/addresses/${address.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': csrfToken, 'If-Match': target.etag }, body: JSON.stringify(draft) })
       if (!response.ok) { if (currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) setError(await readProblem(response)); return }
       if (currentDetail()?.customer.id !== target.customer.id || currentDetail()?.etag !== target.etag) return
+      serverStateCache.invalidate(queryKey(cacheContext, 'customer:detail', { id: target.customer.id }))
       await loadCustomer(target.customer.id)
     } catch (reason) { if (currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) setError(reason instanceof Error ? reason.message : 'Address could not be updated.') }
     finally { addressUpdateInFlight.current = false; setAddressUpdatingId(null) }
@@ -1836,6 +1883,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       const response = await fetch(`/api/v1/customers/${target.customer.id}/addresses/${address.id}`, { method: 'DELETE', credentials: 'include', headers: { 'X-CSRF-TOKEN': csrfToken, 'If-Match': target.etag } })
       if (!response.ok) { if (currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) setError(await readProblem(response)); return }
       if (currentDetail()?.customer.id !== target.customer.id || currentDetail()?.etag !== target.etag) return
+      serverStateCache.invalidate(queryKey(cacheContext, 'customer:detail', { id: target.customer.id }))
       await loadCustomer(target.customer.id)
     } catch (reason) { if (currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) setError(reason instanceof Error ? reason.message : 'Address could not be deleted.') }
   }
@@ -1879,6 +1927,8 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       setContactFormMode(null)
       setEditingContact(null)
       resetContactForm()
+      serverStateCache.invalidate(queryKey(cacheContext, 'contacts:list', { customerId: target.customer.id }))
+      serverStateCache.invalidate(queryKey(cacheContext, 'contacts:catalog', { customerId: target.customer.id }))
       await loadContacts(target.customer.id, 1, contactsAppliedQuery)
     } catch (reason) {
       if (locationPathRef.current === requestRoute) setContactsError(reason instanceof Error ? reason.message : 'Contact could not be created.')
@@ -1912,6 +1962,8 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       if (locationPathRef.current !== requestRoute || currentDetail()?.customer.id !== target.customer.id) return
       const updated = await response.json() as Contact
       setContacts(values => values.map(value => value.id === updated.id ? updated : value))
+      serverStateCache.invalidate(queryKey(cacheContext, 'contacts:list', { customerId: target.customer.id }))
+      serverStateCache.invalidate(queryKey(cacheContext, 'contacts:catalog', { customerId: target.customer.id }))
       setContactFormMode(null)
       setEditingContact(null)
       resetContactForm()
@@ -1941,6 +1993,8 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       })
       if (!response.ok) { if (locationPathRef.current === requestRoute) setContactsError(await readProblem(response)); return }
       if (locationPathRef.current !== requestRoute || currentDetail()?.customer.id !== target.customer.id) return
+      serverStateCache.invalidate(queryKey(cacheContext, 'contacts:list', { customerId: target.customer.id }))
+      serverStateCache.invalidate(queryKey(cacheContext, 'contacts:catalog', { customerId: target.customer.id }))
       if (editingContact?.id === contact.id) void cancelContactForm()
       await loadContacts(target.customer.id, contactsPage, contactsAppliedQuery)
     } catch (reason) {
@@ -1958,6 +2012,9 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       const response = await fetch(`/api/v1/customers/${target.customer.id}`, { method: 'DELETE', credentials: 'include', headers: { 'X-CSRF-TOKEN': csrfToken, 'If-Match': target.etag } })
       if (!response.ok) { if (currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) setError(await readProblem(response)); return }
       if (currentDetail()?.customer.id !== target.customer.id || currentDetail()?.etag !== target.etag) return
+      serverStateCache.invalidate(queryKey(cacheContext, 'customer:detail', { id: target.customer.id }))
+      serverStateCache.invalidate(queryKey(cacheContext, 'customers:list'))
+      serverStateCache.invalidate(queryKey(cacheContext, 'customers:catalog'))
       setDeleteDialogOpen(false); setCurrentCustomer(null, null); navigate('/customers')
     } catch (reason) { if (currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) setError(reason instanceof Error ? reason.message : 'Customer could not be deleted.') }
     finally { setDeleteSubmitting(false) }
@@ -2020,7 +2077,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
         <EntityFormDialog open={addAddressOpen} size="md" title="Create address" description={`Add an address for ${selected.legalName}.`} isSubmitting={addressSubmitting} returnFocus={addAddressButtonRef.current} onRequestClose={cancelAddAddress}>
           <form className="customer-form address-create-form" onSubmit={addAddress}><fieldset><legend>Address details</legend><AddressFields countries={countries} autoFocusFirstField /></fieldset><div className="record-actions address-form-actions"><button type="submit" disabled={addressSubmitting}>{addressSubmitting ? 'Adding address…' : 'Add address'}</button><button type="button" className="secondary-button" onClick={cancelAddAddress} disabled={addressSubmitting}>Cancel</button></div></form>
         </EntityFormDialog>
-    </section> : detailTab === 'contacts' ? <ContactsSection contacts={contacts} total={contactsTotal} page={contactsPage} query={contactsQuery} loading={contactsLoading} error={contactsError} formMode={contactFormMode} editingContact={editingContact} submitting={contactSubmitting} deleteSubmitting={contactDeleteSubmitting} onQueryChange={value => { contactsRequestId.current += 1; setContactsLoading(false); setContactsQuery(value) }} onPageChange={value => setContactsPage(value)} onStartCreate={() => { setContactsError(null); setEditingContact(null); setContactFormMode('create'); resetContactForm() }} onStartEdit={beginContactEdit} onCancel={cancelContactForm} onCreate={createContact} onUpdate={updateContact} onDelete={(contact, trigger) => void deleteContact(contact, trigger)} onDirtyChange={updateContactFormDirty} /> : detailTab === 'commitments' ? <CommitmentsWorkspace key={selected.id} currentUserId={currentUserId} readProblem={readProblem} onEditingChange={onCommitmentEditingChange} onOperationPendingChange={onCommitmentOperationPendingChange} navigate={navigate} customerContext={{ id: selected.id, label: selected.legalName }} /> : <ActivityTimelinePage key={selected.id} scope="customer" customerId={selected.id} customerName={selected.legalName} currentUserId={currentUserId} readProblem={readProblem} onEditingChange={onActivityEditingChange} onOperationPendingChange={onActivityOperationPendingChange} onCreationLockChange={onCreationLockChange} />}
+    </section> : detailTab === 'contacts' ? <ContactsSection contacts={contacts} total={contactsTotal} page={contactsPage} query={contactsQuery} loading={contactsLoading} error={contactsError} formMode={contactFormMode} editingContact={editingContact} submitting={contactSubmitting} deleteSubmitting={contactDeleteSubmitting} onQueryChange={value => { contactsRequestId.current += 1; setContactsLoading(false); setContactsQuery(value) }} onPageChange={value => setContactsPage(value)} onStartCreate={() => { setContactsError(null); setEditingContact(null); setContactFormMode('create'); resetContactForm() }} onStartEdit={beginContactEdit} onCancel={cancelContactForm} onCreate={createContact} onUpdate={updateContact} onDelete={(contact, trigger) => void deleteContact(contact, trigger)} onDirtyChange={updateContactFormDirty} /> : detailTab === 'commitments' ? <CommitmentsWorkspace key={selected.id} currentUserId={currentUserId} role={role} readProblem={readProblem} onEditingChange={onCommitmentEditingChange} onOperationPendingChange={onCommitmentOperationPendingChange} navigate={navigate} customerContext={{ id: selected.id, label: selected.legalName }} /> : <ActivityTimelinePage key={selected.id} scope="customer" customerId={selected.id} customerName={selected.legalName} currentUserId={currentUserId} role={role} readProblem={readProblem} onEditingChange={onActivityEditingChange} onOperationPendingChange={onActivityOperationPendingChange} onCreationLockChange={onCreationLockChange} />}
     {deleteDialogOpen && <div className="customer-delete-overlay"><div className="customer-delete-dialog" role="dialog" aria-modal="true" aria-labelledby="customer-delete-title" aria-describedby="customer-delete-description"><h2 id="customer-delete-title">Delete customer?</h2><p id="customer-delete-description">This will permanently delete <strong>{selected.legalName}</strong> and its addresses. This action cannot be undone.</p>{error && <p role="alert" className="feedback error-feedback">{error}</p>}<div className="customer-delete-actions"><button type="button" className="secondary-button" onClick={() => setDeleteDialogOpen(false)} disabled={deleteSubmitting}>Cancel</button><button type="button" className="danger-action" onClick={() => void deleteCustomer()} disabled={deleteSubmitting}>{deleteSubmitting ? 'Deleting…' : 'Delete'}</button></div></div></div>}
     {confirmationDialog && <ConfirmationDialog {...confirmationDialog} onCancel={() => settleConfirmation(false)} onConfirm={() => settleConfirmation(true)} />}
   </section>
@@ -2029,7 +2086,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
   return <section className="page-section customer-page" aria-labelledby="customers-title"><div className="page-header"><div><p className="eyebrow">Workspace</p><h2 id="customers-title">Customers</h2><p className="page-description">Shared customer records for your workspace.</p></div><button type="button" onClick={() => navigate('/customers/new')}>New customer</button></div><div className="customer-filters"><label>Search customers<input aria-label="Search customers" value={query} maxLength={100} onChange={event => updateListQuery('q', event.target.value)} /></label><label>Locality<input aria-label="Filter by locality" value={locality} maxLength={50} onChange={event => updateListQuery('locality', event.target.value)} /></label><label>Status<select aria-label="Filter by status" value={activeFilter} onChange={event => updateListQuery('isActive', event.target.value)}><option value="">All statuses</option><option value="true">Active</option><option value="false">Inactive</option></select></label><label>Country<select aria-label="Filter by country" value={countryCode} onChange={event => updateListQuery('countryCode', event.target.value)}><option value="">All countries</option>{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><label>Sort<select aria-label="Sort customers" value={sort} onChange={event => updateListQuery('sort', event.target.value)}><option value="legalName">Name</option><option value="updatedAt">Recently updated</option></select></label></div>{loading && <p role="status">Loading customers…</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{!loading && items.length === 0 && <p role="status" className="empty-state">No customers found.</p>}{items.length > 0 && <><div className="customer-table-wrap"><table className="customer-table"><caption className="visually-hidden">Customer list</caption><thead><tr><th scope="col">Customer</th><th scope="col">Tax identifier</th><th scope="col">Contact</th><th scope="col">Status</th></tr></thead><tbody>{items.map(item => <tr key={item.id}><td><button type="button" className="customer-link" onClick={() => navigate(`/customers/${item.id}`)}><strong>{item.legalName}</strong>{item.tradeName && <small>{item.tradeName}</small>}</button></td><td>{item.taxIdentifier ?? '—'}</td><td>{item.email ?? item.phone ?? '—'}</td><td><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{item.isActive ? 'Active' : 'Inactive'}</span></td></tr>)}</tbody></table></div><div className="customer-cards" aria-label="Customer cards">{items.map(item => <a href={`/customers/${item.id}`} className="customer-card" key={item.id} onClick={event => { event.preventDefault(); navigate(`/customers/${item.id}`) }}><span><strong>{item.legalName}</strong><small>{item.tradeName ?? item.taxIdentifier ?? 'No additional identification'}</small></span><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{item.isActive ? 'Active' : 'Inactive'}</span></a>)}</div></>}<div className="list-footer"><span>{total} customer{total === 1 ? '' : 's'}</span><nav aria-label="Customer pagination" className="customer-pagination"><button type="button" disabled={page <= 1} onClick={() => updateListQuery('page', String(Math.max(1, page - 1)), Math.max(1, page - 1))}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" disabled={page >= pageCount} onClick={() => updateListQuery('page', String(Math.min(pageCount, page + 1)), Math.min(pageCount, page + 1))}>Next</button></nav></div></section>
 }
 
-function CommercialGroupsPage({ readProblem, onEditingChange, onOperationPendingChange, navigate, onCreationLockChange }: { readProblem: (response: Response) => Promise<string>; onEditingChange: (editing: boolean) => void; onOperationPendingChange: (pending: boolean) => void; navigate: (path: string) => boolean; onCreationLockChange: (locked: boolean) => void }) {
+function CommercialGroupsPage({ currentUserId, role, readProblem, onEditingChange, onOperationPendingChange, navigate, onCreationLockChange }: { currentUserId: string; role: User['role']; readProblem: (response: Response) => Promise<string>; onEditingChange: (editing: boolean) => void; onOperationPendingChange: (pending: boolean) => void; navigate: (path: string) => boolean; onCreationLockChange: (locked: boolean) => void }) {
   const [items, setItems] = useState<CommercialGroup[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
@@ -2054,6 +2111,7 @@ function CommercialGroupsPage({ readProblem, onEditingChange, onOperationPending
   const discardTriggerRef = useRef<HTMLButtonElement | null>(null)
   const formDirtyRef = useRef(false)
   const formBaselineRef = useRef('')
+  const cacheContext = cacheContextKey(currentUserId, role)
 
   // The modal itself disables the underlying list while open, but only a new
   // form, a dirty edit, or an in-flight mutation blocks application navigation.
@@ -2087,14 +2145,21 @@ function CommercialGroupsPage({ readProblem, onEditingChange, onOperationPending
 
   const loadGroups = async (targetPage = page, targetQuery = query) => {
     const requestId = ++listRequestId.current
-    setLoading(true)
+    const key = queryKey(cacheContext, 'commercial-groups:list', { page: targetPage, pageSize: 25, query: targetQuery.trim() })
+    const cached = serverStateCache.getState<{ items: CommercialGroup[]; page: number; pageSize: number; total: number }>(key)
+    if (cached.data) { setItems(cached.data.items); setPage(cached.data.page); setTotal(cached.data.total); setLoading(cached.refreshing) }
+    else setLoading(true)
     setListError(null)
     try {
       const params = new URLSearchParams({ page: String(targetPage), pageSize: '25' })
       if (targetQuery.trim()) params.set('query', targetQuery.trim())
-      const response = await fetch('/api/v1/commercial-groups?' + params.toString(), { credentials: 'include', cache: 'no-store' })
-      if (!response.ok) throw new Error(await readProblem(response))
-      const result = await response.json() as { items: CommercialGroup[]; page: number; pageSize: number; total: number }
+      const result = await serverStateCache.ensure(key, async signal => {
+        const response = await fetch('/api/v1/commercial-groups?' + params.toString(), { credentials: 'include', cache: 'no-store', signal })
+        if (!response.ok) throw new ServerQueryError(response.status, await readProblem(response))
+        const value = await response.json() as { items: CommercialGroup[]; page: number; pageSize: number; total: number }
+        return { items: value.items, page: value.page, pageSize: value.pageSize, total: value.total }
+      })
+      if (!result) return
       if (requestId !== listRequestId.current) return
       const availablePageCount = Math.max(1, Math.ceil(result.total / Math.max(1, result.pageSize)))
       if (targetPage > availablePageCount) {
@@ -2216,6 +2281,8 @@ function CommercialGroupsPage({ readProblem, onEditingChange, onOperationPending
       setEditingEtag(null)
       createOperation.current = null
       if (isCreate) setPage(1)
+      serverStateCache.invalidate(queryKey(cacheContext, 'commercial-groups:list'))
+      serverStateCache.invalidate(queryKey(cacheContext, 'commercial-groups:catalog'))
       await loadGroups(nextPage, query)
     } catch (reason) {
       setFormError(reason instanceof Error ? reason.message : 'Commercial group could not be saved.')
@@ -2234,6 +2301,8 @@ function CommercialGroupsPage({ readProblem, onEditingChange, onOperationPending
       const response = await fetch('/api/v1/commercial-groups/' + deleteTarget.id, { method: 'DELETE', credentials: 'include', headers: { 'X-CSRF-TOKEN': await getCsrf(), 'If-Match': etag } })
       if (!response.ok) { setDeleteError(await readProblem(response)); return }
       setDeleteTarget(null)
+      serverStateCache.invalidate(queryKey(cacheContext, 'commercial-groups:list'))
+      serverStateCache.invalidate(queryKey(cacheContext, 'commercial-groups:catalog'))
       await loadGroups(page, query)
     } catch (reason) {
       setDeleteError(reason instanceof Error ? reason.message : 'Commercial group could not be deleted.')
