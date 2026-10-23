@@ -22,7 +22,12 @@ info:
     implemented and reconciled. MVP-007.1 adds the implemented AI Activity
     Summary proposal operation. MVP-008 stages the approved Commitments
     contract below; its paths are not runtime-available until implementation
-    and runtime reconciliation.
+    and runtime reconciliation. MVP-009 stages the approved planning contract
+    for private `PrivateNote` capture and upload; these paths are not runtime-
+    available until implementation and release review and
+    require strict owner privacy, a user-bound Bearer identity, immutable
+    optional Customer association, 10-minute/25-MiB actual-media validation,
+    scoped idempotency and private storage outside the webroot.
 servers:
   - url: /
     description: Current deployment
@@ -47,6 +52,8 @@ tags:
     description: Shared manual visits, calls and timelines
   - name: Commitments
     description: Shared commitments and follow-ups
+  - name: PrivateNotes
+    description: Approved MVP-009 private notes and associated audio; staged only and not runtime-available
   - name: Reference
     description: Authenticated reference data used by the application
 paths:
@@ -1322,9 +1329,9 @@ paths:
         is restricted to an active Admin cookie session; Bearer integrations,
         including credentials with customers.write, cannot delete customers.
         The customer ETag is required to prevent deleting a stale version. A
-        customer with contacts or activities returns 409 with
-        customer_has_contacts or customer_has_activities; no contacts or
-        Activity links are cascaded or cleared.
+        customer with contacts, activities or PrivateNotes returns 409 with
+        customer_has_contacts, customer_has_activities or
+        customer_has_private_notes; no references are cascaded or cleared.
       security:
         - cookieAuth: []
       parameters:
@@ -1574,6 +1581,386 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '428':
           $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/private-notes:
+    get:
+      operationId: listPrivateNotes
+      tags: [PrivateNotes]
+      summary: List the authenticated owner's private notes
+      description: >-
+        Approved but staged MVP-009 operation. Returns only notes owned by the
+        authenticated user after active-membership and owner checks. A
+        different user's note is indistinguishable from a missing note. A
+        Bearer token must identify that user; app-only technical integration
+        credentials are denied even when a private-notes scope is present. q
+        and customerId are bounded filters; results order by createdAtUtc
+        descending and UUID as a deterministic tie-break. Runtime availability
+        is not claimed until implementation and release review.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PrivateNoteQuery'
+        - $ref: '#/components/parameters/PrivateNoteCustomerIdFilter'
+      responses:
+        '200':
+          description: A deterministic owner-scoped page of private notes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateNoteListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    post:
+      operationId: createPrivateNote
+      tags: [PrivateNotes]
+      summary: Create an owner-private note with optional text and audio
+      description: >-
+        Approved but staged MVP-009 operation. The atomic multipart/form-data
+        request accepts optional text, customerId and audio; at least one
+        meaningful part is required. Audio is limited to 26,214,400 bytes and
+        10 minutes and is validated as MP3, WAV, M4A or WebM/Opus by actual
+        content/container data. Cookie callers require CSRF. Bearer callers
+        require private-notes.write and an unambiguous user identity.
+        Idempotency-Key is scoped to user, operation, optional customer and
+        canonical payload for seven days; raw audio is never stored in the
+        idempotency record. Runtime availability is not claimed.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/PrivateNoteIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PrivateNoteCreateRequest'
+            encoding:
+              audio:
+                contentType: audio/mpeg, audio/wav, audio/x-wav, audio/mp4, audio/webm, audio/ogg
+      responses:
+        '201':
+          description: The private note was created.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateNote'
+        '200':
+          description: The original representation was replayed for an identical idempotent request.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateNote'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/PrivateNoteConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '503':
+          $ref: '#/components/responses/PrivateNoteStorageFailure'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/private-notes/{noteId}:
+    get:
+      operationId: getPrivateNote
+      tags: [PrivateNotes]
+      summary: Get an owner-private note
+      description: >-
+        Approved but staged MVP-009 operation. Returns text and safe audio
+        metadata only for the authenticated owner. Cross-owner and missing IDs
+        return the same generic not-found behavior. Bearer access requires a
+        user identity in addition to the scope. Runtime availability is not
+        claimed.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PrivateNoteId'
+      responses:
+        '200':
+          description: The owner-private note.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateNote'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    patch:
+      operationId: updatePrivateNote
+      tags: [PrivateNotes]
+      summary: Update owner-private note text
+      description: >-
+        Approved but staged RFC 7396 patch. Omitted fields are preserved; text null
+        is allowed only while associated audio remains, otherwise the
+        meaningful-content invariant returns private_note_empty. The optional
+        customerId is immutable. Cookie callers require CSRF and Bearer callers
+        require private-notes.write plus an unambiguous user identity. If-Match is mandatory. Runtime availability
+        is not claimed.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PrivateNoteId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/PrivateNoteIfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/PrivateNoteMergePatch'
+      responses:
+        '200':
+          description: The updated private note.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateNote'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/PrivateNoteConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      operationId: deletePrivateNote
+      tags: [PrivateNotes]
+      summary: Delete an owner-private note and associated audio
+      description: >-
+        Approved but staged physical deletion of active metadata and associated
+        audio. Backup retention is separate and operator-documented. Cookie
+        callers require CSRF and Bearer callers require private-notes.write plus
+        an unambiguous user identity.
+        If-Match is mandatory; cross-owner and missing IDs are generic. Runtime
+        availability is not claimed.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PrivateNoteId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/PrivateNoteIfMatch'
+      responses:
+        '204':
+          description: The private note and active audio were deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/PrivateNoteConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '503':
+          $ref: '#/components/responses/PrivateNoteStorageFailure'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/private-notes/{noteId}/audio:
+    post:
+      operationId: uploadPrivateNoteAudio
+      tags: [PrivateNotes]
+      summary: Attach audio to an owner-private note without existing audio
+      description: >-
+        Approved but staged audio attachment for a text-only owner-private note.
+        Audio replacement is not supported; an existing audio object returns
+        `409 private_note_audio_exists`. The file is limited to 26,214,400
+        bytes and 10 minutes and is validated as MP3, WAV, M4A or WebM/Opus by
+        actual content/container data. Cookie callers require CSRF. Bearer
+        callers require private-notes.write and a user identity. If-Match and a
+        seven-day scoped Idempotency-Key are mandatory. A failed upload leaves
+        the prior note unchanged. Runtime availability is not claimed.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PrivateNoteId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/PrivateNoteIfMatch'
+        - $ref: '#/components/parameters/PrivateNoteAudioIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PrivateNoteAudioUploadRequest'
+            encoding:
+              audio:
+                contentType: audio/mpeg, audio/wav, audio/x-wav, audio/mp4, audio/webm, audio/ogg
+      responses:
+        '200':
+          description: The note with its new audio metadata.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateNote'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/PrivateNoteConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '503':
+          $ref: '#/components/responses/PrivateNoteStorageFailure'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    get:
+      operationId: downloadPrivateNoteAudio
+      tags: [PrivateNotes]
+      summary: Play or download owner-private note audio
+      description: >-
+        Approved but staged authenticated binary response. The server selects the
+        validated media type and does not expose storage paths or keys. Only the
+        owner can obtain the bytes; Bearer access additionally requires an
+        unambiguous user identity. Runtime availability is not claimed.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PrivateNoteId'
+      responses:
+        '200':
+          description: The authenticated owner's audio bytes for inline playback.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+            Content-Length:
+              schema:
+                type: integer
+                format: int64
+          content:
+            audio/*:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      operationId: deletePrivateNoteAudio
+      tags: [PrivateNotes]
+      summary: Remove audio while retaining owner-private note text
+      description: >-
+        Approved but staged audio deletion. The operation is allowed only when text
+        remains, otherwise private_note_empty is returned. Cookie callers
+        require CSRF and Bearer callers require private-notes.write plus an
+        unambiguous user identity. If-Match is mandatory. Runtime availability
+        is not claimed.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PrivateNoteId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/PrivateNoteIfMatch'
+      responses:
+        '204':
+          description: The audio was removed and note text remains.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/PrivateNoteConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '503':
+          $ref: '#/components/responses/PrivateNoteStorageFailure'
         '429':
           $ref: '#/components/responses/RateLimited'
 
@@ -2480,6 +2867,24 @@ components:
         type: string
         minLength: 16
         maxLength: 128
+    PrivateNoteIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Staged MVP-009 key scoped to the authenticated user, private-note operation, optional Customer and canonical payload. Retained for seven days; app-only integration credentials are not valid private-note actors.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+    PrivateNoteAudioIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Staged MVP-009 key scoped to the authenticated user, private-note.audio operation, note id and canonical audio payload. Retained for seven days; raw audio is never stored in the idempotency record.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
     CommercialGroupIdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -2551,6 +2956,35 @@ components:
       schema:
         type: string
         minLength: 1
+    PrivateNoteId:
+      name: noteId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PrivateNoteIfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: Staged strong ETag of the current owner-private note representation.
+      schema:
+        type: string
+        minLength: 1
+    PrivateNoteQuery:
+      name: q
+      in: query
+      description: Staged bounded search across the authenticated owner's note text and safe audio metadata.
+      schema:
+        type: string
+        maxLength: 100
+    PrivateNoteCustomerIdFilter:
+      name: customerId
+      in: query
+      description: Staged filter for the authenticated owner's optional Customer association.
+      schema:
+        type: string
+        format: uuid
     CustomerActiveFilter:
       name: isActive
       in: query
@@ -2837,7 +3271,7 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     CustomerConflict:
-      description: The customer conflicts with an existing fiscal identity, idempotency fingerprint or protected contact/Activity/Commitment reference. Commitment references use the stable customer_has_commitments code.
+      description: The customer conflicts with an existing fiscal identity, idempotency fingerprint or protected contact/Activity/Commitment/PrivateNote reference. Commitment references use customer_has_commitments and PrivateNote references use customer_has_private_notes.
       content:
         application/problem+json:
           schema:
@@ -2849,7 +3283,7 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     ContactReferenceConflict:
-      description: The customer cannot be deleted while contacts, Activities or Commitments remain associated. Stable Problem Details codes are customer_has_contacts, customer_has_activities and customer_has_commitments; no references are cascaded or cleared.
+      description: The customer cannot be deleted while contacts, Activities, Commitments or PrivateNotes remain associated. Stable Problem Details codes are customer_has_contacts, customer_has_activities, customer_has_commitments and customer_has_private_notes; no references are cascaded or cleared.
       content:
         application/problem+json:
           schema:
@@ -2898,6 +3332,18 @@ components:
             $ref: '#/components/schemas/ProblemDetails'
     CommitmentConflict:
       description: The commitment conflicts with an idempotency fingerprint, an Activity/Customer relationship mismatch or a terminal state. Stable codes include idempotency_conflict, commitment_customer_mismatch and commitment_terminal.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    PrivateNoteConflict:
+      description: Staged private-note conflict. Stable codes include idempotency_conflict, private_note_empty, private_note_audio_exists and customer_has_private_notes; no owner or storage details are disclosed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    PrivateNoteStorageFailure:
+      description: Staged storage consistency failure (`private_note_storage_failure`). No partial note or audio is exposed, and the caller receives a safe retryable Problem Details response.
       content:
         application/problem+json:
           schema:
@@ -3195,6 +3641,107 @@ components:
         phone:
           type: [string, 'null']
           maxLength: 40
+    PrivateNoteAudio:
+      type: object
+      additionalProperties: false
+      required: [contentType, byteLength, durationSeconds]
+      properties:
+        contentType:
+          type: string
+          description: Validated media type selected by the server from MP3, WAV, M4A or WebM/Opus; no physical storage details are exposed.
+        byteLength:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 26214400
+        durationSeconds:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 600
+    PrivateNote:
+      type: object
+      additionalProperties: false
+      required: [id, customerId, text, audio, createdAtUtc, updatedAtUtc]
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: [string, 'null']
+          format: uuid
+          description: Optional immutable Customer association; null means no Customer is associated.
+        text:
+          type: [string, 'null']
+          maxLength: 20000
+          description: Optional trimmed note text. At least text or audio must contain meaningful content.
+        audio:
+          oneOf:
+            - $ref: '#/components/schemas/PrivateNoteAudio'
+            - type: 'null'
+        createdAtUtc:
+          type: string
+          format: date-time
+        updatedAtUtc:
+          type: string
+          format: date-time
+    PrivateNoteListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PrivateNote'
+        page:
+          type: integer
+          format: int32
+          minimum: 1
+        pageSize:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          format: int32
+          minimum: 0
+    PrivateNoteCreateRequest:
+      type: object
+      additionalProperties: false
+      description: Staged multipart request. text and audio are both optional individually, but at least one meaningful content part is required. Audio is limited to 26,214,400 bytes and 10 minutes and is validated as MP3, WAV, M4A or WebM/Opus by actual content/container data. customerId is optional and immutable after creation.
+      properties:
+        text:
+          type: [string, 'null']
+          maxLength: 20000
+        customerId:
+          type: [string, 'null']
+          format: uuid
+          description: Optional immutable Customer association.
+        audio:
+          type: string
+          format: binary
+          maxLength: 26214400
+          description: Maximum 25 MiB (26,214,400 bytes); actual container and decoded duration are validated server-side, up to 10 minutes.
+    PrivateNoteAudioUploadRequest:
+      type: object
+      additionalProperties: false
+      required: [audio]
+      properties:
+        audio:
+          type: string
+          format: binary
+          maxLength: 26214400
+          description: Maximum 25 MiB (26,214,400 bytes); actual container and decoded duration are validated server-side, up to 10 minutes. Audio replacement is not supported.
+    PrivateNoteMergePatch:
+      type: object
+      additionalProperties: false
+      description: Staged RFC 7396 patch. Omitted text is preserved; text null clears text only when audio remains. customerId and audio are immutable through this patch.
+      properties:
+        text:
+          type: [string, 'null']
+          maxLength: 20000
     CommitmentCategory:
       type: string
       enum: [TASK, FOLLOW_UP, DELIVERABLE, OTHER]
@@ -4061,8 +4608,8 @@ components:
           description: Credential lifetime from creation. The resulting expiration is immutable.
     IntegrationPermission:
       type: string
-      enum: [integration.self.read, customers.read, customers.write, contacts.read, contacts.write, activities.read, activities.write, commitments.read, commitments.write]
-      description: Permissions are independent; each write permission does not imply its corresponding read permission.
+      enum: [integration.self.read, customers.read, customers.write, contacts.read, contacts.write, activities.read, activities.write, commitments.read, commitments.write, private-notes.read, private-notes.write]
+      description: Permissions are independent; each write permission does not imply its corresponding read permission. private-notes.read and private-notes.write are usable only by a Bearer token that identifies one authenticated user; app-only technical integration credentials are denied private-note access.
     IntegrationSummary:
       type: object
       additionalProperties: false

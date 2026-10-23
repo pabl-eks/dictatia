@@ -284,6 +284,34 @@ persistence contract.
 - Processing failure is visible and retryable; no silent partial records. Long jobs must not block the HTTP request indefinitely.
 - Track provider/model, prompt/schema versions, job status, errors sanitized for logs and user correction outcomes.
 
+#### MVP-009 approved planning baseline (runtime not implemented)
+
+MVP-009 narrows the first voice-to-visit increment to a private `PrivateNote`
+owned by the Recordings module. A note may contain text, audio or both and is
+visible only to its owner; active membership and owner object authorization are
+both required, including for Admins and only user-bound Bearer requests.
+Text-only notes,
+foreground browser capture, supported upload, authenticated playback and
+explicit deletion are in scope. Transcription, extraction, AI summaries,
+persistent jobs and automatic Activity/Commitment creation remain future work.
+
+The note may have an optional immutable Customer association through a narrow
+Customers application contract, but no Activity link is introduced. A Customer
+with a note is protected from physical deletion with
+`customer_has_private_notes`. Audio bytes remain in private storage outside the
+webroot; PostgreSQL keeps metadata and opaque references. The existing
+frontend server-state cache is reused with owner and query isolation; audio
+binaries are never cached or persisted in browser storage.
+
+The approved policy is a 10-minute/25-MiB maximum, actual-media validation for
+MP3, WAV, M4A and WebM/Opus, no automatic expiration, explicit owner deletion,
+immutable Customer association, atomic multipart creation, separate non-
+replacement audio attachment, seven-day scoped idempotency and independent
+`private-notes.read`/`private-notes.write` scopes. Bearer access additionally
+requires an unambiguous authenticated user identity; app-only integration
+credentials remain denied. MVP-009 is `READY`, while its staged OpenAPI paths
+are not runtime available.
+
 ### M5. Map and calendar
 - Map customers with valid coordinates, cluster if necessary; allow filtering visits by date and opening the activity/customer card.
 - Missing coordinates must not prevent customer creation; provide manual location correction.
