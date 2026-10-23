@@ -28,3 +28,20 @@ but are never rendered as labels. Use `ReferenceLabel` (or
 while a customer, activity or user label resolves, followed by a neutral
 unavailable fallback after a definitive lookup failure. Retain resolved labels
 during background refreshes so cards and forms do not flicker.
+
+## Server-state caching
+
+Use `serverStateCache` for bounded read data that benefits from navigation
+reuse. Keys are built with `queryKey(cacheContextKey(userId, role), entity,
+parameters)` so entity IDs, filters, sorting, pages and the current security
+context remain isolated. The cache is in-memory only; never put CRM data in
+localStorage, sessionStorage, IndexedDB or a service worker.
+
+The default behavior is stale-while-revalidate with request deduplication and
+bounded retention. Cached data may populate a screen immediately while a
+background request refreshes it. Initial errors use the existing error state;
+refresh errors retain valid data. Mutations must invalidate affected entity
+prefixes. Search results use the same cache with the query, scope and cursor
+as key parameters, while forms and ETags remain component state. Never cache
+drafts or retry a failed write with a newer ETag. `App` clears the cache when
+the authenticated user/security context changes or the session ends.

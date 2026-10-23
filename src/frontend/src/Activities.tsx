@@ -6,6 +6,7 @@ import { ActivityIcon } from './icons'
 import { ReferenceLabel, referenceOption, referenceText } from './ReferenceLabel'
 import { SearchableMultiSelect, SearchableSelect } from './SearchableSelect'
 import { CommitmentsSection } from './Commitments'
+import { cacheContextKey, isAccessFailure, queryKey as buildCacheKey, serverStateCache, ServerQueryError } from './serverStateCache'
 
 export type Activity = {
   id: string
@@ -87,7 +88,7 @@ const emptySection = (): SectionState => ({ items: [], nextCursor: null, hasMore
 async function fetchPaged<T>(path: string, pageSize: number, signal: AbortSignal, query?: string): Promise<T[]> {
   const querySuffix = query ? `&q=${encodeURIComponent(query)}` : ''
   const first = await fetch(`${path}${path.includes('?') ? '&' : '?'}page=1&pageSize=${pageSize}${querySuffix}`, { credentials: 'include', cache: 'no-store', signal })
-  if (!first.ok) throw new Error('Catalogue could not be loaded.')
+  if (!first.ok) throw new ServerQueryError(first.status, 'Catalogue could not be loaded.')
   const firstValue = await first.json() as { items?: T[]; total?: number; totalCount?: number; pageSize?: number }
   const items = [...(firstValue.items ?? [])]
   const actualPageSize = Math.max(1, firstValue.pageSize ?? pageSize)
@@ -95,7 +96,7 @@ async function fetchPaged<T>(path: string, pageSize: number, signal: AbortSignal
   const totalPages = Math.max(1, Math.ceil(total / actualPageSize))
   for (let page = 2; page <= totalPages; page += 1) {
     const response = await fetch(`${path}${path.includes('?') ? '&' : '?'}page=${page}&pageSize=${actualPageSize}${querySuffix}`, { credentials: 'include', cache: 'no-store', signal })
-    if (!response.ok) throw new Error('Catalogue could not be loaded.')
+    if (!response.ok) throw new ServerQueryError(response.status, 'Catalogue could not be loaded.')
     const value = await response.json() as { items?: T[] }
     items.push(...(value.items ?? []))
   }
@@ -106,7 +107,7 @@ async function fetchFirstPage<T>(path: string, pageSize: number, signal: AbortSi
   const params = new URLSearchParams({ page: '1', pageSize: String(pageSize) })
   if (query?.trim()) params.set(path.includes('/commercial-groups') ? 'query' : 'q', query.trim())
   const response = await fetch(`${path}${path.includes('?') ? '&' : '?'}${params.toString()}`, { credentials: 'include', cache: 'no-store', signal })
-  if (!response.ok) throw new Error('Catalogue could not be loaded.')
+  if (!response.ok) throw new ServerQueryError(response.status, 'Catalogue could not be loaded.')
   const value = await response.json() as { items?: T[] }
   return value.items ?? []
 }
@@ -200,18 +201,20 @@ function ActivityCard({ activity, section, customer, customerLoading, responsibl
   </li>
 }
 
-export function ActivityTimelinePage({ scope, customerId, customerName, groupId, groupName, currentUserId, readProblem, onEditingChange, onOperationPendingChange, onCreationLockChange }: {
+export function ActivityTimelinePage({ scope, customerId, customerName, groupId, groupName, currentUserId, role = 'MEMBER', readProblem, onEditingChange, onOperationPendingChange, onCreationLockChange }: {
   scope: Scope
   customerId?: string
   customerName?: string
   groupId?: string
   groupName?: string
   currentUserId?: string
+  role?: 'ADMIN' | 'MEMBER'
   readProblem: (response: Response) => Promise<string>
   onEditingChange: (editing: boolean) => void
   onOperationPendingChange?: (pending: boolean) => void
   onCreationLockChange?: (locked: boolean) => void
 }) {
+  const cacheContext = cacheContextKey(currentUserId ?? 'anonymous', role)
   const [upcoming, setUpcoming] = useState<SectionState>(emptySection())
   const [history, setHistory] = useState<SectionState>(emptySection())
   const [timelineReference, setTimelineReference] = useState<string | null>(null)
@@ -314,26 +317,36 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   useEffect(() => {
     let cancelled = false
     const controller = new AbortController()
-    setCustomerCatalogueLoading(true)
-    setGroupCatalogueLoading(true)
-    void fetchPaged<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', 100, controller.signal)
+    const customerKey = buildCacheKey(cacheContext, 'customers:catalog', { pageSize: 100, sort: 'legalName', direction: 'asc' })
+    const groupKey = buildCacheKey(cacheContext, 'commercial-groups:catalog', { pageSize: 100 })
+    const cachedCustomers = serverStateCache.getState<CustomerOption[]>(customerKey)
+    const cachedGroups = serverStateCache.getState<GroupOption[]>(groupKey)
+    if (cachedCustomers.data) { setCustomers(cachedCustomers.data); setCustomerSearchOptions(cachedCustomers.data.slice(0, 25)); setCustomerCatalogueLoading(cachedCustomers.refreshing) }
+    else setCustomerCatalogueLoading(true)
+    if (cachedGroups.data) { setGroups(cachedGroups.data); setGroupSearchOptions(cachedGroups.data.slice(0, 25)); setGroupCatalogueLoading(cachedGroups.refreshing) }
+    else setGroupCatalogueLoading(true)
+    void serverStateCache.ensure(customerKey, signal => fetchPaged<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', 100, signal), { staleTimeMs: 30_000, signal: controller.signal })
       .then(customerItems => {
         if (cancelled) return
-        setCustomers(customerItems)
-        setCustomerSearchOptions(customerItems.slice(0, 25))
+        if (customerItems) { setCustomers(customerItems); setCustomerSearchOptions(customerItems.slice(0, 25)) }
       })
-      .catch(() => { /* The catalogue is optional; the form remains recoverable. */ })
+      .catch(reason => {
+        if (isAccessFailure(reason)) { setCustomers([]); setCustomerSearchOptions([]) }
+        /* The catalogue is optional; the form remains recoverable. */
+      })
       .finally(() => { if (!cancelled) setCustomerCatalogueLoading(false) })
-    void fetchPaged<GroupOption>('/api/v1/commercial-groups', 100, controller.signal)
+    void serverStateCache.ensure(groupKey, signal => fetchPaged<GroupOption>('/api/v1/commercial-groups', 100, signal), { staleTimeMs: 30_000, signal: controller.signal })
       .then(groupItems => {
         if (cancelled) return
-        setGroups(groupItems)
-        setGroupSearchOptions(groupItems.slice(0, 25))
+        if (groupItems) { setGroups(groupItems); setGroupSearchOptions(groupItems.slice(0, 25)) }
       })
-      .catch(() => { /* The catalogue is optional; the form remains recoverable. */ })
+      .catch(reason => {
+        if (isAccessFailure(reason)) { setGroups([]); setGroupSearchOptions([]) }
+        /* The catalogue is optional; the form remains recoverable. */
+      })
       .finally(() => { if (!cancelled) setGroupCatalogueLoading(false) })
     return () => { cancelled = true; controller.abort(); setCustomerCatalogueLoading(false); setGroupCatalogueLoading(false) }
-  }, [scope])
+  }, [cacheContext, scope])
 
   useEffect(() => () => {
     customerSearchAbort.current?.abort()
@@ -347,58 +360,72 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     customerSearchAbort.current?.abort()
     const controller = new AbortController()
     customerSearchAbort.current = controller
-    setCustomerSearchLoading(true)
+    const key = buildCacheKey(cacheContext, 'customers:search', { q: query.trim(), pageSize: 25, sort: 'legalName', direction: 'asc' })
+    const cached = serverStateCache.getState<CustomerOption[]>(key)
+    if (cached.data) { setCustomerSearchOptions(cached.data); setCustomerSearchLoading(cached.refreshing) }
+    else setCustomerSearchLoading(true)
     setCustomerSearchError(null)
-    void fetchFirstPage<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', 25, controller.signal, query)
+    void serverStateCache.ensure(key, signal => fetchFirstPage<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', 25, signal, query), { staleTimeMs: 15_000, signal: controller.signal })
       .then(value => {
         if (customerSearchGeneration.current !== request) return
-        setCustomerSearchOptions(value)
+        if (value) setCustomerSearchOptions(value)
         setCustomerSearchLoading(false)
       })
       .catch(reason => {
         if (customerSearchGeneration.current !== request || (reason instanceof DOMException && reason.name === 'AbortError')) return
+        if (isAccessFailure(reason)) setCustomerSearchOptions([])
         setCustomerSearchLoading(false)
         setCustomerSearchError(reason instanceof Error ? reason.message : 'Customers could not be searched.')
       })
-  }, [])
+  }, [cacheContext])
   const searchActivityGroups = useCallback((query: string) => {
     const request = ++groupSearchGeneration.current
     groupSearchAbort.current?.abort()
     const controller = new AbortController()
     groupSearchAbort.current = controller
-    setGroupSearchLoading(true)
+    const key = buildCacheKey(cacheContext, 'commercial-groups:search', { q: query.trim(), pageSize: 25 })
+    const cached = serverStateCache.getState<GroupOption[]>(key)
+    if (cached.data) { setGroupSearchOptions(cached.data); setGroupSearchLoading(cached.refreshing) }
+    else setGroupSearchLoading(true)
     setGroupSearchError(null)
-    void fetchFirstPage<GroupOption>('/api/v1/commercial-groups', 25, controller.signal, query)
+    void serverStateCache.ensure(key, signal => fetchFirstPage<GroupOption>('/api/v1/commercial-groups', 25, signal, query), { staleTimeMs: 15_000, signal: controller.signal })
       .then(value => {
         if (groupSearchGeneration.current !== request) return
-        setGroupSearchOptions(value)
+        if (value) setGroupSearchOptions(value)
         setGroupSearchLoading(false)
       })
       .catch(reason => {
         if (groupSearchGeneration.current !== request || (reason instanceof DOMException && reason.name === 'AbortError')) return
+        if (isAccessFailure(reason)) setGroupSearchOptions([])
         setGroupSearchLoading(false)
         setGroupSearchError(reason instanceof Error ? reason.message : 'Commercial groups could not be searched.')
       })
-  }, [])
+  }, [cacheContext])
   const searchResponsibleUsers = useCallback((query: string) => {
     const request = ++responsibleSearchGeneration.current
     responsibleSearchAbort.current?.abort()
     const controller = new AbortController()
     responsibleSearchAbort.current = controller
-    void fetchFirstPage<ActiveUser>('/api/v1/users/active', 25, controller.signal, query)
-      .then(value => { if (responsibleSearchGeneration.current === request) setActiveUserSearchOptions(value) })
-      .catch(() => undefined)
-  }, [])
+    const key = buildCacheKey(cacheContext, 'users:search', { q: query.trim(), pageSize: 25 })
+    const cached = serverStateCache.getState<ActiveUser[]>(key)
+    if (cached.data) setActiveUserSearchOptions(cached.data)
+    void serverStateCache.ensure(key, signal => fetchFirstPage<ActiveUser>('/api/v1/users/active', 25, signal, query), { staleTimeMs: 15_000, signal: controller.signal })
+      .then(value => { if (responsibleSearchGeneration.current === request && value) setActiveUserSearchOptions(value) })
+      .catch(reason => { if (isAccessFailure(reason)) setActiveUserSearchOptions([]) })
+  }, [cacheContext])
   const searchContacts = useCallback((query: string) => {
     if (!formCustomerId) return
     const request = ++contactSearchGeneration.current
     contactSearchAbort.current?.abort()
     const controller = new AbortController()
     contactSearchAbort.current = controller
-    void fetchPaged<ContactOption>(`/api/v1/customers/${formCustomerId}/contacts`, 100, controller.signal, query)
-      .then(value => { if (contactSearchGeneration.current === request) setContacts(value) })
-      .catch(() => undefined)
-  }, [formCustomerId])
+    const key = buildCacheKey(cacheContext, 'contacts:search', { customerId: formCustomerId, q: query.trim(), pageSize: 100 })
+    const cached = serverStateCache.getState<ContactOption[]>(key)
+    if (cached.data) setContacts(cached.data)
+    void serverStateCache.ensure(key, signal => fetchPaged<ContactOption>(`/api/v1/customers/${formCustomerId}/contacts`, 100, signal, query), { staleTimeMs: 15_000, signal: controller.signal })
+      .then(value => { if (contactSearchGeneration.current === request && value) setContacts(value) })
+      .catch(reason => { if (isAccessFailure(reason)) setContacts([]) })
+  }, [cacheContext, formCustomerId])
 
   const buildParams = (section: TimelineSection, cursor?: string, reference?: string) => {
     const params = new URLSearchParams({ section, limit: String(PAGE_SIZE) })
@@ -423,17 +450,35 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     if (loadingSections.current[section] === requestGeneration) return null
     loadingSections.current[section] = requestGeneration
     const setter = (update: (current: SectionState) => SectionState) => setSection(section, update)
-    setter(current => ({ ...current, loading: true, error: null }))
+    const params = buildParams(section, cursor, reference)
+    const key = buildCacheKey(cacheContext, `activities:${scope}:${section}`, {
+      customerId: effectiveCustomerId,
+      groupId: effectiveGroupId,
+      type,
+      status,
+      fromUtc,
+      toUtc,
+      cursor: cursor ?? '',
+      timelineReference: reference ?? '',
+    })
+    const cached = !cursor ? serverStateCache.getState<TimelineResponse>(key) : undefined
+    if (cached?.data) {
+      setter(() => ({ items: cached.data?.items ?? [], nextCursor: cached.data?.nextCursor ?? null, hasMore: cached.data?.hasMore ?? false, loading: cached.refreshing, error: null }))
+    } else {
+      setter(current => ({ ...current, loading: true, error: null }))
+    }
     try {
-      const response = await fetch(listUrl(buildParams(section, cursor, reference)), { credentials: 'include', cache: 'no-store', signal: abortRef.current?.signal })
+      const signal = abortRef.current?.signal
+      const result = await serverStateCache.ensure(key, async requestSignal => {
+        const response = await fetch(listUrl(params), { credentials: 'include', cache: 'no-store', signal: requestSignal })
+        if (!response.ok) {
+          if (!expiredRetry.current && await isExpiredReference(response)) throw new ServerQueryError(response.status, '__timeline_reference_expired__')
+          throw new ServerQueryError(response.status, await readProblem(response))
+        }
+        return await response.json() as TimelineResponse
+      }, { staleTimeMs: 15_000, signal })
       if (generation.current !== requestGeneration) return null
-      if (!response.ok) {
-        if (!expiredRetry.current && await isExpiredReference(response)) { expiredRetry.current = true; restartTimeline(false); return null }
-        const problem = await readProblem(response)
-        setter(current => ({ ...current, loading: false, error: problem }))
-        return null
-      }
-      const result = await response.json() as TimelineResponse
+      if (!result) return null
       if (generation.current !== requestGeneration) return null
       setter(current => {
         const existing = new Set(current.items.map(item => item.id))
@@ -443,6 +488,15 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
       return result
     } catch (reason) {
       if (generation.current !== requestGeneration || (reason instanceof DOMException && reason.name === 'AbortError')) return null
+      if (reason instanceof ServerQueryError && reason.message === '__timeline_reference_expired__' && !expiredRetry.current) {
+        expiredRetry.current = true
+        restartTimeline(false)
+        return null
+      }
+      if (reason instanceof ServerQueryError && (reason.status === 401 || reason.status === 403)) {
+        serverStateCache.clear()
+        setter(() => emptySection())
+      }
       setter(current => ({ ...current, loading: false, error: reason instanceof Error ? reason.message : 'Activities could not be loaded.' }))
       return null
     } finally {
@@ -455,7 +509,11 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     abortRef.current = new AbortController()
     const requestGeneration = ++generation.current
     if (resetExpiredRetry) expiredRetry.current = false
-    setTimelineError(null); setTimelineReference(null); setUpcoming(emptySection()); setHistory(emptySection())
+    const upcomingKey = buildCacheKey(cacheContext, `activities:${scope}:upcoming`, { customerId: effectiveCustomerId, groupId: effectiveGroupId, type, status, fromUtc, toUtc, cursor: '', timelineReference: '' })
+    const cachedUpcoming = serverStateCache.getState<TimelineResponse>(upcomingKey).data
+    setTimelineError(null); setTimelineReference(cachedUpcoming?.timelineReference ?? null)
+    setUpcoming(cachedUpcoming ? { items: cachedUpcoming.items, nextCursor: cachedUpcoming.nextCursor, hasMore: cachedUpcoming.hasMore, loading: false, error: null } : emptySection())
+    setHistory(emptySection())
     void (async () => {
       const first = await loadSection('upcoming', requestGeneration)
       if (!first || generation.current !== requestGeneration) return
@@ -489,10 +547,13 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     if (!formOpen || !formCustomerId) { setContacts([]); return }
     let cancelled = false
     const controller = new AbortController()
-    void fetchPaged<ContactOption>(`/api/v1/customers/${formCustomerId}/contacts`, 100, controller.signal)
-      .then(value => { if (!cancelled) setContacts(value) }).catch(() => undefined)
+    const key = buildCacheKey(cacheContext, 'contacts:catalog', { customerId: formCustomerId, pageSize: 100 })
+    const cached = serverStateCache.getState<ContactOption[]>(key)
+    if (cached.data) setContacts(cached.data)
+    void serverStateCache.ensure(key, signal => fetchPaged<ContactOption>(`/api/v1/customers/${formCustomerId}/contacts`, 100, signal), { staleTimeMs: 30_000, signal: controller.signal })
+      .then(value => { if (!cancelled && value) setContacts(value) }).catch(reason => { if (isAccessFailure(reason)) setContacts([]) })
     return () => { cancelled = true; controller.abort() }
-  }, [formCustomerId, formOpen])
+  }, [cacheContext, formCustomerId, formOpen])
 
   useEffect(() => {
     if (!formOpen || aiSummaryAvailable !== null) return
@@ -522,11 +583,14 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     let cancelled = false
     const controller = new AbortController()
     setActivityContactNamesLoading(true)
-    void Promise.all(customerIds.map(customerId => fetchPaged<ContactOption>(`/api/v1/customers/${customerId}/contacts`, 100, controller.signal)))
+    void Promise.all(customerIds.map(customerId => {
+      const key = buildCacheKey(cacheContext, 'contacts:catalog', { customerId, pageSize: 100 })
+      return serverStateCache.ensure(key, signal => fetchPaged<ContactOption>(`/api/v1/customers/${customerId}/contacts`, 100, signal), { staleTimeMs: 30_000, signal: controller.signal })
+    }))
       .then(results => {
         if (cancelled) return
         const names: ContactNameMap = {}
-        for (const contact of results.flat()) names[contact.id] = contact.name
+        for (const contact of results.flatMap(result => result ?? [])) names[contact.id] = contact.name
         setActivityContactNames(current => ({ ...current, ...names }))
         setActivityContactNamesLoading(false)
       })
@@ -536,16 +600,19 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
         }
       })
     return () => { cancelled = true; controller.abort() }
-  }, [activityContactCustomerKey])
+  }, [activityContactCustomerKey, cacheContext])
 
   useEffect(() => {
     if (!formOpen) return
     let cancelled = false
     const controller = new AbortController()
-    void fetchPaged<ActiveUser>('/api/v1/users/active', 100, controller.signal)
-      .then(value => { if (!cancelled) { setActiveUsers(value); setActiveUserSearchOptions(value) } }).catch(() => undefined)
+    const key = buildCacheKey(cacheContext, 'users:active', { pageSize: 100 })
+    const cached = serverStateCache.getState<ActiveUser[]>(key)
+    if (cached.data) { setActiveUsers(cached.data); setActiveUserSearchOptions(cached.data) }
+    void serverStateCache.ensure(key, signal => fetchPaged<ActiveUser>('/api/v1/users/active', 100, signal), { staleTimeMs: 30_000, signal: controller.signal })
+      .then(value => { if (!cancelled && value) { setActiveUsers(value); setActiveUserSearchOptions(value) } }).catch(reason => { if (isAccessFailure(reason)) { setActiveUsers([]); setActiveUserSearchOptions([]) } })
     return () => { cancelled = true; controller.abort() }
-  }, [formOpen])
+  }, [cacheContext, formOpen])
 
   useEffect(() => {
     const dirtyEdit = formOpen && (!editingActivity || draftIsDirty() || Boolean(summaryProposal))
@@ -785,7 +852,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
       }
       const response = await fetch(path, { method: editingActivity ? 'PATCH' : 'POST', credentials: 'include', headers: { 'Content-Type': editingActivity ? 'application/merge-patch+json' : 'application/json', 'X-CSRF-TOKEN': csrf.token, ...(editingActivity ? { 'If-Match': etagById[editingActivity.id] ?? '' } : { 'Idempotency-Key': createIdempotencyKey.current ?? crypto.randomUUID() }) }, body: JSON.stringify(body), cache: 'no-store' })
       if (!response.ok) { setFormError(activityErrorMessage(response, await readProblem(response))); return }
-      createIdempotencyKey.current = null; createIdempotencyFingerprint.current = null; closeForm(true); restartTimeline()
+      createIdempotencyKey.current = null; createIdempotencyFingerprint.current = null; closeForm(true); serverStateCache.invalidate(buildCacheKey(cacheContext, 'activities:')); serverStateCache.invalidate(buildCacheKey(cacheContext, 'activity:detail')); restartTimeline()
     } catch (reason) { setFormError(reason instanceof Error ? reason.message : 'Activity could not be saved.') }
     finally { setFormSubmitting(false) }
   }
@@ -807,7 +874,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
       const currentEtag = etag
       const response = await fetch(`/api/v1/customers/${deleteTarget.customerId}/activities/${deleteTarget.id}`, { method: 'DELETE', credentials: 'include', headers: { 'X-CSRF-TOKEN': csrf.token, 'If-Match': currentEtag } })
       if (!response.ok) { setTimelineError(activityErrorMessage(response, await readProblem(response))); return }
-      setDeleteTarget(null); restartTimeline()
+      setDeleteTarget(null); serverStateCache.invalidate(buildCacheKey(cacheContext, 'activities:')); serverStateCache.invalidate(buildCacheKey(cacheContext, 'activity:detail')); restartTimeline()
     } catch (reason) { setTimelineError(reason instanceof Error ? reason.message : 'Activity could not be deleted.') }
     finally { setDeleteSubmitting(false) }
   }
