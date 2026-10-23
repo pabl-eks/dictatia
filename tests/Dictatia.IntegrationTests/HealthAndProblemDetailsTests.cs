@@ -138,6 +138,8 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
                      "/api/v1/commercial-groups/{groupId}",
                      "/api/v1/commitments",
                      "/api/v1/commitments/{commitmentId}",
+                     "/api/v1/private-notes",
+                     "/api/v1/private-notes/{noteId}",
                      "/api/v1/admin/integrations",
                      "/api/v1/admin/integrations/{integrationId}/credentials"
                  })
@@ -255,6 +257,44 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         AssertCookieAndBearerSecurity(commitmentDetail.GetProperty("get"));
         AssertCookieAndBearerSecurity(commitmentDetail.GetProperty("patch"));
         Assert.DoesNotContain("delete", commitmentDetail.EnumerateObject().Select(property => property.Name), StringComparer.OrdinalIgnoreCase);
+
+        var privateNoteCollection = paths.GetProperty("/api/v1/private-notes");
+        Assert.Equal("listPrivateNotes", privateNoteCollection.GetProperty("get").GetProperty("operationId").GetString());
+        Assert.Equal("createPrivateNote", privateNoteCollection.GetProperty("post").GetProperty("operationId").GetString());
+        foreach (var parameter in new[] { "page", "pageSize", "q", "customerId" })
+            AssertParameter(privateNoteCollection.GetProperty("get"), parameter);
+        AssertParameter(privateNoteCollection.GetProperty("post"), "X-CSRF-TOKEN");
+        AssertParameter(privateNoteCollection.GetProperty("post"), "Idempotency-Key");
+        AssertHeader(privateNoteCollection.GetProperty("post"), "201", "Location");
+        AssertHeader(privateNoteCollection.GetProperty("post"), "201", "ETag");
+        AssertCookieAndBearerSecurity(privateNoteCollection.GetProperty("get"));
+        AssertCookieAndBearerSecurity(privateNoteCollection.GetProperty("post"));
+
+        var privateNoteDetail = paths.GetProperty("/api/v1/private-notes/{noteId}");
+        Assert.Equal("getPrivateNote", privateNoteDetail.GetProperty("get").GetProperty("operationId").GetString());
+        Assert.Equal("updatePrivateNote", privateNoteDetail.GetProperty("patch").GetProperty("operationId").GetString());
+        Assert.Equal("deletePrivateNote", privateNoteDetail.GetProperty("delete").GetProperty("operationId").GetString());
+        AssertHeader(privateNoteDetail.GetProperty("get"), "200", "ETag");
+        AssertParameter(privateNoteDetail.GetProperty("patch"), "X-CSRF-TOKEN");
+        AssertParameter(privateNoteDetail.GetProperty("patch"), "If-Match");
+        AssertParameter(privateNoteDetail.GetProperty("delete"), "X-CSRF-TOKEN");
+        AssertParameter(privateNoteDetail.GetProperty("delete"), "If-Match");
+        Assert.False(paths.TryGetProperty("/api/v1/private-notes/{noteId}/audio", out _), "Audio endpoints are deferred to Slice 2.");
+
+        var privateNoteResponseSchema = document.RootElement.GetProperty("components").GetProperty("schemas").GetProperty("PrivateNoteResponse");
+        Assert.False(privateNoteResponseSchema.GetProperty("additionalProperties").GetBoolean());
+        Assert.Equal(20_000, privateNoteResponseSchema.GetProperty("properties").GetProperty("text").GetProperty("maxLength").GetInt32());
+        Assert.Equal(
+            ["id", "customerId", "text", "audio", "createdAtUtc", "updatedAtUtc"],
+            privateNoteResponseSchema.GetProperty("required").EnumerateArray().Select(item => item.GetString() ?? string.Empty).ToArray());
+
+        var privateNotePatchSchema = document.RootElement.GetProperty("components").GetProperty("schemas").GetProperty("PrivateNoteMergePatch");
+        var customerIdPatch = privateNotePatchSchema.GetProperty("properties").GetProperty("customerId");
+        Assert.Equal("uuid", customerIdPatch.GetProperty("format").GetString());
+        Assert.True(customerIdPatch.GetProperty("type").EnumerateArray().Select(item => item.GetString()).ToHashSet()
+            .SetEquals(["string", "null"]));
+        if (privateNotePatchSchema.TryGetProperty("required", out var patchRequired))
+            Assert.DoesNotContain("customerId", patchRequired.EnumerateArray().Select(item => item.GetString() ?? string.Empty));
 
         static void AssertHeader(JsonElement operation, string status, string name) =>
             Assert.True(operation.GetProperty("responses").GetProperty(status).GetProperty("headers").TryGetProperty(name, out _),

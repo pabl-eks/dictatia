@@ -21,7 +21,12 @@ public interface ICustomerCommitmentReferenceChecker
     Task<bool> HasCommitmentsAsync(Guid customerId, CancellationToken cancellationToken);
 }
 
-public sealed class CustomerService(DictatiaDbContext db, ICustomerContactReferenceChecker contactReferences, ICustomerActivityReferenceChecker activityReferences, ICustomerCommitmentReferenceChecker commitmentReferences)
+public interface ICustomerPrivateNoteReferenceChecker
+{
+    Task<bool> HasPrivateNotesAsync(Guid customerId, CancellationToken cancellationToken);
+}
+
+public sealed class CustomerService(DictatiaDbContext db, ICustomerContactReferenceChecker contactReferences, ICustomerActivityReferenceChecker activityReferences, ICustomerCommitmentReferenceChecker commitmentReferences, ICustomerPrivateNoteReferenceChecker privateNoteReferences)
 {
     public async Task<(CustomerCreateResult? Result, Dictionary<string, string[]> Errors, string? ConflictCode)> CreateAsync(
         CreateCustomerCommand request,
@@ -301,6 +306,8 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
             return CustomerDeletionResult.ActivityReferenceConflict;
         if (await commitmentReferences.HasCommitmentsAsync(customerId, cancellationToken))
             return CustomerDeletionResult.CommitmentReferenceConflict;
+        if (await privateNoteReferences.HasPrivateNotesAsync(customerId, cancellationToken))
+            return CustomerDeletionResult.PrivateNoteReferenceConflict;
 
         db.CustomerDeletionAudits.Add(new CustomerDeletionAudit(
             customer.Id,
@@ -576,4 +583,5 @@ public readonly record struct CustomerDeletionResult(string? ConflictCode)
     public static CustomerDeletionResult ContactReferenceConflict => new("customer_has_contacts");
     public static CustomerDeletionResult ActivityReferenceConflict => new("customer_has_activities");
     public static CustomerDeletionResult CommitmentReferenceConflict => new("customer_has_commitments");
+    public static CustomerDeletionResult PrivateNoteReferenceConflict => new("customer_has_private_notes");
 }

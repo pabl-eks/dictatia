@@ -25,7 +25,7 @@ info:
     and runtime reconciliation. MVP-009 stages the approved planning contract
     for private `PrivateNote` capture and upload; these paths are not runtime-
     available until implementation and release review and
-    require strict owner privacy, a user-bound Bearer identity, immutable
+    require strict owner privacy, a user-bound Bearer identity, editable
     optional Customer association, 10-minute/25-MiB actual-media validation,
     scoped idempotency and private storage outside the webroot.
 servers:
@@ -3670,7 +3670,7 @@ components:
         customerId:
           type: [string, 'null']
           format: uuid
-          description: Optional immutable Customer association; null means no Customer is associated.
+          description: Optional Customer association; null means no Customer is associated. The owner may replace or clear it with PATCH.
         text:
           type: [string, 'null']
           maxLength: 20000
@@ -3710,7 +3710,7 @@ components:
     PrivateNoteCreateRequest:
       type: object
       additionalProperties: false
-      description: Staged multipart request. text and audio are both optional individually, but at least one meaningful content part is required. Audio is limited to 26,214,400 bytes and 10 minutes and is validated as MP3, WAV, M4A or WebM/Opus by actual content/container data. customerId is optional and immutable after creation.
+      description: Staged multipart request. text and audio are both optional individually, but at least one meaningful content part is required. Audio is limited to 26,214,400 bytes and 10 minutes and is validated as MP3, WAV, M4A or WebM/Opus by actual content/container data. customerId is optional and can be changed or cleared by the owner through PATCH.
       properties:
         text:
           type: [string, 'null']
@@ -3718,7 +3718,7 @@ components:
         customerId:
           type: [string, 'null']
           format: uuid
-          description: Optional immutable Customer association.
+          description: Optional Customer association.
         audio:
           type: string
           format: binary
@@ -3737,11 +3737,15 @@ components:
     PrivateNoteMergePatch:
       type: object
       additionalProperties: false
-      description: Staged RFC 7396 patch. Omitted text is preserved; text null clears text only when audio remains. customerId and audio are immutable through this patch.
+      description: Staged RFC 7396 patch. Omitted fields are preserved; text null clears text only when audio remains. customerId may be a UUID to associate or replace the Customer, or null to clear the association. Omitted customerId preserves the current association. Audio remains immutable through this patch.
       properties:
         text:
           type: [string, 'null']
           maxLength: 20000
+        customerId:
+          type: [string, 'null']
+          format: uuid
+          description: UUID associates or replaces the Customer; null clears the association; omission preserves it.
     CommitmentCategory:
       type: string
       enum: [TASK, FOLLOW_UP, DELIVERABLE, OTHER]

@@ -137,6 +137,8 @@ public static class IdentityModule
         services.AddScoped<Dictatia.Api.Commitments.Application.CommitmentService>();
         services.AddScoped<Dictatia.Api.Commitments.Application.CommitmentAssignedUserLookup>();
         services.AddScoped<Dictatia.Api.Customers.Application.ICustomerCommitmentReferenceChecker, Dictatia.Api.Commitments.Application.CommitmentReferenceChecker>();
+        services.AddScoped<Dictatia.Api.Customers.Application.ICustomerPrivateNoteReferenceChecker, Dictatia.Api.Recordings.Application.PrivateNoteReferenceChecker>();
+        services.AddScoped<Dictatia.Api.Recordings.Application.PrivateNoteService>();
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityQueryService>();
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityResponsibleUserLookup>();
         services.AddOptions<Dictatia.Api.Activities.Application.ActivitySummaryOptions>()

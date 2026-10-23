@@ -278,8 +278,8 @@ and concurrency rules.
 
 ### MVP-009 — Private note capture and upload
 
-- **Status:** READY — design and staged API contract approved; runtime not
-  implemented.
+- **Status:** IN_PROGRESS — Slice 1 implemented and validated; audio Slice 2
+  and final hardening remain pending.
 - **Plan:** [MVP-009 — Private Note Capture and Upload](MVP-009-PRIVATE-NOTES.md).
 - **Value:** Users provide private voice or text input safely without exposing
   personal notes to other workspace members.
@@ -287,7 +287,7 @@ and concurrency rules.
   aggregate that may contain text, audio or both; owner-only text/detail CRUD,
   bounded owner list, foreground MediaRecorder capture, MP3/WAV/M4A/WebM-Opus
   upload, authenticated playback/download, explicit deletion and manual text
-  fallback. Notes may have one immutable optional Customer reference; a
+  fallback. Notes may have one optional owner-editable Customer reference; a
   Customer with notes cannot be deleted (`customer_has_private_notes`).
 - **Excludes:** AI transcription/extraction/summarization, persistent AI jobs,
   automatic Activity or Commitment creation, sharing, background mobile
@@ -307,8 +307,8 @@ and concurrency rules.
   stores audio bytes or leaks notes across owner/session context.
 - **Dependencies:** MVP-008 and MVP-008.1 are DONE. Final duration,
   size/media, retention, owner, Customer-association, multipart/idempotency and
-  scope decisions are approved; runtime implementation and release review are
-  still pending.
+  scope decisions are approved. Slice 1 text-only runtime and migration are
+  implemented; audio runtime and final release review remain pending.
 - **Commit (future):** `feat(recordings): add private note capture and upload`
 
 ### MVP-010 — Persistent AI jobs with fake providers
@@ -447,4 +447,5 @@ and concurrency rules.
 | 2026-10-19 | Implemented MVP-008 Slice 2 Activity-context integration: filtered paged Commitment list, create/edit/terminal transitions with Activity-derived references, stable creation idempotency, per-resource ETags and frontend regression coverage. Slice 2 is `DONE`; workspace UX and final release review remain pending. |
 | 2026-10-19 | Implemented MVP-008 Slice 3 workspace UX and release hardening: independent navigation, server-side pagination and filters, bounded reference selectors, date handling, ETag/idempotency editing, terminal-state controls and navigation-guard regressions. Backend, PostgreSQL/Testcontainers, contract, frontend, build, format, migration and diff checks passed; MVP-008 moved to `DONE`. |
 | 2026-10-21 | Closure hardening for MVP-008/MVP-008.1: added the incremental composite Commitment Activity/Customer FK and Activity-requires-Customer CHECK with deterministic legacy-data validation, direct SQL/EF/concurrency regressions, response relationship assertions, actual Commitment dirty-state propagation, central App navigation-guard regression, duplicate Activity-search elimination and OpenAPI Merge Patch/runtime nullability alignment. Rebuilt validation passed with 108 unit, 151 PostgreSQL/Testcontainers integration, 15 contract and 118 frontend tests plus lint/build/format/EF checks. Human approval recorded closure; MVP-008 and MVP-008.1 are `DONE`. |
-| 2026-10-23 | Human approval resolved all MVP-009 design blockers: strict owner-derived privacy, user-bound Bearer requirement with app-only integration denial, immutable Customer reference and restrictive deletion, 10-minute/25-MiB MP3/WAV/M4A/WebM-Opus validation, atomic multipart creation, non-replacement audio attachment, scoped idempotency and private storage reconciliation. MVP-009 moved to `READY`; runtime implementation remains pending. |
+| 2026-10-23 | Human approval resolved all MVP-009 design blockers: strict owner-derived privacy, user-bound Bearer requirement with app-only integration denial, optional owner-editable Customer reference and restrictive deletion, 10-minute/25-MiB MP3/WAV/M4A/WebM-Opus validation, atomic multipart creation, non-replacement audio attachment, scoped idempotency and private storage reconciliation. MVP-009 moved to `READY`; runtime implementation remains pending. |
+| 2026-10-23 | Implemented and validated MVP-009 Slice 1: owner-private text notes, optional owner-editable Customer references with ETag-protected association changes, restrictive customer deletion, CSRF/ETag/idempotency controls, app-only Bearer rejection, additive PostgreSQL migration and cached PWA CRUD surface. Runtime audio paths remain deferred to Slice 2; MVP-009 stays `IN_PROGRESS`. |

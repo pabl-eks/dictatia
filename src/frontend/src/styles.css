@@ -202,6 +202,16 @@ button:disabled { cursor: wait; opacity: .65; }
 .contact-readonly-grid { row-gap: .6rem; }
 .contact-readonly-grid h4, .contact-readonly-grid p { margin: 0; line-height: 1.35; }
 .contact-readonly-grid + .record-actions { margin-top: .7rem; }
+.private-note-list { display: grid; gap: .75rem; margin: 1rem 0; padding: 0; list-style: none; }
+.private-note-card { display: grid; gap: .55rem; }
+.private-note-card p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.private-note-card small { color: #9db0bd; }
+.private-note-form { min-height: 100%; grid-template-rows: minmax(0, 1fr) auto; }
+.private-note-form fieldset { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 1rem; min-height: 0; }
+.private-note-form fieldset > label { min-height: 0; }
+.private-note-form textarea { height: 100%; min-height: 12rem; resize: vertical; }
+.entity-form-dialog.private-note-dialog { width: min(100%, 109.2rem); max-width: 109.2rem; min-height: min(90vh, 64rem); }
+.private-note-dialog .entity-form-dialog-body { display: grid; grid-template-rows: minmax(0, 1fr); }
 .activity-timeline-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; align-items: start; }
 .activity-section { display: grid; gap: .75rem; min-width: 0; }
 .activity-section .section-heading { margin-bottom: 0; }
@@ -393,6 +403,7 @@ button:disabled { cursor: wait; opacity: .65; }
   .customer-detail-actions button { width: 100%; }
   .entity-form-dialog-overlay { place-items: stretch; padding: .5rem; }
   .entity-form-dialog { width: 100%; max-height: calc(100dvh - 1rem); border-radius: .7rem; }
+  .entity-form-dialog.private-note-dialog { min-height: 0; }
   .activity-form-dialog { min-height: 0; }
   .entity-form-dialog-header, .entity-form-dialog-body, .entity-form-dialog-footer { padding-inline: 1rem; }
   .entity-form-dialog-body > form > .record-actions { margin-inline: -1rem; padding-inline: 1rem; }

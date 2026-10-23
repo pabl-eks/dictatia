@@ -1,21 +1,23 @@
 # MVP-009 — Private Note Capture and Upload
 
-**Status:** `READY — design and staged API contract approved; runtime not implemented`
+**Status:** `IN_PROGRESS — Slice 1 implemented and validated; Slices 2-3 pending`
 **Scope:** MVP-009 only
 **Depends on:** MVP-008 and MVP-008.1 (`DONE`)
 **Owner module:** Recordings, with a narrow Customers application contract
 **Date:** 2026-10-23
 
-This document is the approved planning baseline for the private-note
-increment. The product, security and API decisions below are final for
-MVP-009. The OpenAPI paths remain staged and are not runtime-available until
-implementation, migration, security and release validation are complete.
-This task changes no executable code, migration, dependency or deployment
-configuration.
+This document is the approved planning baseline and implementation record for
+the private-note increment. The product, security and API decisions below are
+final for MVP-009. Slice 1 now provides the text-only runtime foundation;
+audio paths remain staged and are not runtime-available until Slice 2 and the
+final release review. MVP-009 itself remains in progress. This implementation
+adds only the approved Recordings runtime, additive migration and cached PWA
+surface; it does not change dependencies or deployment configuration.
 
 ## 1. Governance and repository evidence
 
-- The checked-out branch is `main`; the current baseline is `00ebfdf`.
+- The implementation branch is `feature/mvp-009`; the approved design baseline
+  is recorded in the preceding documentation commit.
 - MVP-008 and MVP-008.1 are complete.
 - The existing frontend server-state cache is the only cache used by this
   increment. Private-note keys must include the workspace/session and owner
@@ -23,8 +25,8 @@ configuration.
 - The explicit product-owner approval dated 2026-10-23 resolves the design
   blockers recorded in the earlier planning baseline and moves MVP-009 to
   `READY`.
-- Runtime implementation requires one focused feature branch created after
-  the documentation consolidation. No runtime work starts in this task.
+- Slice 1 implementation is confined to the Recordings vertical slice and its
+  additive migration; no audio storage, provider or AI work is included.
 
 ## 2. Approved domain, privacy and security decisions
 
@@ -53,12 +55,13 @@ provides the required user identity.
 
 ### D-02 — Customer association
 
-A note may reference one Customer or no Customer. The reference is immutable
-after creation, must belong to the singleton active workspace and must be
-accessible to the authenticated owner. Recordings calls the narrow Customers
-application contract; it does not access another module's DbSet. The
-association is not an authorization boundary and no Activity or Commitment
-association is introduced.
+A note may reference one Customer or no Customer. The owner may associate,
+replace or clear the reference through the existing ETag-protected PATCH;
+omitting `customerId` preserves it and explicit `null` clears it. Every target
+must belong to the singleton active workspace and be accessible through the
+narrow Customers application contract. Recordings does not access another
+module's DbSet. The association is not an authorization boundary and no
+Activity or Commitment association is introduced.
 
 Customer deletion is restrictive: a Customer with a PrivateNote reference
 cannot be physically deleted. The existing customer delete operation returns
@@ -107,7 +110,7 @@ successful result, so a safe retry can complete after cleanup.
 
 ## 3. Persistence and storage consistency
 
-PostgreSQL stores note metadata, owner user ID, optional immutable Customer ID,
+PostgreSQL stores note metadata, owner user ID, optional mutable Customer ID,
 text, audio metadata, timestamps, concurrency token and an opaque storage
 reference. The Customer foreign key is restrictive/no-action. Physical audio
 paths and storage keys never cross the API boundary.
@@ -139,7 +142,7 @@ consistency protocol, not a distributed transaction, event bus or dedicated
 worker. Historical backup copies may retain deleted bytes until the
 deployment's normal backup retention expires.
 
-## 4. Approved API surface (staged, not runtime)
+## 4. Approved API surface (Slice 1 text runtime; audio staged)
 
 Only these OpenAPI 3.1 paths are approved:
 
@@ -161,11 +164,17 @@ stable ordering by `createdAtUtc` descending then UUID. Responses expose only
 safe note/audio metadata; binary playback is authenticated inline output with
 server-selected content type and no path disclosure.
 
+The RFC 7396 PATCH accepts `customerId` as an optional association member:
+omission preserves the current value, a UUID replaces it and explicit `null`
+clears it. The owner must supply the current ETag, and a customer reference is
+validated before the note mutation is committed.
+
 Problem Details use stable codes for validation, unsupported/invalid media,
 `private_note_empty`, `private_note_audio_exists`, `customer_has_private_notes`,
 `idempotency_conflict`, stale/missing ETags and retryable storage failure.
-Unimplemented paths are explicitly marked planning-only in the contract and
-must not appear in runtime OpenAPI until implementation is complete.
+The Slice 1 runtime exposes the collection and note-detail text operations
+only. The audio subresource paths remain staged in the authoritative contract
+and do not appear in runtime OpenAPI until Slice 2 implementation.
 
 ## 5. Frontend and cache boundary
 
@@ -191,7 +200,7 @@ fallback states. It does not add a form framework or navigation system.
    note. Admin role alone and app-only Bearer credentials cannot bypass this.
 3. Cookie mutations require CSRF; user-bound Bearer scopes are independent;
    missing user identity is denied generically.
-4. Customer references are optional, immutable, workspace-valid and
+4. Customer references are optional, owner-editable, workspace-valid and
    restrictive; customer deletion returns `409 customer_has_private_notes`.
 5. Actual media content, decoded duration and byte size are validated against
    10 minutes and 26,214,400 bytes for MP3, WAV, M4A and WebM/Opus.
@@ -209,14 +218,39 @@ fallback states. It does not add a form framework or navigation system.
 11. PostgreSQL/Testcontainers, contract, security, frontend and migration
     tests cover the negative cases, and existing CRM behavior remains green.
 
-## 7. Implementation slices (authorized increment, not started)
+## 7. Implementation slices (authorized increment; Slice 1 complete)
 
-### Slice 1 — Private Notes foundation
+### Slice 1 — Private Notes foundation — DONE
 
 Implement the Recordings domain, additive persistence, owner authorization,
 Customer contract, text-only CRUD/list/detail, idempotency and the basic
 cached PWA surface. Verify user-bound Bearer rejection, cookie CSRF, ETags,
 restrictive Customer deletion and cross-owner isolation.
+
+Slice 1 is implemented and validated. Its focused validation covers the
+editable association; the runtime includes only text-only
+multipart creation, list/detail, text PATCH and note DELETE. Audio capture,
+storage and playback remain outside this slice.
+
+#### Slice 1 validation evidence
+
+- `dotnet build Dictatia.slnx --no-restore` passed with zero warnings/errors.
+- PostgreSQL/Testcontainers `PrivateNoteIntegrationTests`: 5/5 passed,
+  including migration, owner isolation, active-membership denial, app-only
+  Bearer rejection, Customer deletion restriction, association clearing and
+  replacement, ETag rotation and concurrent writers. The final full
+  integration suite passed 156/156; an earlier run exposed a transient
+  Activities cursor assertion that passed on the final rerun and is unrelated
+  to this refinement.
+- Unit tests: 111/111 passed. Contract tests: 16/16 passed.
+- Runtime OpenAPI integration validation passed for the five text operations,
+  security alternatives, query/header metadata, ETags, response schema bounds
+  and deferred audio paths.
+- Frontend Vitest: 9 files, 135 tests passed; TypeScript lint and production
+  build passed.
+- `dotnet ef migrations has-pending-model-changes` and `git diff --check`
+  passed. Redocly CLI was not available in the environment; repository
+  contract tests and the runtime OpenAPI test were used instead.
 
 ### Slice 2 — Audio capture and storage
 
@@ -236,8 +270,8 @@ required before MVP-009 can move to `DONE`.
 
 The product decisions, module ownership, API operations, authorization,
 privacy, persistence, media, deletion, idempotency and test expectations are
-approved. MVP-009 therefore satisfies the repository Definition of Ready and
-is `READY`.
+approved. MVP-009 satisfied the repository Definition of Ready and remains
+`IN_PROGRESS` while Slice 1 is complete and Slices 2-3 remain pending.
 
 The following are implementation acceptance prerequisites, not unresolved
 product decisions:
@@ -250,8 +284,8 @@ product decisions:
 - application-level orphan reconciliation must be bounded, observable and
   safe across restart/restore without becoming a new worker subsystem.
 
-No runtime endpoint, migration, dependency, Compose change or frontend
-implementation is claimed by this planning task. MVP-010 durable AI jobs,
+Slice 1 runtime endpoints, migration and frontend surface are implemented;
+audio runtime, storage and playback remain unimplemented. MVP-010 durable AI jobs,
 MVP-011 provider integration and MVP-012 draft confirmation remain future
 increments and are not authorized by MVP-009.
 

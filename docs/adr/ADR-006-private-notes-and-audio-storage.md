@@ -15,7 +15,7 @@ that are intentionally not ASP.NET Identity users.
 ## Decision
 
 Keep `PrivateNote` as the primary aggregate owned by Recordings. Each note has
-one owner derived from an authenticated user identity, optional immutable
+one owner derived from an authenticated user identity, optional editable
 Customer association, optional trimmed text and optional associated audio. At
 least one meaningful content type is required. Activities, Commitments and
 sharing are outside MVP-009. Admin role alone never bypasses ownership.
@@ -30,9 +30,11 @@ authorization are checked for every operation, with generic unauthorized/not-
 found behavior.
 
 The optional Customer reference is validated through a narrow Customers
-application contract and is immutable. The restrictive Customer reference
-means customer deletion returns `409 customer_has_private_notes` while notes
-remain unchanged. The association never grants another user access.
+application contract and is owner-editable through ETag-protected PATCH. The
+restrictive Customer reference means customer deletion returns
+`409 customer_has_private_notes` while notes remain unchanged. The association
+never grants another user access. RFC 7396 PATCH distinguishes omitted
+`customerId` (preserve), a UUID (replace) and `null` (clear).
 
 Audio is accepted only as MP3, WAV, M4A or WebM/Opus after actual
 content/container and decoded-duration validation. The hard limits are 10
@@ -48,7 +50,7 @@ audio mutations require strong `If-Match`.
 
 Audio bytes are stored outside the webroot in the existing private persistent
 Compose volume under opaque unpredictable keys. PostgreSQL stores ownership,
-text, audio metadata, the immutable Customer reference, timestamps, the
+text, audio metadata, the owner-editable Customer reference, timestamps, the
 concurrency token and an opaque storage reference. The application streams to
 a private temporary file, validates it, atomically moves it to a final key,
 then commits metadata. Failed metadata commits remove the final file; failed

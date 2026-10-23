@@ -34,6 +34,8 @@ public static class IntegrationPermissions
     public const string ActivitiesWrite = "activities.write";
     public const string CommitmentsRead = "commitments.read";
     public const string CommitmentsWrite = "commitments.write";
+    public const string PrivateNotesRead = "private-notes.read";
+    public const string PrivateNotesWrite = "private-notes.write";
 }
 
 public static class IntegrationAuthorizationPolicies

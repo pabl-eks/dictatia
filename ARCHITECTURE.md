@@ -248,7 +248,7 @@ Activity selectors use the existing Activities application contract with a
 bounded `q` search and protected cursor filter binding; no module reaches into
 another module's DbSet and no new persistence is introduced.
 
-### MVP-009 private notes (approved planning baseline; runtime not implemented)
+### MVP-009 private notes (Slice 1 implemented; audio runtime pending)
 
 MVP-009 keeps private note ownership in the Recordings module rather than
 introducing a parallel Notes module. `PrivateNote` is the primary aggregate and
@@ -256,13 +256,15 @@ may contain text, optional associated audio or both; its owner is an
 authenticated user identity, never a client-supplied actor. Every query and
 mutation checks active membership and the owner, so an Admin cannot bypass
 another user's privacy. A narrow Customers application contract validates an
-optional immutable Customer reference; a Customer with a note is protected by
+optional owner-editable Customer reference; a Customer with a note is protected by
 the `customer_has_private_notes` conflict and no Activity or Commitment
 relationship is added.
 
-PostgreSQL stores bounded metadata, text, ownership, audio metadata and an
-opaque storage reference. Audio bytes live outside the webroot in a persistent
-Compose volume, with streamed temporary uploads, actual-container validation,
+Slice 1 PostgreSQL stores bounded text metadata, ownership, optional Customer
+association and an opaque concurrency token. Audio metadata, storage and
+binary handling remain deferred to Slice 2. The Slice 1 migration is additive
+and uses restrictive Customer and owner references. Slice 2 will keep audio
+bytes outside the webroot in a persistent Compose volume, with streamed temporary uploads, actual-container validation,
 atomic move/metadata commit and bounded reconciliation of failures. Physical
 paths and storage keys never appear in the API. Active deletion covers
 metadata and bytes, while operator backup retention is documented separately.
@@ -277,7 +279,9 @@ non-replacement audio subresource, seven-day idempotency, 10-minute/25-MiB
 limits and MP3/WAV/M4A/WebM-Opus validation are staged only. The PWA reuses the
 existing server-state cache with owner/session/query-key isolation and
 background revalidation; audio binaries are never put in that cache or browser
-storage. ADR-006 records the accepted design; runtime paths remain pending.
+storage. ADR-006 records the accepted design. Slice 1 text CRUD/list/detail
+paths are runtime available; audio paths remain staged and unavailable until
+Slice 2.
 
 All entity creation and editing forms use the shared `EntityFormDialog` pattern
 unless an explicit architectural exception is documented. The dialog provides

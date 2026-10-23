@@ -107,16 +107,17 @@ plus customer-scoped server-side Activity discovery for global creation. The
 MVP-008 model, security and lifecycle remain unchanged. No subsequent
 increment is authorized automatically by this completion.
 
-MVP-009 — Private Note Capture and Upload is the next candidate but remains
-`READY`: its final design and staged API contract are approved, but runtime
-paths are not available. Its planning baseline treats `PrivateNote` as the primary
-The explicit approval makes this the next authorized increment; implementation
-is still pending and must start on its dedicated feature branch.
+MVP-009 — Private Note Capture and Upload is `IN_PROGRESS`: its final design
+and staged API contract are approved, and Slice 1 provides the owner-private
+text-note runtime foundation. Audio runtime paths are not available until
+Slice 2. Its planning baseline treats `PrivateNote` as the primary
 Recordings-module resource: a note is private to its owner and may contain text,
 audio or both, with foreground capture, supported upload, authenticated
-playback and manual text fallback. The approved staged OpenAPI contract is not runtime-
-available. Final decisions set 10-minute/25-MiB actual-media validation,
-MP3/WAV/M4A/WebM-Opus support, immutable Customer association, owner-scoped
+playback and manual text fallback. The approved audio OpenAPI paths remain
+staged and are not runtime-available in Slice 1. Slice 1 is implemented on the
+dedicated feature branch; the remaining audio and hardening work is not
+authorized automatically. Final decisions set 10-minute/25-MiB actual-media validation,
+MP3/WAV/M4A/WebM-Opus support, owner-editable Customer association, owner-scoped
 idempotency and restrictive Customer deletion. App-only technical Bearer
 credentials remain denied; a future Bearer request must carry a verifiable user
 identity. MVP-010 persistent AI jobs, MVP-011 provider integration

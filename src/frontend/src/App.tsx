@@ -2,6 +2,7 @@ import { Fragment, FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, 
 import { NavigationIcon, type NavigationIconName } from './icons'
 import { ActivityTimelinePage } from './Activities'
 import { CommitmentsWorkspace } from './CommitmentsWorkspace'
+import { PrivateNotesPage } from './PrivateNotes'
 import { ConfirmationDialog, type ConfirmationDialogConfig } from './ConfirmationDialog'
 import { EntityFormDialog } from './EntityFormDialog'
 import { SearchableSelect } from './SearchableSelect'
@@ -38,6 +39,9 @@ const COMMITMENT_EDITING_REASON = 'Finish the commitment operation or discard th
 const COMMITMENT_EDITING_DESCRIPTION = 'Finish editing the commitment to continue.'
 const CUSTOMER_EDITING_TITLE = 'Discard unsaved customer changes?'
 const CUSTOMER_EDITING_DESCRIPTION = 'Finish editing the customer to continue.'
+const PRIVATE_NOTE_EDITING_TITLE = 'Discard unsaved private note changes?'
+const PRIVATE_NOTE_EDITING_REASON = 'Finish editing the private note to continue.'
+const PRIVATE_NOTE_EDITING_DESCRIPTION = 'Finish editing the private note to continue.'
 const WITHOUT_GROUP_FILTER = '__without_group__'
 const DETAIL_PAGE_SIZE = 10
 
@@ -75,6 +79,10 @@ function isCommitmentsPath(path: string) {
   return getPathWithoutQuery(path) === '/commitments'
 }
 
+function isPrivateNotesPath(path: string) {
+  return getPathWithoutQuery(path) === '/private-notes'
+}
+
 function authenticatedNotificationContext(path: string) {
   const route = getPathWithoutQuery(path)
   const customerId = customerIdFromPath(path)
@@ -83,6 +91,7 @@ function authenticatedNotificationContext(path: string) {
   if (route === '/customers') return 'customers:list'
   if (route === '/activities') return 'activities:global'
   if (route === '/commitments') return 'commitments:workspace'
+  if (route === '/private-notes') return 'private-notes:workspace'
   const adminSection = adminSectionFromPath(path)
   if (adminSection) return `admin:${adminSection}`
   return route
@@ -148,6 +157,8 @@ export default function App() {
   const [activityOperationPending, setActivityOperationPending] = useState(false)
   const [commitmentEditing, setCommitmentEditing] = useState(false)
   const [commitmentOperationPending, setCommitmentOperationPending] = useState(false)
+  const [privateNoteEditing, setPrivateNoteEditing] = useState(false)
+  const [privateNoteOperationPending, setPrivateNoteOperationPending] = useState(false)
   const [creationLock, setCreationLock] = useState(false)
   const [pendingNavigation, setPendingNavigation] = useState<{ path: string; replace: boolean; returnFocus: HTMLElement | null } | null>(null)
   const [navigationWarning, setNavigationWarning] = useState<string | null>(null)
@@ -163,6 +174,8 @@ export default function App() {
   const activityOperationPendingRef = useRef(activityOperationPending)
   const commitmentEditingRef = useRef(commitmentEditing)
   const commitmentOperationPendingRef = useRef(commitmentOperationPending)
+  const privateNoteEditingRef = useRef(privateNoteEditing)
+  const privateNoteOperationPendingRef = useRef(privateNoteOperationPending)
   const creationLockRef = useRef(creationLock)
   const pendingNavigationRef = useRef<{ path: string; replace: boolean; returnFocus: HTMLElement | null } | null>(null)
   const previousNotificationContext = useRef<string | null>(null)
@@ -177,6 +190,8 @@ export default function App() {
   activityOperationPendingRef.current = activityOperationPending
   commitmentEditingRef.current = commitmentEditing
   commitmentOperationPendingRef.current = commitmentOperationPending
+  privateNoteEditingRef.current = privateNoteEditing
+  privateNoteOperationPendingRef.current = privateNoteOperationPending
   creationLockRef.current = creationLock
 
   const setCreationLockImmediate = useCallback((locked: boolean) => {
@@ -232,6 +247,18 @@ export default function App() {
     }
     if (commitmentOperationPendingRef.current) {
       setNavigationWarning(COMMITMENT_EDITING_REASON)
+      return false
+    }
+    if (privateNoteOperationPendingRef.current) {
+      setNavigationWarning(PRIVATE_NOTE_EDITING_REASON)
+      return false
+    }
+    if (privateNoteEditingRef.current) {
+      if (pendingNavigationRef.current) return false
+      const activeElement = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      const next = { path, replace, returnFocus: activeElement }
+      pendingNavigationRef.current = next
+      setPendingNavigation(next)
       return false
     }
     if (commitmentEditingRef.current) {
@@ -311,6 +338,20 @@ export default function App() {
         setNavigationWarning(COMMITMENT_EDITING_REASON)
         return
       }
+      if (privateNoteOperationPendingRef.current) {
+        window.history.pushState({}, '', locationPathRef.current)
+        setNavigationWarning(PRIVATE_NOTE_EDITING_REASON)
+        return
+      }
+      if (privateNoteEditingRef.current) {
+        window.history.pushState({}, '', locationPathRef.current)
+        if (!pendingNavigationRef.current) {
+          const next = { path: nextPath, replace: false, returnFocus: null }
+          pendingNavigationRef.current = next
+          setPendingNavigation(next)
+        }
+        return
+      }
       if (commitmentEditingRef.current) {
         window.history.pushState({}, '', locationPathRef.current)
         if (!pendingNavigationRef.current) {
@@ -345,7 +386,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (!addressEditing && !generalEditing && !commercialGroupEditing && !commercialGroupOperationPending && !activityEditing && !activityOperationPending && !commitmentEditing && !commitmentOperationPending && !creationLock) {
+    if (!addressEditing && !generalEditing && !commercialGroupEditing && !commercialGroupOperationPending && !activityEditing && !activityOperationPending && !commitmentEditing && !commitmentOperationPending && !privateNoteEditing && !privateNoteOperationPending && !creationLock) {
       setNavigationWarning(null)
       return
     }
@@ -355,7 +396,7 @@ export default function App() {
     }
     window.addEventListener('beforeunload', handleBeforeUnload)
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
-  }, [addressEditing, generalEditing, commercialGroupEditing, commercialGroupOperationPending, activityEditing, commitmentEditing, commitmentOperationPending, creationLock])
+  }, [addressEditing, generalEditing, commercialGroupEditing, commercialGroupOperationPending, activityEditing, commitmentEditing, commitmentOperationPending, privateNoteEditing, privateNoteOperationPending, creationLock])
 
   const confirmPendingNavigation = useCallback(() => {
     const next = pendingNavigation
@@ -366,6 +407,7 @@ export default function App() {
     setCommercialGroupEditing(false)
     setActivityEditing(false)
     setCommitmentEditing(false)
+    setPrivateNoteEditing(false)
     navigate(next.path, next.replace)
   }, [navigate, pendingNavigation])
 
@@ -429,7 +471,7 @@ export default function App() {
       return
     }
     if (path === '/' && window.location.pathname !== '/') return
-    if (path === '/' || (!isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && adminSectionFromPath(locationPath) === null)) {
+    if (path === '/' || (!isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && !isPrivateNotesPath(locationPath) && adminSectionFromPath(locationPath) === null)) {
       navigate(defaultPathForUser(user), true)
     }
   }, [locationPath, navigate, screen, user])
@@ -805,24 +847,26 @@ export default function App() {
     if (screen === 'change-password') return <ChangePasswordForm onSubmit={submitPasswordChange} error={error} onBack={() => setScreen('authenticated')} />
 
     const adminSection = adminSectionFromPath(locationPath) ?? 'invitations'
-    const navigationBlocked = creationLock || addressEditing || commercialGroupOperationPending || activityOperationPending || commitmentOperationPending
+    const navigationBlocked = creationLock || addressEditing || commercialGroupOperationPending || activityOperationPending || commitmentOperationPending || privateNoteOperationPending
     const navigationBlockedReason = activityOperationPending
       ? ACTIVITY_EDITING_REASON
       : commitmentOperationPending ? COMMITMENT_EDITING_REASON
+      : privateNoteOperationPending ? PRIVATE_NOTE_EDITING_REASON
       : commercialGroupOperationPending ? COMMERCIAL_GROUP_EDITING_REASON : commercialGroupEditing ? COMMERCIAL_GROUP_EDITING_REASON : ADDRESS_EDITING_REASON
-    return <ApplicationShell user={user as User} path={locationPath} mobileOpen={mobileNavigationOpen} collapsed={sidebarCollapsed} navigationBlocked={navigationBlocked} navigationBlockedReason={navigationBlockedReason} onToggleMobile={() => setMobileNavigationOpen(value => !value)} onToggleCollapsed={() => setSidebarCollapsed(value => !value)} onNavigate={guardedNavigate} onChangePassword={() => { if (!creationLockRef.current && !addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current && !commercialGroupOperationPendingRef.current && !activityEditingRef.current && !commitmentEditingRef.current && !commitmentOperationPendingRef.current) setScreen('change-password') }} onLogout={() => { if (!creationLockRef.current && !addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current && !commercialGroupOperationPendingRef.current && !activityEditingRef.current && !commitmentEditingRef.current && !commitmentOperationPendingRef.current) void logout() }}>
+    return <ApplicationShell user={user as User} path={locationPath} mobileOpen={mobileNavigationOpen} collapsed={sidebarCollapsed} navigationBlocked={navigationBlocked} navigationBlockedReason={navigationBlockedReason} onToggleMobile={() => setMobileNavigationOpen(value => !value)} onToggleCollapsed={() => setSidebarCollapsed(value => !value)} onNavigate={guardedNavigate} onChangePassword={() => { if (!creationLockRef.current && !addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current && !commercialGroupOperationPendingRef.current && !activityEditingRef.current && !commitmentEditingRef.current && !commitmentOperationPendingRef.current && !privateNoteEditingRef.current && !privateNoteOperationPendingRef.current) setScreen('change-password') }} onLogout={() => { if (!creationLockRef.current && !addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current && !commercialGroupOperationPendingRef.current && !activityEditingRef.current && !commitmentEditingRef.current && !commitmentOperationPendingRef.current && !privateNoteEditingRef.current && !privateNoteOperationPendingRef.current) void logout() }}>
       <div className="workspace-heading"><p className="eyebrow">Shared workspace</p><h1 id="title">Welcome, {user?.displayName}</h1><p className="lead">You are signed in as {user?.role}.</p></div>
       {message && <p role="status" className="feedback success-feedback">{message}</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{navigationWarning && <p role="status" className="feedback warning-feedback">{navigationWarning}</p>}
       {isCustomerPath(locationPath) && <CustomerArea locationPath={locationPath} navigate={guardedNavigate} forceNavigate={navigate} readProblem={readProblem} role={user!.role} creationLock={creationLock} activityOperationPending={activityOperationPending} commitmentEditing={commitmentEditing} commitmentOperationPending={commitmentOperationPending} onAddressEditingChange={setAddressEditing} onGeneralEditingChange={setGeneralEditing} onActivityEditingChange={setActivityEditing} onActivityOperationPendingChange={setActivityOperationPending} onCommitmentEditingChange={setCommitmentEditing} onCommitmentOperationPendingChange={setCommitmentOperationPending} onCreationLockChange={setCreationLockImmediate} currentUserId={user!.id} />}
       {isActivitiesPath(locationPath) && <ActivityTimelinePage scope="global" groupId={new URLSearchParams(locationPath.split('?')[1] ?? '').get('commercialGroupId') ?? undefined} currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setActivityEditing} onOperationPendingChange={setActivityOperationPending} onCreationLockChange={setCreationLockImmediate} />}
       {isCommitmentsPath(locationPath) && <CommitmentsWorkspace currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setCommitmentEditing} onOperationPendingChange={setCommitmentOperationPending} navigate={guardedNavigate} />}
       {isCommercialGroupsPath(locationPath) && <CommercialGroupsPage currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setCommercialGroupEditing} onOperationPendingChange={setCommercialGroupOperationPending} navigate={guardedNavigate} onCreationLockChange={setCreationLockImmediate} />}
+      {isPrivateNotesPath(locationPath) && <PrivateNotesPage currentUserId={user!.id} readProblem={readProblem} onEditingChange={setPrivateNoteEditing} onOperationPendingChange={setPrivateNoteOperationPending} onCreationLockChange={setCreationLockImmediate} />}
       {user?.role === 'ADMIN' && adminSectionFromPath(locationPath) !== null && <AdminPanel section={adminSection} invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} />}
-      {!isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>Choose a workspace area</h2><p className="page-description">Use the navigation to open Customers, Activities, Commitments or Commercial Groups{user?.role === 'ADMIN' ? ' or an administration page' : ''}.</p></section>}
+      {!isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && !isPrivateNotesPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>Choose a workspace area</h2><p className="page-description">Use the navigation to open Customers, Activities, Commitments, Commercial Groups or Private Notes{user?.role === 'ADMIN' ? ' or an administration page' : ''}.</p></section>}
     </ApplicationShell>
   }
 
-  return <>{renderContent()}{pendingNavigation && <ConfirmationDialog title={commitmentEditing ? COMMITMENT_EDITING_TITLE : activityEditing ? ACTIVITY_EDITING_TITLE : commercialGroupEditing ? COMMERCIAL_GROUP_EDITING_TITLE : CUSTOMER_EDITING_TITLE} description={commitmentEditing ? COMMITMENT_EDITING_DESCRIPTION : activityEditing ? ACTIVITY_EDITING_DESCRIPTION : commercialGroupEditing ? COMMERCIAL_GROUP_EDITING_DESCRIPTION : CUSTOMER_EDITING_DESCRIPTION} confirmLabel="Discard changes" returnFocus={pendingNavigation.returnFocus} onCancel={() => { pendingNavigationRef.current = null; setPendingNavigation(null) }} onConfirm={confirmPendingNavigation} />}{emailSendingMessage && <EmailSendingOverlay message={emailSendingMessage} />}{secretResponse && <IntegrationSecretModal result={secretResponse} onClose={() => setSecretResponse(null)} />}</>
+  return <>{renderContent()}{pendingNavigation && <ConfirmationDialog title={privateNoteEditing ? PRIVATE_NOTE_EDITING_TITLE : commitmentEditing ? COMMITMENT_EDITING_TITLE : activityEditing ? ACTIVITY_EDITING_TITLE : commercialGroupEditing ? COMMERCIAL_GROUP_EDITING_TITLE : CUSTOMER_EDITING_TITLE} description={privateNoteEditing ? PRIVATE_NOTE_EDITING_DESCRIPTION : commitmentEditing ? COMMITMENT_EDITING_DESCRIPTION : activityEditing ? ACTIVITY_EDITING_DESCRIPTION : commercialGroupEditing ? COMMERCIAL_GROUP_EDITING_DESCRIPTION : CUSTOMER_EDITING_DESCRIPTION} confirmLabel="Discard changes" returnFocus={pendingNavigation.returnFocus} onCancel={() => { pendingNavigationRef.current = null; setPendingNavigation(null) }} onConfirm={confirmPendingNavigation} />}{emailSendingMessage && <EmailSendingOverlay message={emailSendingMessage} />}{secretResponse && <IntegrationSecretModal result={secretResponse} onClose={() => setSecretResponse(null)} />}</>
 }
 
 function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked, navigationBlockedReason, onToggleMobile, onToggleCollapsed, onNavigate, onChangePassword, onLogout, children }: {
@@ -845,6 +889,7 @@ function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked
   const commercialGroupsActive = activePath === '/commercial-groups'
   const activitiesActive = activePath === '/activities'
   const commitmentsActive = activePath === '/commitments'
+  const privateNotesActive = activePath === '/private-notes'
   const adminSection = adminSectionFromPath(path)
   const navigationProps = navigationBlocked ? { title: navigationBlockedReason, 'aria-describedby': ADDRESS_EDITING_HELP_ID } : {}
   const navButton = (label: string, target: string, active: boolean, icon: NavigationIconName) => <button type="button" className={`nav-item${active ? ' active' : ''}`} aria-label={label} title={label} aria-current={active ? 'page' : undefined} disabled={navigationBlocked} {...navigationProps} onClick={() => onNavigate(target)}><NavigationIcon name={icon} /><span className="nav-item-label">{label}</span></button>
@@ -857,6 +902,7 @@ function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked
         {navButton('Commercial Groups', '/commercial-groups', commercialGroupsActive, 'network')}
         {navButton('Activities', '/activities', activitiesActive, 'calendar-clock')}
         {navButton('Commitments', '/commitments', commitmentsActive, 'clipboard-check')}
+        {navButton('Private Notes', '/private-notes', privateNotesActive, 'file-text')}
         {isAdmin && <>
           <p className="nav-label admin-nav-label">Administration</p>
           {navButton('Users', '/admin/users', adminSection === 'users', 'user-cog')}
