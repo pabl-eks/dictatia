@@ -1,4 +1,4 @@
-import { FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { NavigationIcon, type NavigationIconName } from './icons'
 import { ActivityTimelinePage } from './Activities'
 import { CommitmentsWorkspace } from './CommitmentsWorkspace'
@@ -1240,6 +1240,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
   const groupCatalogRequestId = useRef(0)
   const commercialGroupFilterRequestId = useRef(0)
   const commercialGroupFilterAbort = useRef<AbortController | null>(null)
+  const customerListRequestId = useRef(0)
   const customerLoadRequestId = useRef(0)
   const contactsRequestId = useRef(0)
   const selectedCustomerRef = useRef<Customer | null>(null)
@@ -1451,6 +1452,15 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     }
   }, [isDetail, searchParams])
 
+  const customerListStateMatchesRoute = isList
+    && query === (searchParams.get('q') ?? '')
+    && locality === (searchParams.get('locality') ?? '')
+    && countryCode === (searchParams.get('countryCode') ?? '')
+    && activeFilter === (searchParams.get('isActive') ?? '')
+    && groupFilter === (searchParams.get('withoutGroup') === 'true' ? WITHOUT_GROUP_FILTER : searchParams.get('groupId') ?? '')
+    && sort === (searchParams.get('sort') ?? 'legalName')
+    && page === Math.max(1, Number(searchParams.get('page') ?? '1') || 1)
+
   useEffect(() => {
     const customerRoute = isList || isCreate || isDetail
     if (!customerRoute) return
@@ -1495,7 +1505,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
 
     void loadGroupCatalog()
     return () => { groupCatalogRequestId.current += 1 }
-  }, [isList, isCreate, isDetail, groupCatalogReload])
+  }, [cacheContext, isList, isCreate, isDetail, groupCatalogReload])
 
   const csrf = async () => {
     const response = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
@@ -1503,10 +1513,23 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     return (await response.json() as { token: string }).token
   }
 
+  const customerListKey = () => queryKey(cacheContext, 'customers:list', { page, pageSize: 25, q: query.trim(), locality: locality.trim(), countryCode, isActive: activeFilter, groupId: groupFilter, sort, direction: 'asc' })
+
+  const hydrateCustomerList = () => {
+    const cached = serverStateCache.getState<{ items: CustomerListItem[]; total: number }>(customerListKey())
+    if (!cached.data) return false
+    setItems(cached.data.items)
+    setTotal(cached.data.total)
+    setLoading(false)
+    setError(null)
+    return true
+  }
+
   const loadList = async () => {
+    const requestId = ++customerListRequestId.current
     const key = queryKey(cacheContext, 'customers:list', { page, pageSize: 25, q: query.trim(), locality: locality.trim(), countryCode, isActive: activeFilter, groupId: groupFilter, sort, direction: 'asc' })
     const cached = serverStateCache.getState<{ items: CustomerListItem[]; total: number }>(key)
-    if (cached.data) { setItems(cached.data.items); setTotal(cached.data.total); setLoading(cached.refreshing) }
+    if (cached.data) { setItems(cached.data.items); setTotal(cached.data.total); setLoading(false) }
     else setLoading(true)
     setError(null)
     try {
@@ -1523,9 +1546,11 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
         const value = await response.json() as { items: CustomerListItem[]; total?: number; totalCount?: number }
         return { items: value.items, total: value.total ?? value.totalCount ?? 0 }
       })
+      if (requestId !== customerListRequestId.current || !isList) return
       if (result) { setItems(result.items); setTotal(result.total) }
       setLoading(false)
     } catch (reason) {
+      if (requestId !== customerListRequestId.current || !isList) return
       if (isAccessFailure(reason)) { setItems([]); setTotal(0) }
       setLoading(false); setError(reason instanceof Error ? reason.message : 'Customers could not be loaded.')
     }
@@ -1606,9 +1631,14 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
 
   useEffect(() => {
     if (!isList) return
-    const timer = window.setTimeout(() => void loadList(), 300)
-    return () => window.clearTimeout(timer)
-  }, [isList, query, locality, countryCode, activeFilter, groupFilter, sort, page, locationPath])
+    if (!customerListStateMatchesRoute) return
+    const hasCachedData = hydrateCustomerList()
+    const timer = window.setTimeout(() => void loadList(), hasCachedData ? 0 : 300)
+    return () => {
+      window.clearTimeout(timer)
+      customerListRequestId.current += 1
+    }
+  }, [cacheContext, customerListStateMatchesRoute, isList, query, locality, countryCode, activeFilter, groupFilter, sort, page, locationPath])
 
   useEffect(() => {
     if (!isDetail || !customerId) {
@@ -1624,12 +1654,12 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     contactsRequestId.current += 1
     void loadCustomer(customerId)
     return () => { customerLoadRequestId.current += 1; serverStateCache.cancel(queryKey(cacheContext, 'customer:detail', { id: customerId })) }
-  }, [customerId, isDetail])
+  }, [cacheContext, customerId, isDetail])
 
   useEffect(() => {
     if (!isDetail || !customerId || detailTab !== 'contacts' || !selected || selected.id !== customerId) return
     void loadContacts(customerId, contactsPage, contactsAppliedQuery)
-  }, [detailTab, customerId, isDetail, contactsPage, contactsAppliedQuery, selected?.id])
+  }, [cacheContext, detailTab, customerId, isDetail, contactsPage, contactsAppliedQuery, selected?.id])
 
   useEffect(() => {
     if (!isDetail || !customerId || detailTab !== 'contacts' || !selected || selected.id !== customerId) return
@@ -2130,7 +2160,7 @@ function CommercialGroupsPage({ currentUserId, role, readProblem, onEditingChang
     formDirtyRef.current = false
     setFormDirty(false)
     setDiscardConfirmationOpen(false)
-  }, [formMode, editingGroup?.id])
+  }, [formMode, editingGroup?.id, editingGroup?.name, editingGroup?.description, editingEtag])
 
   const groupFormSnapshot = (form: HTMLFormElement) => JSON.stringify({
     name: (form.elements.namedItem('name') as HTMLInputElement | null)?.value ?? '',
@@ -2143,11 +2173,17 @@ function CommercialGroupsPage({ currentUserId, role, readProblem, onEditingChang
     setFormDirty(dirty)
   }
 
+  const commercialGroupListKey = (targetPage: number, targetQuery: string) =>
+    queryKey(cacheContext, 'commercial-groups:list', { page: targetPage, pageSize: 25, query: targetQuery.trim() })
+
+  const commercialGroupDetailKey = (id: string) =>
+    queryKey(cacheContext, 'commercial-groups:detail', { id })
+
   const loadGroups = async (targetPage = page, targetQuery = query) => {
     const requestId = ++listRequestId.current
-    const key = queryKey(cacheContext, 'commercial-groups:list', { page: targetPage, pageSize: 25, query: targetQuery.trim() })
+    const key = commercialGroupListKey(targetPage, targetQuery)
     const cached = serverStateCache.getState<{ items: CommercialGroup[]; page: number; pageSize: number; total: number }>(key)
-    if (cached.data) { setItems(cached.data.items); setPage(cached.data.page); setTotal(cached.data.total); setLoading(cached.refreshing) }
+    if (cached.data) { setItems(cached.data.items); setPage(cached.data.page); setTotal(cached.data.total); setLoading(false) }
     else setLoading(true)
     setListError(null)
     try {
@@ -2177,9 +2213,22 @@ function CommercialGroupsPage({ currentUserId, role, readProblem, onEditingChang
   }
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void loadGroups(1, query), 300)
-    return () => window.clearTimeout(timer)
-  }, [query])
+    const key = commercialGroupListKey(1, query)
+    const cached = serverStateCache.getState<{ items: CommercialGroup[]; page: number; pageSize: number; total: number }>(key)
+    const hasCachedData = Boolean(cached.data)
+    if (cached.data) {
+      setItems(cached.data.items)
+      setPage(cached.data.page)
+      setTotal(cached.data.total)
+      setLoading(false)
+      setListError(null)
+    }
+    const timer = window.setTimeout(() => void loadGroups(1, query), hasCachedData ? 0 : 300)
+    return () => {
+      window.clearTimeout(timer)
+      listRequestId.current += 1
+    }
+  }, [cacheContext, query])
 
   const getCsrf = async () => {
     const response = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
@@ -2201,24 +2250,41 @@ function CommercialGroupsPage({ currentUserId, role, readProblem, onEditingChang
     if (mutation) return
     formTriggerRef.current = trigger ?? null
     const requestId = ++detailRequestId.current
+    const key = commercialGroupDetailKey(group.id)
+    const cached = serverStateCache.getState<{ group: CommercialGroup; etag: string | null }>(key)
     setFormError(null)
     setFormMode('edit')
-    setEditingGroup(null)
-    setEditingEtag(null)
-    setFormLoading(true)
+    if (cached.data) {
+      setEditingGroup(cached.data.group)
+      setEditingEtag(cached.data.etag)
+    } else {
+      setEditingGroup(null)
+      setEditingEtag(null)
+    }
+    setFormLoading(cached.data ? cached.refreshing : true)
     try {
-      const response = await fetch('/api/v1/commercial-groups/' + group.id, { credentials: 'include', cache: 'no-store' })
-      if (!response.ok) throw new Error(await readProblem(response))
-      const result = await response.json() as CommercialGroup
+      const detailPromise = serverStateCache.ensure(key, async signal => {
+        const response = await fetch('/api/v1/commercial-groups/' + group.id, { credentials: 'include', cache: 'no-store', signal })
+        if (!response.ok) throw new ServerQueryError(response.status, await readProblem(response))
+        return { group: await response.json() as CommercialGroup, etag: response.headers.get('ETag') }
+      })
+      setFormLoading(cached.data ? serverStateCache.getState<{ group: CommercialGroup; etag: string | null }>(key).refreshing : true)
+      const result = await detailPromise
       if (requestId !== detailRequestId.current) return
-      setEditingGroup(result)
-      setEditingEtag(response.headers.get('ETag'))
+      if (result) {
+        setEditingGroup(result.group)
+        setEditingEtag(result.etag)
+      }
     } catch (reason) {
       if (requestId === detailRequestId.current) {
-        setFormMode(null)
         const message = reason instanceof Error ? reason.message : 'Commercial group could not be loaded.'
-        setFormError(message)
-        setListError(message)
+        if (!cached.data || isAccessFailure(reason)) {
+          setFormMode(null)
+          setFormError(message)
+          setListError(message)
+        } else {
+          setFormError(message)
+        }
       }
     } finally {
       if (requestId === detailRequestId.current) setFormLoading(false)
@@ -2281,6 +2347,7 @@ function CommercialGroupsPage({ currentUserId, role, readProblem, onEditingChang
       setEditingEtag(null)
       createOperation.current = null
       if (isCreate) setPage(1)
+      if (!isCreate && editingGroup?.id) serverStateCache.invalidate(commercialGroupDetailKey(editingGroup.id))
       serverStateCache.invalidate(queryKey(cacheContext, 'commercial-groups:list'))
       serverStateCache.invalidate(queryKey(cacheContext, 'commercial-groups:catalog'))
       await loadGroups(nextPage, query)
@@ -2294,13 +2361,18 @@ function CommercialGroupsPage({ currentUserId, role, readProblem, onEditingChang
     setMutation('delete')
     setDeleteError(null)
     try {
-      const detailResponse = await fetch('/api/v1/commercial-groups/' + deleteTarget.id, { credentials: 'include', cache: 'no-store' })
-      if (!detailResponse.ok) { setDeleteError(await readProblem(detailResponse)); return }
-      const etag = detailResponse.headers.get('ETag')
+      const detailKey = commercialGroupDetailKey(deleteTarget.id)
+      const detail = await serverStateCache.ensure(detailKey, async signal => {
+        const response = await fetch('/api/v1/commercial-groups/' + deleteTarget.id, { credentials: 'include', cache: 'no-store', signal })
+        if (!response.ok) throw new ServerQueryError(response.status, await readProblem(response))
+        return { group: await response.json() as CommercialGroup, etag: response.headers.get('ETag') }
+      })
+      const etag = detail?.etag
       if (!etag) { setDeleteError('The group version could not be verified. Reload the list and try again.'); return }
       const response = await fetch('/api/v1/commercial-groups/' + deleteTarget.id, { method: 'DELETE', credentials: 'include', headers: { 'X-CSRF-TOKEN': await getCsrf(), 'If-Match': etag } })
       if (!response.ok) { setDeleteError(await readProblem(response)); return }
       setDeleteTarget(null)
+      serverStateCache.invalidate(commercialGroupDetailKey(deleteTarget.id))
       serverStateCache.invalidate(queryKey(cacheContext, 'commercial-groups:list'))
       serverStateCache.invalidate(queryKey(cacheContext, 'commercial-groups:catalog'))
       await loadGroups(page, query)
@@ -2314,9 +2386,9 @@ function CommercialGroupsPage({ currentUserId, role, readProblem, onEditingChang
     <div className="page-header"><div><p className="eyebrow">Workspace</p><h2 id="commercial-groups-title">Commercial Groups</h2><p className="page-description">Shared customer classifications for this workspace.</p></div><button type="button" onClick={event => openCreate(event.currentTarget)} disabled={Boolean(mutation) || formMode !== null}>New commercial group</button></div>
     {listError && <p role="alert" className="feedback error-feedback">{listError}</p>}
     <div className="customer-filters commercial-group-search"><label>Search commercial groups<input aria-label="Search commercial groups" value={query} maxLength={100} disabled={navigationBlocked} title={navigationBlocked ? COMMERCIAL_GROUP_EDITING_REASON : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined} onChange={event => { setPage(1); setQuery(event.target.value) }} /></label></div>
-     <EntityFormDialog open={formMode !== null} size="md" title={formMode === 'create' ? 'New commercial group' : 'Edit commercial group'} description="Names are unique across the shared workspace." isSubmitting={Boolean(mutation) || formLoading} returnFocus={formTriggerRef.current} onRequestClose={() => closeForm(formTriggerRef.current)}>
-       {formMode && <form className="admin-form commercial-group-form" aria-busy={formLoading || mutation === 'create' || mutation === 'edit'} onSubmit={saveGroup} onChange={event => updateFormDirty(event.currentTarget)}>{formLoading ? <p role="status">Loading commercial group…</p> : <><label>Name<input name="name" required minLength={1} maxLength={100} defaultValue={editingGroup?.name ?? ''} data-dialog-autofocus /></label><label>Description<textarea name="description" maxLength={500} defaultValue={editingGroup?.description ?? ''} /></label>{formError && <p role="alert" className="feedback error-feedback">{formError}</p>}<div className="record-actions"><button type="submit" disabled={Boolean(mutation)}>{mutation === 'create' ? 'Creating…' : mutation === 'edit' ? 'Saving…' : 'Save group'}</button><button type="button" className="secondary-button" onClick={event => closeForm(event.currentTarget)} disabled={Boolean(mutation)}>Cancel</button></div></>}</form>}
-     </EntityFormDialog>
+     <Fragment key={`${formMode}-${editingGroup?.id ?? 'new'}-${editingEtag ?? 'pending'}`}><EntityFormDialog open={formMode !== null} size="md" title={formMode === 'create' ? 'New commercial group' : 'Edit commercial group'} description="Names are unique across the shared workspace." isSubmitting={Boolean(mutation) || formLoading} returnFocus={formTriggerRef.current} onRequestClose={() => closeForm(formTriggerRef.current)}>
+       {formMode && <form className="admin-form commercial-group-form" aria-busy={formLoading || mutation === 'create' || mutation === 'edit'} onSubmit={saveGroup} onChange={event => updateFormDirty(event.currentTarget)}>{formLoading && !editingGroup ? <p role="status">Loading commercial group…</p> : <>{formLoading && editingGroup && <p role="status">Refreshing commercial group…</p>}<fieldset disabled={formLoading || Boolean(mutation)}><label>Name<input name="name" required minLength={1} maxLength={100} defaultValue={editingGroup?.name ?? ''} data-dialog-autofocus /></label><label>Description<textarea name="description" maxLength={500} defaultValue={editingGroup?.description ?? ''} /></label></fieldset>{formError && <p role="alert" className="feedback error-feedback">{formError}</p>}<div className="record-actions"><button type="submit" disabled={Boolean(mutation) || formLoading}>{mutation === 'create' ? 'Creating…' : mutation === 'edit' ? 'Saving…' : 'Save group'}</button><button type="button" className="secondary-button" onClick={event => closeForm(event.currentTarget)} disabled={Boolean(mutation) || formLoading}>Cancel</button></div></>}</form>}
+     </EntityFormDialog></Fragment>
     {loading && <p role="status">Loading commercial groups…</p>}
     {!loading && items.length === 0 && <p role="status" className="empty-state">No commercial groups found.</p>}
     {!loading && items.length > 0 && <ul className="admin-list commercial-group-list">{items.map(group => <li className="admin-list-item" key={group.id}><div className="admin-list-content"><strong>{group.name}</strong>{group.description && <p className="group-description">{group.description}</p>}</div><div className="group-actions"><button type="button" className="admin-list-action" onClick={() => navigate(`/activities?commercialGroupId=${encodeURIComponent(group.id)}`)} disabled={Boolean(mutation) || formMode !== null}>Activities</button><button type="button" className="admin-list-action" onClick={event => void openEdit(group, event.currentTarget)} disabled={Boolean(mutation) || formMode !== null}>Edit</button><button type="button" className="admin-list-action danger-action" onClick={event => { deleteTriggerRef.current = event.currentTarget; setDeleteError(null); setDeleteTarget(group) }} disabled={Boolean(mutation) || formMode !== null}>Delete</button></div></li>)}</ul>}
