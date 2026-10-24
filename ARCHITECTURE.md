@@ -248,7 +248,7 @@ Activity selectors use the existing Activities application contract with a
 bounded `q` search and protected cursor filter binding; no module reaches into
 another module's DbSet and no new persistence is introduced.
 
-### MVP-009 private notes (Slice 1 implemented; audio runtime pending)
+### MVP-009 private notes (Slices 1-2 implemented; Slice 3 hardening pending)
 
 MVP-009 keeps private note ownership in the Recordings module rather than
 introducing a parallel Notes module. `PrivateNote` is the primary aggregate and
@@ -260,14 +260,15 @@ optional owner-editable Customer reference; a Customer with a note is protected 
 the `customer_has_private_notes` conflict and no Activity or Commitment
 relationship is added.
 
-Slice 1 PostgreSQL stores bounded text metadata, ownership, optional Customer
-association and an opaque concurrency token. Audio metadata, storage and
-binary handling remain deferred to Slice 2. The Slice 1 migration is additive
-and uses restrictive Customer and owner references. Slice 2 will keep audio
-bytes outside the webroot in a persistent Compose volume, with streamed temporary uploads, actual-container validation,
-atomic move/metadata commit and bounded reconciliation of failures. Physical
-paths and storage keys never appear in the API. Active deletion covers
-metadata and bytes, while operator backup retention is documented separately.
+Slices 1-2 PostgreSQL stores bounded text and audio metadata, ownership,
+optional Customer association and an opaque concurrency token. The migrations
+are additive: Slice 1 creates `PrivateNotes`, and
+`20261023192143_PrivateNoteAudioStorage` adds only the four nullable audio
+columns. Audio bytes stay outside the webroot in a persistent Compose volume,
+with streamed temporary uploads, actual-container validation, atomic
+move/metadata commit and bounded reconciliation of failures. Physical paths
+and storage keys never appear in the API. Active deletion covers metadata and
+bytes, while operator backup retention is documented separately.
 No external object store, distributed transaction, worker, event bus, generic
 repository or new workspace infrastructure is introduced.
 
@@ -276,12 +277,14 @@ Cookie mutations use CSRF. The approved Bearer `private-notes.read` and
 integration credentials are denied because they do not identify a user;
 scopes never bypass owner authorization. The approved multipart atomic create,
 non-replacement audio subresource, seven-day idempotency, 10-minute/25-MiB
-limits and MP3/WAV/M4A/WebM-Opus validation are staged only. The PWA reuses the
-existing server-state cache with owner/session/query-key isolation and
+limits and MP3/WAV/M4A/WebM-Opus validation are implemented. Original audio
+remains stored without transcoding; an owner-authorized `format=mp3` download
+performs a bounded local FFmpeg conversion into a temporary file and deletes it
+when the response stream closes. The PWA reuses
+the existing server-state cache with owner/session/query-key isolation and
 background revalidation; audio binaries are never put in that cache or browser
-storage. ADR-006 records the accepted design. Slice 1 text CRUD/list/detail
-paths are runtime available; audio paths remain staged and unavailable until
-Slice 2.
+storage. ADR-006 records the accepted design. Slice 1 text and Slice 2 audio
+paths are runtime available; Slice 3 hardening remains pending.
 
 All entity creation and editing forms use the shared `EntityFormDialog` pattern
 unless an explicit architectural exception is documented. The dialog provides
@@ -299,7 +302,7 @@ Contacts, Activities and Commercial Groups.
 **Source of truth:** `contracts/openapi/dictatia-v1.yaml`. Keep generated runtime OpenAPI aligned with it through automated checks.
 
 - Base path: `/api/v1`.
-- Resources: `/customers`, `/commercial-groups`, `/contacts`, `/activities`, `/commitments`, `/private-notes`, `/private-notes/{id}/audio`, `/ai-jobs`, `/visit-drafts` (final paths defined by OpenAPI; MVP-009 paths are approved but staged only).
+- Resources: `/customers`, `/commercial-groups`, `/contacts`, `/activities`, `/commitments`, `/private-notes`, `/private-notes/{id}/audio`, `/ai-jobs`, `/visit-drafts` (final paths defined by OpenAPI; MVP-009 note and audio paths are runtime available after Slice 2).
 - Use stable opaque identifiers; never rely on sequential IDs for authorization.
 - UTC ISO 8601 timestamps on the wire; client displays user timezone. Relative AI dates use activity date + explicit locale/timezone.
 - List responses support documented pagination, stable ordering and allowlisted filters/sorts. Set bounded page sizes.

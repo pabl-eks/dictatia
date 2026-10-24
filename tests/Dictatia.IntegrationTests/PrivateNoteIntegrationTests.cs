@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Identity.Api;
 using Dictatia.Api.Identity.Infrastructure;
@@ -9,8 +10,10 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Configuration;
 using Xunit;
+using Dictatia.Api.Recordings.Application;
 
 namespace Dictatia.IntegrationTests;
 
@@ -206,6 +209,32 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
     }
 
     [Fact]
+    public async Task Concurrent_identical_audio_note_creates_converge_on_one_owner_private_note()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+
+        var responses = await Task.WhenAll(
+            SendAudioCreateAsync(client, csrf, CreateWaveBytes(), "private-note-audio-concurrent-01"),
+            SendAudioCreateAsync(client, csrf, CreateWaveBytes(), "private-note-audio-concurrent-01"));
+
+        Assert.Contains(responses, response => response.StatusCode == HttpStatusCode.Created);
+        Assert.Contains(responses, response => response.StatusCode == HttpStatusCode.OK);
+        var bodies = await Task.WhenAll(responses.Select(response => response.Content.ReadFromJsonAsync<PrivateNoteBody>()));
+        Assert.NotNull(bodies[0]);
+        Assert.NotNull(bodies[1]);
+        Assert.Equal(bodies[0]!.Id, bodies[1]!.Id);
+        Assert.NotNull(bodies[0]!.Audio);
+
+        var list = await client.GetFromJsonAsync<PrivateNoteListBody>("/api/v1/private-notes?page=1&pageSize=10");
+        Assert.NotNull(list);
+        Assert.Equal(1, list!.Total);
+    }
+
+    [Fact]
     public async Task Private_notes_are_owner_scoped_and_inactive_members_are_rejected()
     {
         await postgres.ResetAsync();
@@ -271,7 +300,381 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
         Assert.Equal("Concurrent association", final.Text);
     }
 
-    private WebApplicationFactory<Program> CreateFactory() => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+    [Fact]
+    public async Task Owner_can_create_play_and_delete_audio_with_metadata_and_reject_a_second_attachment()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+
+        using var createContent = new MultipartFormDataContent();
+        createContent.Add(new ByteArrayContent(CreateWaveBytes()), "audio", "recording.wav");
+        using var createRequest = new HttpRequestMessage(HttpMethod.Post, "/api/v1/private-notes") { Content = createContent };
+        createRequest.Headers.Add("X-CSRF-TOKEN", csrf);
+        createRequest.Headers.Add("Idempotency-Key", "private-note-audio-0001");
+        var created = await client.SendAsync(createRequest);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var body = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        Assert.Null(body.Text);
+        Assert.NotNull(body.Audio);
+        Assert.Equal("audio/wav", body.Audio!.ContentType);
+        Assert.Equal(1, body.Audio.DurationSeconds, 3);
+        var etag = created.Headers.GetValues("ETag").Single();
+
+        var replay = await SendAudioCreateAsync(client, await GetCsrfAsync(client), CreateWaveBytes(), "private-note-audio-0001");
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.Equal(body.Id, (await replay.Content.ReadFromJsonAsync<PrivateNoteBody>())!.Id);
+        var conflictingReplay = await SendAudioCreateAsync(client, await GetCsrfAsync(client), CreateWaveBytes(2), "private-note-audio-0001");
+        Assert.Equal(HttpStatusCode.Conflict, conflictingReplay.StatusCode);
+        Assert.Contains("idempotency_conflict", await conflictingReplay.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+        var playback = await client.GetAsync($"/api/v1/private-notes/{body.Id}/audio");
+        Assert.Equal(HttpStatusCode.OK, playback.StatusCode);
+        Assert.Equal("audio/wav", playback.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(CreateWaveBytes(), await playback.Content.ReadAsByteArrayAsync());
+
+        using var second = new MultipartFormDataContent();
+        second.Add(new ByteArrayContent(CreateWaveBytes()), "audio", "second.wav");
+        using var secondRequest = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/private-notes/{body.Id}/audio") { Content = second };
+        secondRequest.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        secondRequest.Headers.Add("If-Match", etag);
+        secondRequest.Headers.Add("Idempotency-Key", "private-note-audio-0002");
+        var secondResponse = await client.SendAsync(secondRequest);
+        Assert.Equal(HttpStatusCode.Conflict, secondResponse.StatusCode);
+        Assert.Contains("private_note_audio_exists", await secondResponse.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+        var invalid = await SendAudioCreateAsync(client, await GetCsrfAsync(client), [0, 1, 2, 3], "private-note-audio-invalid");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+
+        using var delete = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/private-notes/{body.Id}");
+        delete.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        delete.Headers.Add("If-Match", etag);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.SendAsync(delete)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/v1/private-notes/{body.Id}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Owner_can_select_original_or_mp3_download_without_mutating_the_private_note()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory(new FakeAudioConverter());
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+
+        var source = CreateWaveBytes();
+        var created = await SendAudioCreateAsync(client, await GetCsrfAsync(client), source,
+            "private-note-audio-download-format-01", "recording.wav", "audio/wav");
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var etag = created.Headers.GetValues("ETag").Single();
+
+        var original = await client.GetAsync($"/api/v1/private-notes/{note.Id}/audio?format=original");
+        Assert.Equal(HttpStatusCode.OK, original.StatusCode);
+        Assert.Equal("audio/wav", original.Content.Headers.ContentType?.MediaType);
+        Assert.Contains(".wav", original.Content.Headers.ContentDisposition?.ToString() ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(source, await original.Content.ReadAsByteArrayAsync());
+
+        var converted = await client.GetAsync($"/api/v1/private-notes/{note.Id}/audio?format=mp3");
+        Assert.Equal(HttpStatusCode.OK, converted.StatusCode);
+        Assert.Equal("audio/mpeg", converted.Content.Headers.ContentType?.MediaType);
+        Assert.Contains(".mp3", converted.Content.Headers.ContentDisposition?.ToString() ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        var mp3 = await converted.Content.ReadAsByteArrayAsync();
+        Assert.True(mp3.Length > 128);
+        Assert.True(mp3.AsSpan().IndexOf("ID3"u8) >= 0 || mp3.AsSpan().IndexOf(new byte[] { 0xFF, 0xFB }) >= 0);
+
+        var after = await client.GetAsync($"/api/v1/private-notes/{note.Id}");
+        Assert.Equal(HttpStatusCode.OK, after.StatusCode);
+        Assert.Equal(etag, after.Headers.GetValues("ETag").Single());
+        var afterBody = (await after.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        Assert.Equal("audio/wav", afterBody.Audio?.ContentType);
+        Assert.Equal(note.Audio?.ByteLength, afterBody.Audio?.ByteLength);
+
+        var unsupported = await client.GetAsync($"/api/v1/private-notes/{note.Id}/audio?format=flac");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, unsupported.StatusCode);
+        Assert.Contains("validation_error", await unsupported.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Already_mp3_download_is_a_direct_original_passthrough()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+
+        var source = CreateMp3Bytes();
+        var created = await SendAudioCreateAsync(client, await GetCsrfAsync(client), source,
+            "private-note-audio-download-mp3-01", "recording.mp3", "audio/mpeg");
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+
+        var converted = await client.GetAsync($"/api/v1/private-notes/{note.Id}/audio?format=mp3");
+        Assert.Equal(HttpStatusCode.OK, converted.StatusCode);
+        Assert.Equal("audio/mpeg", converted.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(source, await converted.Content.ReadAsByteArrayAsync());
+    }
+
+    [Fact]
+    public async Task Original_download_preserves_each_supported_audio_format_and_filename()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+
+        var fixtures = new[]
+        {
+            (Bytes: CreateWaveBytes(), FileName: "recording.wav", ContentType: "audio/wav", Extension: ".wav"),
+            (Bytes: CreateM4aBytes(), FileName: "recording.m4a", ContentType: "audio/mp4", Extension: ".m4a"),
+            (Bytes: CreateWebmBytes(), FileName: "recording.webm", ContentType: "audio/webm", Extension: ".webm")
+        };
+
+        foreach (var (bytes, fileName, contentType, extension) in fixtures)
+        {
+            var created = await SendAudioCreateAsync(client, await GetCsrfAsync(client), bytes,
+                $"private-note-audio-original-{extension[1..]}", fileName, contentType);
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+
+            var download = await client.GetAsync($"/api/v1/private-notes/{note.Id}/audio?format=original");
+            Assert.Equal(HttpStatusCode.OK, download.StatusCode);
+            Assert.Equal(contentType, download.Content.Headers.ContentType?.MediaType);
+            Assert.Contains(extension, download.Content.Headers.ContentDisposition?.FileName ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(bytes, await download.Content.ReadAsByteArrayAsync());
+        }
+    }
+
+    [Fact]
+    public async Task Conversion_failures_are_returned_without_mutating_the_private_note()
+    {
+        await postgres.ResetAsync();
+        var converter = new FakeAudioConverter();
+        converter.Errors.Enqueue(new AudioConversionException("private_note_audio_conversion_failed", "conversion failed"));
+        converter.Errors.Enqueue(new AudioConversionException("private_note_audio_conversion_timeout", "conversion timed out"));
+        using var factory = CreateFactory(converter);
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var created = await SendAudioCreateAsync(client, await GetCsrfAsync(client), CreateWaveBytes(),
+            "private-note-audio-conversion-errors", "recording.wav", "audio/wav");
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var etag = created.Headers.GetValues("ETag").Single();
+
+        foreach (var code in new[] { "private_note_audio_conversion_failed", "private_note_audio_conversion_timeout" })
+        {
+            var response = await client.GetAsync($"/api/v1/private-notes/{note.Id}/audio?format=mp3");
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            Assert.Contains(code, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
+
+        var current = await client.GetAsync($"/api/v1/private-notes/{note.Id}");
+        Assert.Equal(etag, current.Headers.GetValues("ETag").Single());
+        Assert.Equal(2, converter.Calls);
+    }
+
+    [Fact]
+    public async Task Audio_download_remains_owner_scoped_and_unauthorized_requests_do_not_convert()
+    {
+        await postgres.ResetAsync();
+        var converter = new FakeAudioConverter();
+        using var factory = CreateFactory(converter);
+        using var owner = factory.CreateClient();
+        await BootstrapAsync(owner);
+        var created = await SendAudioCreateAsync(owner, await GetCsrfAsync(owner), CreateWaveBytes(),
+            "private-note-audio-download-security", "recording.wav", "audio/wav");
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+
+        var memberId = await CreateMemberAsync(factory, "private-note-audio-member@example.com");
+        using var member = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.NoContent, await LoginAsync(member, "private-note-audio-member@example.com"));
+
+        var foreignDownload = await member.GetAsync($"/api/v1/private-notes/{note.Id}/audio?format=mp3");
+        Assert.Equal(HttpStatusCode.NotFound, foreignDownload.StatusCode);
+        Assert.Equal(0, converter.Calls);
+
+        await DeactivateMembershipAsync(factory, memberId);
+        var inactiveDownload = await member.GetAsync($"/api/v1/private-notes/{note.Id}/audio?format=mp3");
+        Assert.Equal(HttpStatusCode.Unauthorized, inactiveDownload.StatusCode);
+        Assert.Equal(0, converter.Calls);
+    }
+
+    [Fact]
+    public async Task Concurrent_identical_audio_attachments_converge_and_invalid_media_is_rejected()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var created = await CreateNoteAsync(client, csrf, "Audio attachment target", null, "private-note-audio-target");
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var etag = created.Headers.GetValues("ETag").Single();
+
+        var responses = await Task.WhenAll(
+            SendAudioAttachAsync(client, note.Id, etag, CreateWaveBytes(), "private-note-audio-attach-01"),
+            SendAudioAttachAsync(client, note.Id, etag, CreateWaveBytes(), "private-note-audio-attach-01"));
+
+        Assert.Equal(2, responses.Count(response => response.StatusCode == HttpStatusCode.OK));
+        var attached = (await client.GetFromJsonAsync<PrivateNoteBody>($"/api/v1/private-notes/{note.Id}"))!;
+        Assert.NotNull(attached.Audio);
+        Assert.Equal("audio/wav", attached.Audio!.ContentType);
+
+        using var deleteAudio = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/private-notes/{note.Id}/audio");
+        deleteAudio.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        deleteAudio.Headers.Add("If-Match", (await client.GetAsync($"/api/v1/private-notes/{note.Id}")).Headers.GetValues("ETag").Single());
+        Assert.Equal(HttpStatusCode.NoContent, (await client.SendAsync(deleteAudio)).StatusCode);
+        Assert.Null((await client.GetFromJsonAsync<PrivateNoteBody>($"/api/v1/private-notes/{note.Id}"))!.Audio);
+
+        var oversized = await SendAudioCreateAsync(client, await GetCsrfAsync(client), new byte[26_214_401], "private-note-audio-oversized");
+        Assert.Equal((HttpStatusCode)413, oversized.StatusCode);
+        var overDuration = await SendAudioCreateAsync(client, await GetCsrfAsync(client), CreateWaveBytes(601), "private-note-audio-too-long");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, overDuration.StatusCode);
+    }
+
+    [Fact]
+    public async Task Supported_audio_containers_are_detected_from_content_not_filename_or_mime()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var fixtures = new[]
+        {
+            (Bytes: CreateMp3Bytes(), FileName: "spoofed.wav", ContentType: "text/plain", Expected: "audio/mpeg"),
+            (Bytes: CreateWaveBytes(), FileName: "recording.mp3", ContentType: "audio/mpeg", Expected: "audio/wav"),
+            (Bytes: CreateM4aBytes(), FileName: "recording.bin", ContentType: "application/octet-stream", Expected: "audio/mp4"),
+            (Bytes: CreateWebmBytes(), FileName: "recording.mp3", ContentType: "audio/mpeg", Expected: "audio/webm")
+        };
+
+        for (var index = 0; index < fixtures.Length; index++)
+        {
+            var fixture = fixtures[index];
+            var response = await SendAudioCreateAsync(client, await GetCsrfAsync(client), fixture.Bytes, $"private-note-audio-format-{index:00}", fixture.FileName, fixture.ContentType);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            Assert.Equal(fixture.Expected, (await response.Content.ReadFromJsonAsync<PrivateNoteBody>())!.Audio!.ContentType);
+        }
+
+        var truncatedM4a = CreateM4aBytes()[..^1];
+        Assert.Equal(HttpStatusCode.UnprocessableEntity,
+            (await SendAudioCreateAsync(client, await GetCsrfAsync(client), truncatedM4a, "private-note-audio-truncated")).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity,
+            (await SendAudioCreateAsync(client, await GetCsrfAsync(client), CreateWebmBytes(includeAudioTrack: false), "private-note-audio-no-track")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Webm_and_weba_round_trip_with_mime_parameters_and_reject_unsupported_content()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var bytes = CreateWebmBytes();
+
+        var webm = await SendAudioCreateAsync(client, await GetCsrfAsync(client), bytes,
+            "private-note-webm-extension", "recording.webm", "audio/webm;codecs=opus");
+        Assert.Equal(HttpStatusCode.Created, webm.StatusCode);
+        var note = (await webm.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+
+        var playback = await client.GetAsync($"/api/v1/private-notes/{note.Id}/audio");
+        Assert.Equal(HttpStatusCode.OK, playback.StatusCode);
+        Assert.Equal("audio/webm", playback.Content.Headers.ContentType?.MediaType);
+        Assert.Contains($"private-note-{note.Id:D}.webm", playback.Content.Headers.ContentDisposition?.ToString(), StringComparison.Ordinal);
+        var downloaded = await playback.Content.ReadAsByteArrayAsync();
+        Assert.Equal(bytes, downloaded);
+
+        var weba = await SendAudioCreateAsync(client, await GetCsrfAsync(client), downloaded,
+            "private-note-weba-extension", "recording.weba", "audio/webm;codecs=opus");
+        Assert.Equal(HttpStatusCode.Created, weba.StatusCode);
+        Assert.Equal("audio/webm", (await weba.Content.ReadFromJsonAsync<PrivateNoteBody>())!.Audio!.ContentType);
+
+        var disguised = await SendAudioCreateAsync(client, await GetCsrfAsync(client), [0, 1, 2, 3],
+            "private-note-weba-invalid", "recording.weba", "audio/webm;codecs=opus");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, disguised.StatusCode);
+
+        var unsupportedCodec = await SendAudioCreateAsync(client, await GetCsrfAsync(client),
+            CreateWebmFixture(1_000, includeAudioTrack: true, includeDuration: true, codecId: "A_VORBIS"),
+            "private-note-weba-codec", "recording.weba", "audio/webm");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, unsupportedCodec.StatusCode);
+    }
+
+    [Fact]
+    public async Task Webm_duration_uses_timecode_scale_units_instead_of_treating_milliseconds_as_seconds()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+
+        // WebM Duration is expressed in TimecodeScale units. 30,000 units at
+        // the one-millisecond default represent a 30-second recording.
+        var response = await SendAudioCreateAsync(client, await GetCsrfAsync(client), CreateWebmDurationFixture(30_000), "private-note-webm-duration-units");
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var body = (await response.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        Assert.Equal("audio/webm", body.Audio!.ContentType);
+        Assert.InRange(body.Audio.DurationSeconds, 29.999, 30.001);
+    }
+
+    [Fact]
+    public async Task Webm_without_duration_uses_audio_cluster_timestamps_and_unknown_segments()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+
+        var response = await SendAudioCreateAsync(client, await GetCsrfAsync(client),
+            CreateWebmFixture(null, includeAudioTrack: true, includeDuration: false,
+                clusterTimecodes: [0, 30_000], unknownSegment: true, unknownClusters: true),
+            "private-note-webm-no-duration");
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var body = (await response.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        Assert.InRange(body.Audio!.DurationSeconds, 29.999, 30.011);
+    }
+
+    [Fact]
+    public async Task Webm_duration_boundary_and_timestamp_validation_are_enforced()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+
+        var nearLimit = await SendAudioCreateAsync(client, await GetCsrfAsync(client),
+            CreateWebmFixture(null, includeAudioTrack: true, includeDuration: false, clusterTimecodes: [599_990]),
+            "private-note-webm-near-limit");
+        Assert.Equal(HttpStatusCode.Created, nearLimit.StatusCode);
+
+        var overLimit = await SendAudioCreateAsync(client, await GetCsrfAsync(client),
+            CreateWebmFixture(null, includeAudioTrack: true, includeDuration: false, clusterTimecodes: [600_100]),
+            "private-note-webm-over-limit");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, overLimit.StatusCode);
+        Assert.Equal("audio_duration_exceeded", await ReadProblemCodeAsync(overLimit));
+
+        var invalidScale = await SendAudioCreateAsync(client, await GetCsrfAsync(client),
+            CreateWebmFixture(1_000, includeAudioTrack: true, includeDuration: true, timecodeScale: 0),
+            "private-note-webm-invalid-scale");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidScale.StatusCode);
+        Assert.Equal("invalid_audio", await ReadProblemCodeAsync(invalidScale));
+
+        var unknownDuration = await SendAudioCreateAsync(client, await GetCsrfAsync(client),
+            CreateWebmFixture(null, includeAudioTrack: true, includeDuration: false, blockFlags: 0x02, opusPacket: [0x00]),
+            "private-note-webm-unknown-duration");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, unknownDuration.StatusCode);
+        Assert.Equal("audio_duration_unknown", await ReadProblemCodeAsync(unknownDuration));
+
+        var overflowingDuration = await SendAudioCreateAsync(client, await GetCsrfAsync(client),
+            CreateWebmFixture(double.MaxValue, includeAudioTrack: true, includeDuration: true),
+            "private-note-webm-overflow-duration");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, overflowingDuration.StatusCode);
+        Assert.Equal("audio_duration_exceeded", await ReadProblemCodeAsync(overflowingDuration));
+    }
+
+    private WebApplicationFactory<Program> CreateFactory(IPrivateNoteAudioConverter? audioConverter = null) => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
     {
         builder.UseEnvironment("Testing");
         builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -279,6 +682,14 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
             ["ConnectionStrings:Postgres"] = postgres.Container.GetConnectionString(),
             ["Database:ApplyMigrations"] = "true"
         }));
+        if (audioConverter is not null)
+        {
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<IPrivateNoteAudioConverter>();
+                services.AddSingleton(audioConverter);
+            });
+        }
     });
 
     private static async Task BootstrapAsync(HttpClient client)
@@ -313,6 +724,199 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
         return await client.SendAsync(request);
     }
 
+    private static async Task<HttpResponseMessage> SendAudioCreateAsync(HttpClient client, string csrf, byte[] bytes, string key, string fileName = "recording.wav", string? contentType = null)
+    {
+        using var content = new MultipartFormDataContent();
+        var audio = new ByteArrayContent(bytes);
+        if (contentType is not null)
+        {
+            var parts = contentType.Split(';', 2, StringSplitOptions.TrimEntries);
+            var mediaType = new MediaTypeHeaderValue(parts[0]);
+            if (parts.Length == 2)
+            {
+                var parameter = parts[1].Split('=', 2, StringSplitOptions.TrimEntries);
+                if (parameter.Length == 2) mediaType.Parameters.Add(new NameValueHeaderValue(parameter[0], parameter[1]));
+            }
+            audio.Headers.ContentType = mediaType;
+        }
+        content.Add(audio, "audio", fileName);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/private-notes") { Content = content };
+        request.Headers.Add("X-CSRF-TOKEN", csrf);
+        request.Headers.Add("Idempotency-Key", key);
+        return await client.SendAsync(request);
+    }
+
+    private static async Task<HttpResponseMessage> SendAudioAttachAsync(HttpClient client, Guid noteId, string etag, byte[] bytes, string key)
+    {
+        using var content = new MultipartFormDataContent();
+        content.Add(new ByteArrayContent(bytes), "audio", "recording.wav");
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/private-notes/{noteId}/audio") { Content = content };
+        request.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        request.Headers.Add("If-Match", etag);
+        request.Headers.Add("Idempotency-Key", key);
+        return await client.SendAsync(request);
+    }
+
+    private sealed class FakeAudioConverter : IPrivateNoteAudioConverter
+    {
+        public int Calls { get; private set; }
+        public Queue<AudioConversionException> Errors { get; } = new();
+
+        public Task<Stream> ConvertToMp3Async(Stream source, CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Errors.TryDequeue(out var error)
+                ? Task.FromException<Stream>(error)
+                : Task.FromResult<Stream>(new MemoryStream(CreateMp3Bytes(), writable: false));
+        }
+
+    }
+
+    private static byte[] CreateWaveBytes(int seconds = 1)
+    {
+        const int sampleRate = 8_000;
+        const short channels = 1;
+        const short bitsPerSample = 16;
+        var dataLength = sampleRate * channels * (bitsPerSample / 8) * seconds;
+        var bytes = new byte[44 + dataLength];
+        System.Text.Encoding.ASCII.GetBytes("RIFF").CopyTo(bytes, 0);
+        BitConverter.GetBytes(36 + dataLength).CopyTo(bytes, 4);
+        System.Text.Encoding.ASCII.GetBytes("WAVEfmt ").CopyTo(bytes, 8);
+        BitConverter.GetBytes(16).CopyTo(bytes, 16);
+        BitConverter.GetBytes((short)1).CopyTo(bytes, 20);
+        BitConverter.GetBytes(channels).CopyTo(bytes, 22);
+        BitConverter.GetBytes(sampleRate).CopyTo(bytes, 24);
+        BitConverter.GetBytes(sampleRate * channels * (bitsPerSample / 8)).CopyTo(bytes, 28);
+        BitConverter.GetBytes((short)(channels * (bitsPerSample / 8))).CopyTo(bytes, 32);
+        BitConverter.GetBytes(bitsPerSample).CopyTo(bytes, 34);
+        System.Text.Encoding.ASCII.GetBytes("data").CopyTo(bytes, 36);
+        BitConverter.GetBytes(dataLength).CopyTo(bytes, 40);
+        return bytes;
+    }
+
+    private static byte[] CreateMp3Bytes()
+    {
+        var bytes = new byte[417];
+        bytes[0] = 0xFF;
+        bytes[1] = 0xFB;
+        bytes[2] = 0x90;
+        bytes[3] = 0x64;
+        return bytes;
+    }
+
+    private static byte[] CreateM4aBytes()
+    {
+        var mvhd = new byte[28];
+        WriteBigEndian(mvhd, 0, 28);
+        System.Text.Encoding.ASCII.GetBytes("mvhd").CopyTo(mvhd, 4);
+        WriteBigEndian(mvhd, 20, 1_000);
+        WriteBigEndian(mvhd, 24, 1_000);
+        var hdlr = new byte[20];
+        WriteBigEndian(hdlr, 0, hdlr.Length);
+        System.Text.Encoding.ASCII.GetBytes("hdlr").CopyTo(hdlr, 4);
+        System.Text.Encoding.ASCII.GetBytes("soun").CopyTo(hdlr, 16);
+        var moov = new byte[56];
+        WriteBigEndian(moov, 0, moov.Length);
+        System.Text.Encoding.ASCII.GetBytes("moov").CopyTo(moov, 4);
+        mvhd.CopyTo(moov, 8);
+        hdlr.CopyTo(moov, 36);
+        var ftyp = new byte[16];
+        WriteBigEndian(ftyp, 0, ftyp.Length);
+        System.Text.Encoding.ASCII.GetBytes("ftypM4A ").CopyTo(ftyp, 4);
+        return ftyp.Concat(moov).ToArray();
+    }
+
+    private static byte[] CreateWebmBytes(bool includeAudioTrack = true)
+    {
+        return CreateWebmFixture(1_000, includeAudioTrack, includeDuration: true);
+    }
+
+    private static byte[] CreateWebmDurationFixture(double durationUnits)
+    {
+        return CreateWebmFixture(durationUnits, includeAudioTrack: true, includeDuration: true);
+    }
+
+    private static byte[] CreateWebmFixture(double? durationUnits, bool includeAudioTrack, bool includeDuration,
+        long timecodeScale = 1_000_000, IReadOnlyList<ulong>? clusterTimecodes = null,
+        bool unknownSegment = false, bool unknownClusters = false, byte blockFlags = 0, byte[]? opusPacket = null,
+        string codecId = "A_OPUS")
+    {
+        var ebmlHeader = EbmlElement(0x1A45DFA3,
+            EbmlElement(0x4286, [0x01])
+                .Concat(EbmlElement(0x42F7, [0x01]))
+                .Concat(EbmlElement(0x42F2, [0x04]))
+                .Concat(EbmlElement(0x42F3, [0x08]))
+                .Concat(EbmlElement(0x4282, System.Text.Encoding.ASCII.GetBytes("webm")))
+                .Concat(EbmlElement(0x4287, [0x02]))
+                .Concat(EbmlElement(0x4285, [0x02]))
+                .ToArray());
+
+        var info = EbmlElement(0x1549A966, EbmlElement(0x2AD7B1, EncodeUnsigned((ulong)timecodeScale))
+            .Concat(includeDuration && durationUnits is { } value ? EbmlElement(0x4489, BitConverter.GetBytes(value).Reverse().ToArray()) : [])
+            .ToArray());
+        var tracks = EbmlElement(0x1654AE6B, EbmlElement(0xAE,
+            EbmlElement(0xD7, [0x01])
+                .Concat(EbmlElement(0x73C5, [0x01]))
+                .Concat(EbmlElement(0x83, [0x02]))
+                .Concat(EbmlElement(0x86, System.Text.Encoding.ASCII.GetBytes(codecId)))
+                .Concat(EbmlElement(0xE1, EbmlElement(0xB5, BitConverter.GetBytes(48_000d).Reverse().ToArray()).Concat(EbmlElement(0x9F, [0x01])).ToArray()))
+                .ToArray()));
+        var blockPayload = new byte[] { 0x81, 0x00, 0x00, blockFlags }
+            .Concat(opusPacket ?? [0x00, 0x00])
+            .ToArray();
+        var block = EbmlElement(0xA3, blockPayload);
+        var clusterPayloads = (clusterTimecodes ?? [0UL]).Select(timecode =>
+            EbmlElement(0xE7, EncodeUnsigned(timecode)).Concat(block).ToArray()).ToArray();
+        var clusters = clusterPayloads.Select(payload => unknownClusters ? EbmlUnknownElement(0x1F43B675, payload) : EbmlElement(0x1F43B675, payload));
+        var segmentPayload = info.Concat(includeAudioTrack ? tracks : []).Concat(clusters.SelectMany(value => value)).ToArray();
+        var segment = unknownSegment ? EbmlUnknownElement(0x18538067, segmentPayload) : EbmlElement(0x18538067, segmentPayload);
+        return ebmlHeader.Concat(segment).ToArray();
+    }
+
+    private static byte[] EbmlElement(uint id, byte[] payload) => EncodeEbmlId(id).Concat(EncodeEbmlSize(payload.Length)).Concat(payload).ToArray();
+
+    private static byte[] EbmlUnknownElement(uint id, byte[] payload) => EncodeEbmlId(id).Concat([(byte)0x01, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF]).Concat(payload).ToArray();
+
+    private static byte[] EncodeEbmlId(uint id)
+    {
+        var length = id <= 0xFF ? 1 : id <= 0xFFFF ? 2 : id <= 0xFFFFFF ? 3 : 4;
+        var bytes = new byte[length];
+        for (var index = length - 1; index >= 0; index--) { bytes[index] = (byte)id; id >>= 8; }
+        return bytes;
+    }
+
+    private static byte[] EncodeEbmlSize(int length)
+    {
+        for (var bytes = 1; bytes <= 8; bytes++)
+        {
+            var max = (1UL << (7 * bytes)) - 2;
+            if ((ulong)length > max) continue;
+            var value = (ulong)length;
+            var encoded = new byte[bytes];
+            for (var index = bytes - 1; index >= 0; index--) { encoded[index] = (byte)value; value >>= 8; }
+            encoded[0] |= (byte)(1 << (8 - bytes));
+            return encoded;
+        }
+        throw new InvalidOperationException("The test fixture is too large for an EBML size.");
+    }
+
+    private static byte[] EncodeUnsigned(ulong value)
+    {
+        var length = 1;
+        while (length < 8 && value >= (1UL << (8 * length))) length++;
+        var encoded = new byte[length];
+        for (var index = length - 1; index >= 0; index--) { encoded[index] = (byte)value; value >>= 8; }
+        return encoded;
+    }
+
+    private static void WriteBigEndian(byte[] bytes, int offset, int value)
+    {
+        bytes[offset] = (byte)(value >> 24);
+        bytes[offset + 1] = (byte)(value >> 16);
+        bytes[offset + 2] = (byte)(value >> 8);
+        bytes[offset + 3] = (byte)value;
+    }
+
     private static async Task<HttpResponseMessage> PatchAssociationAsync(HttpClient client, Guid noteId, Guid? customerId, string etag)
     {
         using var request = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/private-notes/{noteId}")
@@ -340,6 +944,12 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
         return response.StatusCode;
     }
 
+    private static async Task<string?> ReadProblemCodeAsync(HttpResponseMessage response)
+    {
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        return document.RootElement.TryGetProperty("code", out var code) ? code.GetString() : null;
+    }
+
     private static async Task<Guid> CreateMemberAsync(WebApplicationFactory<Program> factory, string email)
     {
         using var scope = factory.Services.CreateScope();
@@ -364,7 +974,8 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
     private sealed record CsrfToken(string Token);
     private sealed record CustomerBody(Guid Id);
     private sealed record CustomerCreated(Guid Id, string Etag);
-    private sealed record PrivateNoteBody(Guid Id, Guid? CustomerId, string? Text, object? Audio, DateTime CreatedAtUtc, DateTime UpdatedAtUtc);
+    private sealed record PrivateNoteBody(Guid Id, Guid? CustomerId, string? Text, PrivateNoteAudioBody? Audio, DateTime CreatedAtUtc, DateTime UpdatedAtUtc);
+    private sealed record PrivateNoteAudioBody(string ContentType, long ByteLength, double DurationSeconds);
     private sealed record PrivateNoteListBody(PrivateNoteBody[] Items, int Page, int PageSize, int Total);
     private sealed record IntegrationCredentialSecret(string Secret);
 }

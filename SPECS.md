@@ -276,7 +276,7 @@ persistence contract.
 
 ### M4. Dictation, audio upload and AI processing
 - Record a **short note** via supported browser media capture while app remains foregrounded; support manual transcript text input if capture is unsupported.
-- Upload MP3, WAV or M4A subject to configurable size/duration limits; validate extension, actual media type and decoded media constraints server-side.
+- Upload MP3, WAV, M4A or WebM/Opus subject to the approved size/duration limits; `.webm` and `.weba` are equivalent WebM/Opus filename extensions, and actual container structure, EBML timebases/timestamps and media constraints are validated server-side rather than trusting filenames or client metadata. Browser capture shows a live elapsed-time and microphone-level indicator without adding a second microphone stream.
 - API handles transcription and structured extraction through provider interfaces. Default to a configured external provider; optional local providers must be replaceable.
 - Extraction fields: short summary, visit purpose, customer needs, products, competitor mentions, commitments with due-date candidates, suggested follow-up date and uncertainty markers.
 - Validate structured JSON against a versioned schema; resolve relative dates using explicit locale, timezone and activity date; never invent missing details.
@@ -284,19 +284,22 @@ persistence contract.
 - Processing failure is visible and retryable; no silent partial records. Long jobs must not block the HTTP request indefinitely.
 - Track provider/model, prompt/schema versions, job status, errors sanitized for logs and user correction outcomes.
 
-#### MVP-009 Slice 1 implementation (audio runtime pending)
+#### MVP-009 Slices 1-2 implementation (Slice 3 hardening pending)
 
 MVP-009 narrows the first voice-to-visit increment to a private `PrivateNote`
 owned by the Recordings module. A note may contain text, audio or both and is
 visible only to its owner; active membership and owner object authorization are
 both required, including for Admins and only user-bound Bearer requests.
-Text-only notes,
-foreground browser capture, supported upload, authenticated playback and
-explicit deletion are in scope. Slice 1 implements owner-private text-only
-note CRUD/list/detail, optional owner-editable Customer association, PostgreSQL
-persistence, ETags, idempotent creation and the basic cached PWA surface.
-Transcription, extraction, AI summaries, persistent jobs, audio runtime and
-automatic Activity/Commitment creation remain future work.
+Text-only and audio notes, foreground browser capture, supported upload,
+authenticated playback and explicit deletion are in scope. Slices 1-2
+implement owner-private note CRUD/list/detail, optional owner-editable Customer
+association, PostgreSQL persistence, ETags, idempotent multipart creation and
+audio attachment, private filesystem storage, bounded reconciliation and the
+cached PWA surface. Audio playback defaults to the original stored format; an
+owner may request a temporary on-demand MP3 conversion with local FFmpeg,
+without changing note metadata or persisting a second audio object.
+Transcription, extraction, AI summaries, persistent jobs
+and automatic Activity/Commitment creation remain future work.
 
 The note may have an optional owner-editable Customer association through a
 narrow Customers application contract. PATCH distinguishes omitted
@@ -314,8 +317,8 @@ owner-editable Customer association, atomic multipart creation, separate non-
 replacement audio attachment, seven-day scoped idempotency and independent
 `private-notes.read`/`private-notes.write` scopes. Bearer access additionally
 requires an unambiguous authenticated user identity; app-only integration
-credentials remain denied. MVP-009 is `IN_PROGRESS`: Slice 1 text paths are
-runtime available and audio paths remain staged until Slice 2.
+credentials remain denied. MVP-009 is `IN_PROGRESS`: Slices 1-2 are runtime
+available and Slice 3 hardening/release review remains pending.
 
 ### M5. Map and calendar
 - Map customers with valid coordinates, cluster if necessary; allow filtering visits by date and opening the activity/customer card.

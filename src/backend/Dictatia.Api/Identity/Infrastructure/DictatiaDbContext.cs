@@ -475,6 +475,10 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.Property(note => note.CreatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(note => note.UpdatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(note => note.ConcurrencyToken).IsConcurrencyToken();
+            entity.Property(note => note.AudioContentType).HasMaxLength(100);
+            entity.Property(note => note.AudioByteLength);
+            entity.Property(note => note.AudioDurationSeconds);
+            entity.Property(note => note.AudioStorageKey).HasMaxLength(200);
             entity.HasIndex(note => new { note.OwnerUserId, note.CreatedAtUtc, note.Id })
                 .HasDatabaseName("IX_PrivateNotes_OwnerCreatedId");
             entity.HasIndex(note => note.CustomerId).HasDatabaseName("IX_PrivateNotes_CustomerId");

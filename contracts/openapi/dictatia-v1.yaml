@@ -22,9 +22,8 @@ info:
     implemented and reconciled. MVP-007.1 adds the implemented AI Activity
     Summary proposal operation. MVP-008 stages the approved Commitments
     contract below; its paths are not runtime-available until implementation
-    and runtime reconciliation. MVP-009 stages the approved planning contract
-    for private `PrivateNote` capture and upload; these paths are not runtime-
-    available until implementation and release review and
+    and runtime reconciliation. MVP-009 implements the approved private
+    `PrivateNote` capture and upload contract for Slice 2 and
     require strict owner privacy, a user-bound Bearer identity, editable
     optional Customer association, 10-minute/25-MiB actual-media validation,
     scoped idempotency and private storage outside the webroot.
@@ -53,7 +52,7 @@ tags:
   - name: Commitments
     description: Shared commitments and follow-ups
   - name: PrivateNotes
-    description: Approved MVP-009 private notes and associated audio; staged only and not runtime-available
+    description: Owner-private notes and associated validated audio
   - name: Reference
     description: Authenticated reference data used by the application
 paths:
@@ -1590,14 +1589,13 @@ paths:
       tags: [PrivateNotes]
       summary: List the authenticated owner's private notes
       description: >-
-        Approved but staged MVP-009 operation. Returns only notes owned by the
+        Implemented MVP-009 operation. Returns only notes owned by the
         authenticated user after active-membership and owner checks. A
         different user's note is indistinguishable from a missing note. A
         Bearer token must identify that user; app-only technical integration
         credentials are denied even when a private-notes scope is present. q
         and customerId are bounded filters; results order by createdAtUtc
-        descending and UUID as a deterministic tie-break. Runtime availability
-        is not claimed until implementation and release review.
+        descending and UUID as a deterministic tie-break.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -1626,15 +1624,18 @@ paths:
       tags: [PrivateNotes]
       summary: Create an owner-private note with optional text and audio
       description: >-
-        Approved but staged MVP-009 operation. The atomic multipart/form-data
+        Implemented MVP-009 operation. The atomic multipart/form-data
         request accepts optional text, customerId and audio; at least one
         meaningful part is required. Audio is limited to 26,214,400 bytes and
         10 minutes and is validated as MP3, WAV, M4A or WebM/Opus by actual
-        content/container data. Cookie callers require CSRF. Bearer callers
+        content/container data; WebM/Opus accepts `.webm` and `.weba` filenames
+        and `audio/webm` parameters such as `codecs=opus`. Validation failures use stable codes
+        `invalid_audio`, `audio_duration_exceeded` or
+        `audio_duration_unknown`. Cookie callers require CSRF. Bearer callers
         require private-notes.write and an unambiguous user identity.
         Idempotency-Key is scoped to user, operation, optional customer and
         canonical payload for seven days; raw audio is never stored in the
-        idempotency record. Runtime availability is not claimed.
+        idempotency record.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -1649,7 +1650,8 @@ paths:
               $ref: '#/components/schemas/PrivateNoteCreateRequest'
             encoding:
               audio:
-                contentType: audio/mpeg, audio/wav, audio/x-wav, audio/mp4, audio/webm, audio/ogg
+                contentType: audio/mpeg, audio/wav, audio/mp4, audio/webm
+                # audio/webm parameters such as codecs=opus are accepted; .webm and .weba are equivalent filename extensions.
       responses:
         '201':
           description: The private note was created.
@@ -1702,11 +1704,10 @@ paths:
       tags: [PrivateNotes]
       summary: Get an owner-private note
       description: >-
-        Approved but staged MVP-009 operation. Returns text and safe audio
+        Implemented MVP-009 operation. Returns text and safe audio
         metadata only for the authenticated owner. Cross-owner and missing IDs
         return the same generic not-found behavior. Bearer access requires a
-        user identity in addition to the scope. Runtime availability is not
-        claimed.
+        user identity in addition to the scope.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -1735,12 +1736,11 @@ paths:
       tags: [PrivateNotes]
       summary: Update owner-private note text
       description: >-
-        Approved but staged RFC 7396 patch. Omitted fields are preserved; text null
+        Implemented RFC 7396 patch. Omitted fields are preserved; text null
         is allowed only while associated audio remains, otherwise the
         meaningful-content invariant returns private_note_empty. The optional
         customerId is immutable. Cookie callers require CSRF and Bearer callers
-        require private-notes.write plus an unambiguous user identity. If-Match is mandatory. Runtime availability
-        is not claimed.
+        require private-notes.write plus an unambiguous user identity. If-Match is mandatory.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -1789,7 +1789,7 @@ paths:
       tags: [PrivateNotes]
       summary: Delete an owner-private note and associated audio
       description: >-
-        Approved but staged physical deletion of active metadata and associated
+        Implemented physical deletion of active metadata and associated
         audio. Backup retention is separate and operator-documented. Cookie
         callers require CSRF and Bearer callers require private-notes.write plus
         an unambiguous user identity.
@@ -1828,14 +1828,17 @@ paths:
       tags: [PrivateNotes]
       summary: Attach audio to an owner-private note without existing audio
       description: >-
-        Approved but staged audio attachment for a text-only owner-private note.
+        Implemented audio attachment for a text-only owner-private note.
         Audio replacement is not supported; an existing audio object returns
         `409 private_note_audio_exists`. The file is limited to 26,214,400
         bytes and 10 minutes and is validated as MP3, WAV, M4A or WebM/Opus by
-        actual content/container data. Cookie callers require CSRF. Bearer
+        actual content/container data; WebM/Opus accepts `.webm` and `.weba`
+        filenames and `audio/webm` parameters such as `codecs=opus`. Validation failures use stable codes
+        `invalid_audio`, `audio_duration_exceeded` or `audio_duration_unknown`.
+        Cookie callers require CSRF. Bearer
         callers require private-notes.write and a user identity. If-Match and a
         seven-day scoped Idempotency-Key are mandatory. A failed upload leaves
-        the prior note unchanged. Runtime availability is not claimed.
+        the prior note unchanged.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -1852,7 +1855,8 @@ paths:
               $ref: '#/components/schemas/PrivateNoteAudioUploadRequest'
             encoding:
               audio:
-                contentType: audio/mpeg, audio/wav, audio/x-wav, audio/mp4, audio/webm, audio/ogg
+                contentType: audio/mpeg, audio/wav, audio/mp4, audio/webm
+                # audio/webm parameters such as codecs=opus are accepted; .webm and .weba are equivalent filename extensions.
       responses:
         '200':
           description: The note with its new audio metadata.
@@ -1892,15 +1896,22 @@ paths:
       tags: [PrivateNotes]
       summary: Play or download owner-private note audio
       description: >-
-        Approved but staged authenticated binary response. The server selects the
-        validated media type and does not expose storage paths or keys. Only the
-        owner can obtain the bytes; Bearer access additionally requires an
-        unambiguous user identity. Runtime availability is not claimed.
+        Implemented authenticated binary response. By default the server
+        returns the original validated media type without conversion. Passing
+        format=mp3 converts the original on demand to audio/mpeg without
+        changing the stored audio or note metadata; an already-MP3 original is
+        returned directly. Conversion is bounded, temporary and local to the
+        application. The server does not expose storage paths or keys. WebM/Opus
+        may be uploaded as either .webm or .weba and is downloaded with a
+        canonical .webm filename; MIME parameters such as codecs=opus are
+        normalized by content validation. Only the owner can obtain either
+        format; Bearer access additionally requires an unambiguous user identity.
       security:
         - cookieAuth: []
         - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/PrivateNoteId'
+        - $ref: '#/components/parameters/PrivateNoteAudioFormat'
       responses:
         '200':
           description: The authenticated owner's audio bytes for inline playback.
@@ -1913,7 +1924,19 @@ paths:
                 type: integer
                 format: int64
           content:
-            audio/*:
+            audio/mpeg:
+              schema:
+                type: string
+                format: binary
+            audio/wav:
+              schema:
+                type: string
+                format: binary
+            audio/mp4:
+              schema:
+                type: string
+                format: binary
+            audio/webm:
               schema:
                 type: string
                 format: binary
@@ -1923,6 +1946,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '503':
+          $ref: '#/components/responses/PrivateNoteStorageFailure'
         '429':
           $ref: '#/components/responses/RateLimited'
     delete:
@@ -1930,11 +1957,10 @@ paths:
       tags: [PrivateNotes]
       summary: Remove audio while retaining owner-private note text
       description: >-
-        Approved but staged audio deletion. The operation is allowed only when text
+        Implemented audio deletion. The operation is allowed only when text
         remains, otherwise private_note_empty is returned. Cookie callers
         require CSRF and Bearer callers require private-notes.write plus an
-        unambiguous user identity. If-Match is mandatory. Runtime availability
-        is not claimed.
+        unambiguous user identity. If-Match is mandatory.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -2871,7 +2897,7 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      description: Staged MVP-009 key scoped to the authenticated user, private-note operation, optional Customer and canonical payload. Retained for seven days; app-only integration credentials are not valid private-note actors.
+      description: MVP-009 key scoped to the authenticated user, private-note operation, optional Customer and canonical payload. Retained for seven days; app-only integration credentials are not valid private-note actors.
       schema:
         type: string
         minLength: 16
@@ -2880,7 +2906,7 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      description: Staged MVP-009 key scoped to the authenticated user, private-note.audio operation, note id and canonical audio payload. Retained for seven days; raw audio is never stored in the idempotency record.
+      description: MVP-009 key scoped to the authenticated user, private-note.audio operation, note id and canonical audio payload. Retained for seven days; raw audio is never stored in the idempotency record.
       schema:
         type: string
         minLength: 16
@@ -2967,21 +2993,30 @@ components:
       name: If-Match
       in: header
       required: true
-      description: Staged strong ETag of the current owner-private note representation.
+      description: Strong ETag of the current owner-private note representation.
       schema:
         type: string
         minLength: 1
+    PrivateNoteAudioFormat:
+      name: format
+      in: query
+      required: false
+      description: Download representation. Defaults to original; mp3 performs a bounded on-demand local conversion.
+      schema:
+        type: string
+        enum: [original, mp3]
+        default: original
     PrivateNoteQuery:
       name: q
       in: query
-      description: Staged bounded search across the authenticated owner's note text and safe audio metadata.
+      description: Bounded search across the authenticated owner's note text.
       schema:
         type: string
         maxLength: 100
     PrivateNoteCustomerIdFilter:
       name: customerId
       in: query
-      description: Staged filter for the authenticated owner's optional Customer association.
+      description: Filter for the authenticated owner's optional Customer association.
       schema:
         type: string
         format: uuid
@@ -3337,13 +3372,13 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     PrivateNoteConflict:
-      description: Staged private-note conflict. Stable codes include idempotency_conflict, private_note_empty, private_note_audio_exists and customer_has_private_notes; no owner or storage details are disclosed.
+      description: Private-note conflict. Stable codes include idempotency_conflict, private_note_empty, private_note_audio_exists and customer_has_private_notes; no owner or storage details are disclosed.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     PrivateNoteStorageFailure:
-      description: Staged storage consistency failure (`private_note_storage_failure`). No partial note or audio is exposed, and the caller receives a safe retryable Problem Details response.
+      description: Storage consistency failure (`private_note_storage_failure`). No partial note or audio is exposed, and the caller receives a safe retryable Problem Details response.
       content:
         application/problem+json:
           schema:
@@ -3710,7 +3745,7 @@ components:
     PrivateNoteCreateRequest:
       type: object
       additionalProperties: false
-      description: Staged multipart request. text and audio are both optional individually, but at least one meaningful content part is required. Audio is limited to 26,214,400 bytes and 10 minutes and is validated as MP3, WAV, M4A or WebM/Opus by actual content/container data. customerId is optional and can be changed or cleared by the owner through PATCH.
+      description: Multipart request. text and audio are both optional individually, but at least one meaningful content part is required. Audio is limited to 26,214,400 bytes and 10 minutes and is validated as MP3, WAV, M4A or WebM/Opus by actual content/container data. WebM/Opus accepts both .webm and .weba filename extensions and MIME parameters such as codecs=opus; the extension and declared MIME type are not trusted. customerId is optional and can be changed or cleared by the owner through PATCH.
       properties:
         text:
           type: [string, 'null']
@@ -3723,7 +3758,7 @@ components:
           type: string
           format: binary
           maxLength: 26214400
-          description: Maximum 25 MiB (26,214,400 bytes); actual container and decoded duration are validated server-side, up to 10 minutes.
+          description: Maximum 25 MiB (26,214,400 bytes); actual container and duration metadata are validated server-side, up to 10 minutes. WebM/Opus accepts .webm and .weba filenames and audio/webm MIME parameters such as codecs=opus.
     PrivateNoteAudioUploadRequest:
       type: object
       additionalProperties: false
@@ -3733,11 +3768,11 @@ components:
           type: string
           format: binary
           maxLength: 26214400
-          description: Maximum 25 MiB (26,214,400 bytes); actual container and decoded duration are validated server-side, up to 10 minutes. Audio replacement is not supported.
+          description: Maximum 25 MiB (26,214,400 bytes); actual container and duration metadata are validated server-side, up to 10 minutes. WebM/Opus accepts .webm and .weba filenames and audio/webm MIME parameters such as codecs=opus. Audio replacement is not supported.
     PrivateNoteMergePatch:
       type: object
       additionalProperties: false
-      description: Staged RFC 7396 patch. Omitted fields are preserved; text null clears text only when audio remains. customerId may be a UUID to associate or replace the Customer, or null to clear the association. Omitted customerId preserves the current association. Audio remains immutable through this patch.
+      description: RFC 7396 patch. Omitted fields are preserved; text null clears text only when audio remains. customerId may be a UUID to associate or replace the Customer, or null to clear the association. Omitted customerId preserves the current association. Audio remains immutable through this patch.
       properties:
         text:
           type: [string, 'null']

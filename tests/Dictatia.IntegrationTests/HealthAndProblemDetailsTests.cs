@@ -279,14 +279,50 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         AssertParameter(privateNoteDetail.GetProperty("patch"), "If-Match");
         AssertParameter(privateNoteDetail.GetProperty("delete"), "X-CSRF-TOKEN");
         AssertParameter(privateNoteDetail.GetProperty("delete"), "If-Match");
-        Assert.False(paths.TryGetProperty("/api/v1/private-notes/{noteId}/audio", out _), "Audio endpoints are deferred to Slice 2.");
+        var privateNoteAudio = paths.GetProperty("/api/v1/private-notes/{noteId}/audio");
+        Assert.Equal("uploadPrivateNoteAudio", privateNoteAudio.GetProperty("post").GetProperty("operationId").GetString());
+        Assert.Equal("downloadPrivateNoteAudio", privateNoteAudio.GetProperty("get").GetProperty("operationId").GetString());
+        Assert.Equal("deletePrivateNoteAudio", privateNoteAudio.GetProperty("delete").GetProperty("operationId").GetString());
+        AssertParameter(privateNoteAudio.GetProperty("get"), "format");
+        var formatParameter = FindParameter(privateNoteAudio.GetProperty("get"), "format");
+        Assert.Equal("original", formatParameter.GetProperty("schema").GetProperty("default").GetString());
+        Assert.Equal(["original", "mp3"], formatParameter.GetProperty("schema").GetProperty("enum").EnumerateArray().Select(item => item.GetString()!).ToArray());
+        AssertParameter(privateNoteAudio.GetProperty("post"), "X-CSRF-TOKEN");
+        AssertParameter(privateNoteAudio.GetProperty("post"), "Idempotency-Key");
+        AssertParameter(privateNoteAudio.GetProperty("post"), "If-Match");
+        AssertParameter(privateNoteAudio.GetProperty("delete"), "X-CSRF-TOKEN");
+        AssertParameter(privateNoteAudio.GetProperty("delete"), "If-Match");
+        AssertHeader(privateNoteAudio.GetProperty("post"), "200", "ETag");
+        AssertHeader(privateNoteAudio.GetProperty("get"), "200", "Content-Disposition");
+        AssertHeader(privateNoteAudio.GetProperty("get"), "200", "Content-Length");
+        Assert.False(privateNoteAudio.GetProperty("get").GetProperty("responses").GetProperty("200").GetProperty("content").TryGetProperty("audio/*", out _));
+        foreach (var mediaType in new[] { "audio/mpeg", "audio/wav", "audio/mp4", "audio/webm" })
+            Assert.True(privateNoteAudio.GetProperty("get").GetProperty("responses").GetProperty("200").GetProperty("content").TryGetProperty(mediaType, out _), $"Runtime OpenAPI is missing audio media type {mediaType}.");
+        Assert.True(privateNoteAudio.GetProperty("get").GetProperty("responses").TryGetProperty("422", out _));
+        Assert.True(privateNoteAudio.GetProperty("get").GetProperty("responses").TryGetProperty("503", out _));
 
-        var privateNoteResponseSchema = document.RootElement.GetProperty("components").GetProperty("schemas").GetProperty("PrivateNoteResponse");
+        var privateNoteResponseSchema = document.RootElement.GetProperty("components").GetProperty("schemas").GetProperty("PrivateNote");
         Assert.False(privateNoteResponseSchema.GetProperty("additionalProperties").GetBoolean());
         Assert.Equal(20_000, privateNoteResponseSchema.GetProperty("properties").GetProperty("text").GetProperty("maxLength").GetInt32());
         Assert.Equal(
             ["id", "customerId", "text", "audio", "createdAtUtc", "updatedAtUtc"],
             privateNoteResponseSchema.GetProperty("required").EnumerateArray().Select(item => item.GetString() ?? string.Empty).ToArray());
+        var privateNoteRuntimeSchemas = document.RootElement.GetProperty("components").GetProperty("schemas");
+        Assert.True(privateNoteRuntimeSchemas.TryGetProperty("PrivateNoteAudio", out var privateNoteAudioSchema),
+            $"Runtime OpenAPI schemas: {string.Join(", ", privateNoteRuntimeSchemas.EnumerateObject().Select(property => property.Name))}");
+        Assert.False(privateNoteAudioSchema.GetProperty("additionalProperties").GetBoolean());
+        Assert.Equal(26_214_400, privateNoteAudioSchema.GetProperty("properties").GetProperty("byteLength").GetProperty("maximum").GetInt64());
+        Assert.Equal(600, privateNoteAudioSchema.GetProperty("properties").GetProperty("durationSeconds").GetProperty("maximum").GetInt32());
+        var privateNoteUploadSchema = document.RootElement.GetProperty("components").GetProperty("schemas").GetProperty("PrivateNoteAudioUploadRequest");
+        Assert.Equal(["audio"], privateNoteUploadSchema.GetProperty("required").EnumerateArray().Select(item => item.GetString() ?? string.Empty).ToArray());
+        var privateNoteCreateSchema = document.RootElement.GetProperty("components").GetProperty("schemas").GetProperty("PrivateNoteCreateRequest");
+        Assert.True(privateNoteCreateSchema.GetProperty("properties").TryGetProperty("audio", out var privateNoteCreateAudio),
+            $"Runtime PrivateNoteCreateRequest properties: {string.Join(", ", privateNoteCreateSchema.GetProperty("properties").EnumerateObject().Select(property => property.Name))}");
+        Assert.True(privateNoteCreateAudio.TryGetProperty("format", out var privateNoteCreateAudioFormat),
+            $"Runtime audio schema: {privateNoteCreateAudio}");
+        Assert.Equal("binary", privateNoteCreateAudioFormat.GetString());
+        Assert.Equal("string", privateNoteCreateAudio.GetProperty("type").GetString());
+        Assert.Equal(26_214_400, privateNoteCreateAudio.GetProperty("maxLength").GetInt64());
 
         var privateNotePatchSchema = document.RootElement.GetProperty("components").GetProperty("schemas").GetProperty("PrivateNoteMergePatch");
         var customerIdPatch = privateNotePatchSchema.GetProperty("properties").GetProperty("customerId");

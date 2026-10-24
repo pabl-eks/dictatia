@@ -1,0 +1,355 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using Dictatia.Api.Customers.Api;
+using Dictatia.Api.Customers.Application;
+using Dictatia.Api.Identity.Application;
+using Dictatia.Api.Identity.Infrastructure.Security;
+using Dictatia.Api.Infrastructure;
+using Dictatia.Api.Recordings.Application;
+using Dictatia.Api.Recordings.Domain;
+using Microsoft.AspNetCore.Antiforgery;
+
+namespace Dictatia.Api.Recordings.Api;
+
+public static class PrivateNoteEndpoints
+{
+    private const long MaxBodyBytes = PrivateNoteAudioStorage.MaxBytes + 65_536;
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        PropertyNameCaseInsensitive = true,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+
+    public static IEndpointRouteBuilder MapPrivateNoteEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        var notes = endpoints.MapGroup("/api/v1/private-notes").RequireAuthorization().WithTags("PrivateNotes");
+        notes.MapGet("", List).WithName("listPrivateNotes")
+            .Produces<PrivateNoteListResponse>().ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status422UnprocessableEntity)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests);
+        notes.MapPost("", Create).WithName("createPrivateNote")
+            .Accepts<PrivateNoteCreateRequest>("multipart/form-data")
+            .Produces<PrivateNote>(StatusCodes.Status201Created).Produces<PrivateNote>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status413PayloadTooLarge).ProducesProblem(StatusCodes.Status415UnsupportedMediaType)
+            .ProducesProblem(StatusCodes.Status422UnprocessableEntity).ProducesProblem(StatusCodes.Status429TooManyRequests);
+        notes.MapGet("/{noteId:guid}", Get).WithName("getPrivateNote")
+            .Produces<PrivateNote>().ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests);
+        notes.MapPatch("/{noteId:guid}", Patch).WithName("updatePrivateNote")
+            .Accepts<PrivateNoteMergePatch>("application/merge-patch+json").Produces<PrivateNote>()
+            .ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict).ProducesProblem(StatusCodes.Status412PreconditionFailed)
+            .ProducesProblem(StatusCodes.Status413PayloadTooLarge).ProducesProblem(StatusCodes.Status415UnsupportedMediaType)
+            .ProducesProblem(StatusCodes.Status422UnprocessableEntity).ProducesProblem(StatusCodes.Status428PreconditionRequired)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests);
+        notes.MapDelete("/{noteId:guid}", Delete).WithName("deletePrivateNote")
+            .Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict).ProducesProblem(StatusCodes.Status412PreconditionFailed)
+            .ProducesProblem(StatusCodes.Status428PreconditionRequired).ProducesProblem(StatusCodes.Status429TooManyRequests);
+        notes.MapPost("/{noteId:guid}/audio", UploadAudio).WithName("uploadPrivateNoteAudio")
+            .Accepts<PrivateNoteAudioUploadRequest>("multipart/form-data").Produces<PrivateNote>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict).ProducesProblem(StatusCodes.Status412PreconditionFailed)
+            .ProducesProblem(StatusCodes.Status413PayloadTooLarge).ProducesProblem(StatusCodes.Status415UnsupportedMediaType)
+            .ProducesProblem(StatusCodes.Status422UnprocessableEntity).ProducesProblem(StatusCodes.Status428PreconditionRequired)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable).ProducesProblem(StatusCodes.Status429TooManyRequests);
+        notes.MapGet("/{noteId:guid}/audio", DownloadAudio).WithName("downloadPrivateNoteAudio")
+            .Produces<byte[]>(StatusCodes.Status200OK, "audio/mpeg", "audio/wav", "audio/mp4", "audio/webm")
+            .ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status422UnprocessableEntity)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable).ProducesProblem(StatusCodes.Status429TooManyRequests);
+        notes.MapDelete("/{noteId:guid}/audio", DeleteAudio).WithName("deletePrivateNoteAudio")
+            .Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict).ProducesProblem(StatusCodes.Status412PreconditionFailed)
+            .ProducesProblem(StatusCodes.Status422UnprocessableEntity).ProducesProblem(StatusCodes.Status428PreconditionRequired)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable).ProducesProblem(StatusCodes.Status429TooManyRequests);
+        return endpoints;
+    }
+
+    private static async Task<IResult> List(HttpContext context, AuthenticationService authentication,
+        PrivateNoteService service, CancellationToken cancellationToken)
+    {
+        var owner = await AuthorizeAsync(context, authentication, false, cancellationToken);
+        if (owner is null) return Results.Empty;
+        if (!TryParseListQuery(context, out var query, out var errors)) return await Validation(context, errors);
+        var result = await service.ListAsync(owner.Value, query, cancellationToken);
+        return Results.Ok(new PrivateNoteListResponse(result.Items.Select(ToResponse).ToArray(), result.Page, result.PageSize, result.Total));
+    }
+
+    private static async Task<IResult> Create(HttpContext context, IAntiforgery antiforgery,
+        AuthenticationService authentication, PrivateNoteService service, CancellationToken cancellationToken)
+    {
+        var owner = await AuthorizeAsync(context, authentication, true, cancellationToken);
+        if (owner is null) return Results.Empty;
+        if (!await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
+        var key = context.Request.Headers["Idempotency-Key"].ToString();
+        if (string.IsNullOrWhiteSpace(key) || key.Length is < 16 or > 128)
+            return await Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
+        if (!(context.Request.ContentType?.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase) ?? false))
+            return await Problem(context, StatusCodes.Status415UnsupportedMediaType, "Unsupported Media Type", "unsupported_media_type");
+
+        IFormCollection form;
+        try
+        {
+            if (context.Request.ContentLength > MaxBodyBytes)
+                return await Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large");
+            form = await context.Request.ReadFormAsync(cancellationToken);
+        }
+        catch (InvalidDataException)
+        {
+            return await Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large");
+        }
+        var text = form["text"].FirstOrDefault();
+        Guid? customerId = null;
+        var customerText = form["customerId"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(customerText) && (!Guid.TryParse(customerText, out var parsedCustomerId)))
+            return await Validation(context, new Dictionary<string, string[]>(StringComparer.Ordinal) { ["customerId"] = ["CustomerId must be a valid UUID."] });
+        else if (Guid.TryParse(customerText, out parsedCustomerId)) customerId = parsedCustomerId;
+        if (form.Keys.Any(keyName => keyName is not ("text" or "customerId")))
+            return await Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
+        if (form.Files.Count > 1 || (form.Files.Count == 1 && !string.Equals(form.Files[0].Name, "audio", StringComparison.Ordinal)))
+            return await Validation(context, new Dictionary<string, string[]>(StringComparer.Ordinal) { ["audio"] = ["Only one audio field is allowed."] });
+        var fingerprintDocument = JsonSerializer.SerializeToDocument(new { customerId, text }, JsonOptions);
+        var upload = form.Files.Count == 1 ? new PrivateNoteAudioUpload(form.Files[0].OpenReadStream(), form.Files[0].ContentType, form.Files[0].FileName) : null;
+        try
+        {
+            var result = await service.CreateAsync(owner.Value, text, customerId, key, CanonicalJson.Fingerprint(fingerprintDocument), upload, cancellationToken);
+            if (result.Errors.Count > 0) return await Validation(context, result.Errors);
+            if (result.ConflictCode is not null) return await HandleConflict(context, result.ConflictCode);
+            var note = result.Note!;
+            context.Response.Headers.ETag = ETagUtility.Format(note.ConcurrencyToken);
+            context.Response.Headers.Location = $"/api/v1/private-notes/{note.Id:D}";
+            return result.Replayed ? Results.Ok(ToResponse(note)) : Results.Created(context.Response.Headers.Location.ToString(), ToResponse(note));
+        }
+        finally { upload?.Content.Dispose(); }
+    }
+
+    private static async Task<IResult> Get(Guid noteId, HttpContext context, AuthenticationService authentication,
+        PrivateNoteService service, CancellationToken cancellationToken)
+    {
+        var owner = await AuthorizeAsync(context, authentication, false, cancellationToken);
+        if (owner is null) return Results.Empty;
+        var note = await service.GetAsync(owner.Value, noteId, cancellationToken);
+        if (note is null) return await Problem(context, StatusCodes.Status404NotFound, "Not Found", "not_found");
+        context.Response.Headers.ETag = ETagUtility.Format(note.ConcurrencyToken);
+        return Results.Ok(ToResponse(note));
+    }
+
+    private static async Task<IResult> Patch(Guid noteId, HttpContext context, IAntiforgery antiforgery,
+        AuthenticationService authentication, PrivateNoteService service, CancellationToken cancellationToken)
+    {
+        var owner = await AuthorizeAsync(context, authentication, true, cancellationToken);
+        if (owner is null) return Results.Empty;
+        if (!await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
+        if (!(context.Request.ContentType?.StartsWith("application/merge-patch+json", StringComparison.OrdinalIgnoreCase) ?? false))
+            return await Problem(context, StatusCodes.Status415UnsupportedMediaType, "Unsupported Media Type", "unsupported_media_type");
+        var body = await ReadBodyAsync(context, cancellationToken);
+        if (body is null) return Results.Empty;
+        JsonNode? node;
+        try { node = JsonNode.Parse(body); }
+        catch (JsonException) { return await Problem(context, StatusCodes.Status400BadRequest, "Bad Request", "invalid_json"); }
+        if (node is not JsonObject patch) return await Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
+        var result = await service.UpdateAsync(owner.Value, noteId, patch, context.Request.Headers.IfMatch.ToString(), cancellationToken);
+        if (result.Errors.Count > 0) return await Validation(context, result.Errors);
+        if (result.ConflictCode is not null) return await HandleMutationConflict(context, result.ConflictCode);
+        context.Response.Headers.ETag = ETagUtility.Format(result.Note!.ConcurrencyToken);
+        return Results.Ok(ToResponse(result.Note));
+    }
+
+    private static async Task<IResult> Delete(Guid noteId, HttpContext context, IAntiforgery antiforgery,
+        AuthenticationService authentication, PrivateNoteService service, CancellationToken cancellationToken)
+    {
+        var owner = await AuthorizeAsync(context, authentication, true, cancellationToken);
+        if (owner is null) return Results.Empty;
+        if (!await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
+        var result = await service.DeleteAsync(owner.Value, noteId, context.Request.Headers.IfMatch.ToString(), cancellationToken);
+        if (result.ConflictCode is not null) return await HandleMutationConflict(context, result.ConflictCode);
+        return Results.NoContent();
+    }
+
+    private static async Task<IResult> UploadAudio(Guid noteId, HttpContext context, IAntiforgery antiforgery,
+        AuthenticationService authentication, PrivateNoteService service, CancellationToken cancellationToken)
+    {
+        var owner = await AuthorizeAsync(context, authentication, true, cancellationToken);
+        if (owner is null) return Results.Empty;
+        if (!await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
+        var key = context.Request.Headers["Idempotency-Key"].ToString();
+        if (string.IsNullOrWhiteSpace(key) || key.Length is < 16 or > 128) return await Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
+        if (string.IsNullOrWhiteSpace(context.Request.Headers.IfMatch)) return await Problem(context, StatusCodes.Status428PreconditionRequired, "Precondition Required", "precondition_required");
+        if (!(context.Request.ContentType?.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase) ?? false)) return await Problem(context, StatusCodes.Status415UnsupportedMediaType, "Unsupported Media Type", "unsupported_media_type");
+        IFormCollection form;
+        try { if (context.Request.ContentLength > MaxBodyBytes) return await Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large"); form = await context.Request.ReadFormAsync(cancellationToken); }
+        catch (InvalidDataException) { return await Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large"); }
+        if (form.Keys.Any(keyName => keyName != "audio") || form.Files.Count != 1 || !string.Equals(form.Files[0].Name, "audio", StringComparison.Ordinal)) return await Validation(context, new() { ["audio"] = ["Exactly one audio field is required."] });
+        using var stream = form.Files[0].OpenReadStream();
+        var result = await service.AttachAudioAsync(owner.Value, noteId, context.Request.Headers.IfMatch.ToString(), key, noteId.ToString("D"), new PrivateNoteAudioUpload(stream, form.Files[0].ContentType, form.Files[0].FileName), cancellationToken);
+        if (result.Errors.Count > 0) return await Validation(context, result.Errors);
+        if (result.ConflictCode is not null) return await HandleMutationConflict(context, result.ConflictCode);
+        context.Response.Headers.ETag = ETagUtility.Format(result.Note!.ConcurrencyToken);
+        return Results.Ok(ToResponse(result.Note));
+    }
+
+    private static async Task<IResult> DownloadAudio(Guid noteId, string? format, HttpContext context, AuthenticationService authentication, PrivateNoteService service, CancellationToken cancellationToken)
+    {
+        var owner = await AuthorizeAsync(context, authentication, false, cancellationToken);
+        if (owner is null) return Results.Empty;
+        var requestedFormat = string.IsNullOrWhiteSpace(format) ? "original" : format.Trim().ToLowerInvariant();
+        if (requestedFormat is not ("original" or "mp3"))
+            return await Validation(context, new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["format"] = ["format must be original or mp3."]
+            });
+        var result = await service.OpenAudioAsync(owner.Value, noteId, requestedFormat, cancellationToken);
+        if (result.ConflictCode is not null) return await HandleConflict(context, result.ConflictCode);
+        var contentType = requestedFormat == "mp3" ? "audio/mpeg" : result.Note!.AudioContentType!;
+        var extension = contentType switch
+        {
+            "audio/mpeg" => ".mp3",
+            "audio/wav" => ".wav",
+            "audio/mp4" => ".m4a",
+            "audio/webm" => ".webm",
+            _ => ".audio"
+        };
+        var fileName = $"private-note-{noteId:D}{extension}";
+        context.Response.Headers.ContentDisposition = $"inline; filename=\"{fileName}\"";
+        return Results.Stream(result.Stream!, contentType, enableRangeProcessing: true);
+    }
+
+    private static async Task<IResult> DeleteAudio(Guid noteId, HttpContext context, IAntiforgery antiforgery,
+        AuthenticationService authentication, PrivateNoteService service, CancellationToken cancellationToken)
+    {
+        var owner = await AuthorizeAsync(context, authentication, true, cancellationToken);
+        if (owner is null) return Results.Empty;
+        if (!await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
+        var result = await service.DeleteAudioAsync(owner.Value, noteId, context.Request.Headers.IfMatch.ToString(), cancellationToken);
+        if (result.ConflictCode is not null) return await HandleMutationConflict(context, result.ConflictCode);
+        context.Response.Headers.ETag = ETagUtility.Format(result.Note!.ConcurrencyToken);
+        return Results.NoContent();
+    }
+
+    private static async Task<Guid?> AuthorizeAsync(HttpContext context, AuthenticationService authentication, bool write, CancellationToken cancellationToken)
+    {
+        // App-only integration credentials intentionally fail closed: the
+        // existing Bearer handler has no verifiable end-user identity.
+        if (context.User.IsIntegrationPrincipal())
+        {
+            await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status403Forbidden, "Forbidden", "forbidden");
+            return null;
+        }
+        var identity = await authentication.GetActiveIdentityAsync(context.User, cancellationToken);
+        if (identity is null)
+        {
+            await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
+            return null;
+        }
+        return identity.User.Id;
+    }
+
+    private static bool TryParseListQuery(HttpContext context, out PrivateNoteListQuery query, out Dictionary<string, string[]> errors)
+    {
+        errors = new(StringComparer.Ordinal);
+        var page = ParsePositive(context.Request.Query["page"].ToString(), 1, 10_000, errors, "page");
+        var pageSize = ParsePositive(context.Request.Query["pageSize"].ToString(), 25, 100, errors, "pageSize");
+        var q = context.Request.Query["q"].ToString();
+        if (q.Length > 100) errors["q"] = ["q must not exceed 100 characters."];
+        Guid? customerId = null;
+        var customerText = context.Request.Query["customerId"].ToString();
+        if (!string.IsNullOrWhiteSpace(customerText) && !Guid.TryParse(customerText, out var parsedCustomerId)) errors["customerId"] = ["customerId must be a valid UUID."];
+        else if (Guid.TryParse(customerText, out parsedCustomerId)) customerId = parsedCustomerId;
+        query = new PrivateNoteListQuery(string.IsNullOrWhiteSpace(q) ? null : q, customerId, page, pageSize);
+        return errors.Count == 0;
+    }
+
+    private static int ParsePositive(string value, int fallback, int max, Dictionary<string, string[]> errors, string name)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return fallback;
+        if (int.TryParse(value, out var parsed) && parsed >= 1 && parsed <= max) return parsed;
+        errors[name] = [$"{name} must be between 1 and {max}."];
+        return fallback;
+    }
+
+    private static async Task<byte[]?> ReadBodyAsync(HttpContext context, CancellationToken cancellationToken)
+    {
+        if (context.Request.ContentLength > MaxBodyBytes)
+        {
+            await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large");
+            return null;
+        }
+        await using var stream = new MemoryStream();
+        var buffer = new byte[8192];
+        var total = 0;
+        int read;
+        while ((read = await context.Request.Body.ReadAsync(buffer, cancellationToken)) > 0)
+        {
+            total += read;
+            if (total > MaxBodyBytes)
+            {
+                await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large");
+                return null;
+            }
+            await stream.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+        }
+        return stream.ToArray();
+    }
+
+    private static async Task<bool> ValidateCsrfAsync(HttpContext context, IAntiforgery antiforgery)
+    {
+        try { await antiforgery.ValidateRequestAsync(context); return true; }
+        catch (AntiforgeryValidationException)
+        {
+            await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status403Forbidden, "CSRF Validation Failed", "csrf_validation_failed");
+            return false;
+        }
+    }
+
+    private static async Task<IResult> Validation(HttpContext context, Dictionary<string, string[]> errors)
+    {
+        await ProblemDetailsResponse.WriteValidationAsync(context, errors);
+        return Results.Empty;
+    }
+
+    private static Task<IResult> Problem(HttpContext context, int status, string title, string code) => WriteProblem(context, status, title, code);
+
+    private static async Task<IResult> WriteProblem(HttpContext context, int status, string title, string code)
+    {
+        await ProblemDetailsResponse.WriteAsync(context, status, title, code);
+        return Results.Empty;
+    }
+
+    private static Task<IResult> HandleConflict(HttpContext context, string code) => code switch
+    {
+        "not_found" => Problem(context, StatusCodes.Status404NotFound, "Not Found", code),
+        "payload_too_large" => Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", code),
+        "unsupported_media_type" => Problem(context, StatusCodes.Status415UnsupportedMediaType, "Unsupported Media Type", code),
+        "private_note_audio_conversion_failed" or "private_note_audio_conversion_unavailable" or "private_note_audio_conversion_timeout" => Problem(context, StatusCodes.Status503ServiceUnavailable, "Audio Conversion Unavailable", code),
+        "audio_duration_exceeded" or "audio_duration_unknown" or "invalid_audio" => Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", code),
+        "private_note_storage_failure" => Problem(context, StatusCodes.Status503ServiceUnavailable, "Storage Failure", code),
+        _ => Problem(context, StatusCodes.Status409Conflict, "Private Note Conflict", code)
+    };
+
+    private static Task<IResult> HandleMutationConflict(HttpContext context, string code) => code switch
+    {
+        "not_found" => Problem(context, StatusCodes.Status404NotFound, "Not Found", code),
+        "precondition_required" => Problem(context, StatusCodes.Status428PreconditionRequired, "Precondition Required", code),
+        "precondition_failed" => Problem(context, StatusCodes.Status412PreconditionFailed, "Precondition Failed", code),
+        "payload_too_large" => Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", code),
+        "unsupported_media_type" => Problem(context, StatusCodes.Status415UnsupportedMediaType, "Unsupported Media Type", code),
+        "audio_duration_exceeded" or "audio_duration_unknown" or "invalid_audio" => Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", code),
+        "private_note_empty" => Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", code),
+        "private_note_storage_failure" => Problem(context, StatusCodes.Status503ServiceUnavailable, "Storage Failure", code),
+        _ => Problem(context, StatusCodes.Status409Conflict, "Private Note Conflict", code)
+    };
+
+    private static PrivateNote ToResponse(Dictatia.Api.Recordings.Domain.PrivateNote note) =>
+        new(note.Id, note.CustomerId, note.Text,
+            note.HasAudio ? new PrivateNoteAudio(note.AudioContentType!, note.AudioByteLength!.Value, note.AudioDurationSeconds!.Value) : null,
+            note.CreatedAtUtc, note.UpdatedAtUtc);
+}

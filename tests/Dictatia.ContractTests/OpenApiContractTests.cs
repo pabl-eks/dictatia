@@ -387,12 +387,38 @@ public sealed class OpenApiContractTests
         Assert.Equal("updatePrivateNote", Scalar(Mapping(detail, "patch"), "operationId"));
         Assert.Equal("deletePrivateNote", Scalar(Mapping(detail, "delete"), "operationId"));
 
+        var audio = Mapping(paths, "/api/v1/private-notes/{noteId}/audio");
+        Assert.Equal("uploadPrivateNoteAudio", Scalar(Mapping(audio, "post"), "operationId"));
+        Assert.Equal("downloadPrivateNoteAudio", Scalar(Mapping(audio, "get"), "operationId"));
+        Assert.Equal("deletePrivateNoteAudio", Scalar(Mapping(audio, "delete"), "operationId"));
+        var downloadParameters = Sequence(Mapping(audio, "get"), "parameters");
+        Assert.Contains(downloadParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/PrivateNoteAudioFormat");
+        foreach (var reference in new[] { "PrivateNoteId", "ConditionalCsrfHeader", "PrivateNoteIfMatch", "PrivateNoteAudioIdempotencyKey" })
+            Assert.Contains(Sequence(Mapping(audio, "post"), "parameters").Children,
+                parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == $"#/components/parameters/{reference}");
+        foreach (var reference in new[] { "PrivateNoteId", "ConditionalCsrfHeader", "PrivateNoteIfMatch" })
+            Assert.Contains(Sequence(Mapping(audio, "delete"), "parameters").Children,
+                parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == $"#/components/parameters/{reference}");
+        var downloadContent = Mapping(Mapping(Mapping(Mapping(audio, "get"), "responses"), "200"), "content");
+        foreach (var mediaType in new[] { "audio/mpeg", "audio/wav", "audio/mp4", "audio/webm" })
+            Assert.Contains(downloadContent.Children.Keys, key => key.ToString() == mediaType);
+        Assert.DoesNotContain(downloadContent.Children.Keys, key => key.ToString() == "audio/*");
+        Assert.Contains(Mapping(audio, "get").Children.Keys, key => key.ToString() == "responses");
+        Assert.Equal("original", Scalar(Mapping(Mapping(Mapping(components, "parameters"), "PrivateNoteAudioFormat"), "schema"), "default"));
+        Assert.Equal(["original", "mp3"], Sequence(Mapping(Mapping(Mapping(components, "parameters"), "PrivateNoteAudioFormat"), "schema"), "enum").Children.Select(node => node.ToString()).ToArray());
+
         var noteProperties = Mapping(Mapping(schemas, "PrivateNote"), "properties");
         Assert.Equal("uuid", Scalar(Mapping(noteProperties, "id"), "format"));
         Assert.Equal("20000", Scalar(Mapping(noteProperties, "text"), "maxLength"));
+        var audioProperties = Mapping(Mapping(schemas, "PrivateNoteAudio"), "properties");
+        Assert.Equal("26214400", Scalar(Mapping(audioProperties, "byteLength"), "maximum"));
+        Assert.Equal("600", Scalar(Mapping(audioProperties, "durationSeconds"), "maximum"));
+        Assert.Equal(["audio"], Sequence(Mapping(schemas, "PrivateNoteAudioUploadRequest"), "required").Children.Select(node => node.ToString()));
         var createProperties = Mapping(Mapping(schemas, "PrivateNoteCreateRequest"), "properties");
         Assert.Equal("20000", Scalar(Mapping(createProperties, "text"), "maxLength"));
         Assert.Contains("customerId", createProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.Equal("binary", Scalar(Mapping(createProperties, "audio"), "format"));
+        Assert.Equal("26214400", Scalar(Mapping(createProperties, "audio"), "maxLength"));
         var patchProperties = Mapping(Mapping(schemas, "PrivateNoteMergePatch"), "properties");
         Assert.Contains("customerId", patchProperties.Children.Keys.Select(key => key.ToString()));
         Assert.Equal("uuid", Scalar(Mapping(patchProperties, "customerId"), "format"));

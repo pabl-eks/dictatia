@@ -1,6 +1,6 @@
 # ADR-006: Private Notes and Associated Audio Storage
 
-- **Status:** Accepted for MVP-009 design; implementation pending
+- **Status:** Accepted and implemented for MVP-009 Slices 1-2; Slice 3 hardening pending
 - **Date:** 2026-10-23
 
 ## Context
@@ -37,8 +37,17 @@ never grants another user access. RFC 7396 PATCH distinguishes omitted
 `customerId` (preserve), a UUID (replace) and `null` (clear).
 
 Audio is accepted only as MP3, WAV, M4A or WebM/Opus after actual
-content/container and decoded-duration validation. The hard limits are 10
-minutes and 25 MiB (26,214,400 bytes). No transcoding is added. Each note has
+content/container validation. WebM/Opus accepts both `.webm` and `.weba`
+filename extensions and MIME parameters such as `codecs=opus` are not used as
+the trust boundary. WebM duration uses the EBML nanosecond
+`TimecodeScale` and finalized `Duration` when present, or bounded audio
+timestamps and Opus packet duration when MediaRecorder omits final metadata.
+Indeterminate duration is rejected with a distinct validation code. The hard
+limits are 10 minutes and 25 MiB (26,214,400 bytes). Original audio remains
+stored without transcoding. The
+PWA displays an elapsed timer and RMS-based live microphone level meter during
+MediaRecorder capture, with reduced-motion handling and explicit resource
+cleanup. Each note has
 at most one audio object; a separate audio upload cannot replace existing
 audio, and audio deletion is allowed only while text remains.
 
@@ -48,6 +57,15 @@ retries converge; conflicting fingerprints return `idempotency_conflict`;
 raw audio is never stored in idempotency records. PATCH and all destructive or
 audio mutations require strong `If-Match`.
 
+Original audio remains stored without transcoding. The owner-authorized audio
+endpoint defaults to the original bytes and can accept `format=mp3` to perform
+a bounded, on-demand local conversion with FFmpeg. Already-MP3 sources are
+streamed directly. Conversion uses an unpredictable temporary file outside the
+webroot, explicit process arguments (never a shell), one encoder thread, a
+30-second timeout and a two-request concurrency limit. The temporary MP3 is
+deleted when the response stream is disposed; no converted attachment,
+metadata or cache entry is persisted.
+
 Audio bytes are stored outside the webroot in the existing private persistent
 Compose volume under opaque unpredictable keys. PostgreSQL stores ownership,
 text, audio metadata, the owner-editable Customer reference, timestamps, the
@@ -56,7 +74,11 @@ a private temporary file, validates it, atomically moves it to a final key,
 then commits metadata. Failed metadata commits remove the final file; failed
 binary operations leave no successful representation and keep the idempotency
 operation retryable. A bounded reconciliation pass during later storage
-operations removes unreferenced final and age-bounded temporary files.
+operations removes unreferenced final and age-bounded temporary files. The
+additive `20261023192143_PrivateNoteAudioStorage` migration adds the four
+nullable audio metadata columns. Compose mounts
+`dictatia-private-note-audio` at `/var/lib/dictatia/private-note-audio`; the
+operator must include this volume in backup and restore procedures.
 
 Deletion first commits metadata removal, making the note inaccessible, and then
 removes active audio. A binary deletion failure returns retryable
@@ -101,15 +123,16 @@ integration tokens remain intentionally unusable for private notes.
 - External object storage, a distributed transaction, an event bus or a
   dedicated cleanup worker are deferred until measured operational evidence
   requires them.
-- Transcoding is excluded until format-compatibility evidence justifies its
-  CPU, codec and failure-surface cost.
+- A permanent converted-audio attachment, external conversion API, cache or
+  background conversion worker is rejected; on-demand local MP3 conversion is
+  intentionally bounded to the download request.
 - Shared/private-per-field visibility and Activity/Commitment links are not
   MVP-009 behavior.
 
 ## Revisit triggers
 
 Revisit this ADR if audio volume or restore requirements exceed the Compose
-volume, browser evidence requires transcoding, a supported authentication
+volume, conversion demand exceeds the bounded local limits, a supported authentication
 mechanism can provide user-bound Bearer identities, private sharing is
 requested, or AI processing needs a durable boundary not expressible through
 the Recordings and Customers contracts.

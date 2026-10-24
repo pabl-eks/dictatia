@@ -1,5 +1,7 @@
 # Agent instructions — Dictatia
 
+Always begin every reply calling me by my name.
+
 Read `SPECS.md` before implementing. Treat MVP/V1/V2 boundaries as binding. Use the skills in `.agents/skills/` when relevant: `secure-by-design`, `modular-clean-architecture`, `solid-pragmatism`, `test-every-change`, `api-first-contracts`.
 
 API-first rule: update and review `contracts/openapi/dictatia-v1.yaml` before implementing an endpoint. Keep first-party and third-party clients on the same versioned API; test compatibility, authentication, object-level authorization, idempotency and documented error responses. Do not introduce UI-only business operations.

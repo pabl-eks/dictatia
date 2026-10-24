@@ -278,8 +278,8 @@ and concurrency rules.
 
 ### MVP-009 — Private note capture and upload
 
-- **Status:** IN_PROGRESS — Slice 1 implemented and validated; audio Slice 2
-  and final hardening remain pending.
+- **Status:** IN_PROGRESS — Slices 1-2 implemented and validated; Slice 3
+  hardening and final release review remain pending.
 - **Plan:** [MVP-009 — Private Note Capture and Upload](MVP-009-PRIVATE-NOTES.md).
 - **Value:** Users provide private voice or text input safely without exposing
   personal notes to other workspace members.
@@ -289,6 +289,8 @@ and concurrency rules.
   upload, authenticated playback/download, explicit deletion and manual text
   fallback. Notes may have one optional owner-editable Customer reference; a
   Customer with notes cannot be deleted (`customer_has_private_notes`).
+  Audio downloads default to the original stored format and may request a
+  bounded, temporary local MP3 conversion without creating a second attachment.
 - **Excludes:** AI transcription/extraction/summarization, persistent AI jobs,
   automatic Activity or Commitment creation, sharing, background mobile
   recording, advanced interruption recovery, calendar/map integration, external
@@ -307,8 +309,8 @@ and concurrency rules.
   stores audio bytes or leaks notes across owner/session context.
 - **Dependencies:** MVP-008 and MVP-008.1 are DONE. Final duration,
   size/media, retention, owner, Customer-association, multipart/idempotency and
-  scope decisions are approved. Slice 1 text-only runtime and migration are
-  implemented; audio runtime and final release review remain pending.
+  scope decisions are approved. Slice 1 text runtime and Slice 2 audio
+  runtime/migration are implemented and validated; Slice 3 remains pending.
 - **Commit (future):** `feat(recordings): add private note capture and upload`
 
 ### MVP-010 — Persistent AI jobs with fake providers

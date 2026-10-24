@@ -108,15 +108,14 @@ MVP-008 model, security and lifecycle remain unchanged. No subsequent
 increment is authorized automatically by this completion.
 
 MVP-009 — Private Note Capture and Upload is `IN_PROGRESS`: its final design
-and staged API contract are approved, and Slice 1 provides the owner-private
-text-note runtime foundation. Audio runtime paths are not available until
-Slice 2. Its planning baseline treats `PrivateNote` as the primary
-Recordings-module resource: a note is private to its owner and may contain text,
-audio or both, with foreground capture, supported upload, authenticated
-playback and manual text fallback. The approved audio OpenAPI paths remain
-staged and are not runtime-available in Slice 1. Slice 1 is implemented on the
-dedicated feature branch; the remaining audio and hardening work is not
-authorized automatically. Final decisions set 10-minute/25-MiB actual-media validation,
+and API contract are approved, Slices 1-2 provide the owner-private text and
+audio runtime foundation, and Slice 3 hardening/release review remains pending.
+Its planning baseline treats `PrivateNote` as the primary Recordings-module
+resource: a note is private to its owner and may contain text, audio or both,
+with foreground capture, supported upload, authenticated playback and manual
+text fallback. The audio OpenAPI paths are runtime-available after Slice 2.
+The implementation remains on the dedicated feature branch; no subsequent
+increment is authorized automatically. Final decisions set 10-minute/25-MiB actual-media validation,
 MP3/WAV/M4A/WebM-Opus support, owner-editable Customer association, owner-scoped
 idempotency and restrictive Customer deletion. App-only technical Bearer
 credentials remain denied; a future Bearer request must carry a verifiable user

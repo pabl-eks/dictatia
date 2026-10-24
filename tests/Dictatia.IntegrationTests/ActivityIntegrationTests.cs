@@ -629,9 +629,11 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
 
         var firstPage = await GetTimelineAsync(client, "/api/v1/activities?section=upcoming&limit=1");
         Assert.NotNull(firstPage.NextCursor);
-        var tampered = firstPage.NextCursor![..^1] + (firstPage.NextCursor.EndsWith("A", StringComparison.Ordinal) ? "B" : "A");
+        var tampered = TamperBase64UrlToken(firstPage.NextCursor!);
         var invalid = await client.GetAsync($"/api/v1/activities?section=upcoming&cursor={Uri.EscapeDataString(tampered)}");
         Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+        var malformed = await client.GetAsync($"/api/v1/activities?section=upcoming&cursor={Uri.EscapeDataString("not-base64!")}");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, malformed.StatusCode);
         var incompatible = await client.GetAsync($"/api/v1/activities?section=history&cursor={Uri.EscapeDataString(firstPage.NextCursor)}");
         Assert.Equal(HttpStatusCode.UnprocessableEntity, incompatible.StatusCode);
 
@@ -661,7 +663,7 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         Assert.Equal(upcoming.TimelineReference, history.TimelineReference);
         Assert.DoesNotContain(history.Items, item => item.Id == exactBoundary.Id);
 
-        var tampered = upcoming.TimelineReference[..^1] + (upcoming.TimelineReference.EndsWith("A", StringComparison.Ordinal) ? "B" : "A");
+        var tampered = TamperBase64UrlToken(upcoming.TimelineReference);
         var invalid = await client.GetAsync($"/api/v1/customers/{customer.Id}/activities?section=history&timelineReference={Uri.EscapeDataString(tampered)}");
         Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
         var otherCustomer = await CreateCustomerAsync(client, csrf, "Other shared timeline reference customer", "activity-customer-0029");
@@ -772,6 +774,33 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<TimelineResponse>())!;
     }
+
+    private static string TamperBase64UrlToken(string token)
+    {
+        var originalBytes = DecodeBase64UrlToken(token);
+        Assert.NotEmpty(originalBytes);
+        Assert.Equal(token, EncodeBase64UrlToken(originalBytes));
+
+        var tamperedBytes = originalBytes.ToArray();
+        var index = tamperedBytes.Length / 2;
+        tamperedBytes[index] = tamperedBytes[index] == (byte)'A' ? (byte)'B' : (byte)'A';
+        Assert.False(originalBytes.SequenceEqual(tamperedBytes));
+
+        var tampered = EncodeBase64UrlToken(tamperedBytes);
+        Assert.NotEqual(token, tampered);
+        Assert.False(originalBytes.SequenceEqual(DecodeBase64UrlToken(tampered)));
+        return tampered;
+    }
+
+    private static byte[] DecodeBase64UrlToken(string token)
+    {
+        var base64 = token.Replace('-', '+').Replace('_', '/');
+        base64 = base64.PadRight(base64.Length + (4 - base64.Length % 4) % 4, '=');
+        return Convert.FromBase64String(base64);
+    }
+
+    private static string EncodeBase64UrlToken(byte[] bytes) =>
+        Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
     private static Task<HttpResponseMessage> GetCustomerAsync(HttpClient client, Guid id) => client.GetAsync($"/api/v1/customers/{id}");
     private static async Task<string> GetCsrfAsync(HttpClient client) => (await (await client.GetAsync("/api/v1/auth/csrf")).Content.ReadFromJsonAsync<CsrfToken>())!.Token;

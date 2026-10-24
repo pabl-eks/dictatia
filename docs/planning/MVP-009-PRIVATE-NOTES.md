@@ -1,6 +1,6 @@
 # MVP-009 — Private Note Capture and Upload
 
-**Status:** `IN_PROGRESS — Slice 1 implemented and validated; Slices 2-3 pending`
+**Status:** `IN_PROGRESS — Slices 1-2 implemented and validated; Slice 3 pending`
 **Scope:** MVP-009 only
 **Depends on:** MVP-008 and MVP-008.1 (`DONE`)
 **Owner module:** Recordings, with a narrow Customers application contract
@@ -8,11 +8,11 @@
 
 This document is the approved planning baseline and implementation record for
 the private-note increment. The product, security and API decisions below are
-final for MVP-009. Slice 1 now provides the text-only runtime foundation;
-audio paths remain staged and are not runtime-available until Slice 2 and the
-final release review. MVP-009 itself remains in progress. This implementation
-adds only the approved Recordings runtime, additive migration and cached PWA
-surface; it does not change dependencies or deployment configuration.
+final for MVP-009. Slices 1-2 are runtime-implemented and validated; Slice 3
+hardening and release review remains pending. MVP-009 itself remains in
+progress. The implementation adds only the approved Recordings runtime,
+additive migration, private filesystem storage and cached PWA surface; it does
+not add a generic attachment subsystem or external media service.
 
 ## 1. Governance and repository evidence
 
@@ -25,8 +25,8 @@ surface; it does not change dependencies or deployment configuration.
 - The explicit product-owner approval dated 2026-10-23 resolves the design
   blockers recorded in the earlier planning baseline and moves MVP-009 to
   `READY`.
-- Slice 1 implementation is confined to the Recordings vertical slice and its
-  additive migration; no audio storage, provider or AI work is included.
+- Slices 1-2 remain confined to the Recordings vertical slice and additive
+  migrations; transcription, providers and AI work are not included.
 
 ## 2. Approved domain, privacy and security decisions
 
@@ -72,14 +72,33 @@ notes unchanged. Backup retention is separate from active-data deletion.
 
 - Maximum duration is 10 minutes.
 - Maximum uploaded file size is 25 MiB (26,214,400 bytes).
-- Accepted formats are MP3, WAV, M4A and WebM/Opus.
-- The server validates actual content/container characteristics and decoded
-  duration and size, never only a filename or declared MIME type.
+- Accepted formats are MP3, WAV, M4A and WebM/Opus. WebM/Opus accepts both
+  `.webm` and `.weba` filename extensions; both extensions undergo the same
+  content-based validation and MIME parameters such as `codecs=opus` are
+  normalized rather than trusted.
+- The server validates actual content/container characteristics, container
+  duration metadata and size, never only a filename or declared MIME type.
+  WebM/Opus validation walks the EBML `Info`, `Tracks` and `Cluster` elements,
+  applies the nanosecond `TimecodeScale`, and derives a bounded duration from
+  audio timestamps when finalized `Duration` metadata is absent. Stable
+  validation codes distinguish `invalid_audio`, `audio_duration_exceeded` and
+  `audio_duration_unknown`.
 - Malformed, spoofed, unsupported, oversized and over-duration files return
   stable Problem Details and are not exposed or persisted.
-- No transcoding is introduced. Browser `MediaRecorder` output depends on
+- Original audio remains stored without transcoding. Browser `MediaRecorder` output depends on
   capability detection; the client chooses a server-supported MIME/codec and
-  keeps manual text entry available when capture is unsupported.
+  keeps manual text entry available when capture is unsupported. While a
+  recording is active, the PWA shows a reduced-motion-aware recording LED,
+  elapsed timer and RMS-based microphone level meter using the same
+  `MediaStream` as `MediaRecorder`; all tracks, animation frames, audio nodes,
+  contexts and object URLs are released when capture ends or the form unmounts.
+- The authenticated audio endpoint defaults to the original stored bytes and
+  accepts `format=mp3` for a bounded, on-demand local FFmpeg conversion. An
+  already-MP3 source is streamed directly. Conversion uses a temporary file
+  outside the webroot, a 30-second timeout, one FFmpeg worker thread and a
+  two-request concurrency limit; converted bytes are never persisted as note
+  metadata or a second attachment. Conversion failures return retryable
+  Problem Details and leave the original unchanged.
 - MVP-009 introduces no automatic expiration or retention cleanup. Owners
   explicitly delete notes; deployment backup policy governs historical copies.
 
@@ -113,14 +132,16 @@ successful result, so a safe retry can complete after cleanup.
 PostgreSQL stores note metadata, owner user ID, optional mutable Customer ID,
 text, audio metadata, timestamps, concurrency token and an opaque storage
 reference. The Customer foreign key is restrictive/no-action. Physical audio
-paths and storage keys never cross the API boundary.
+paths and storage keys never cross the API boundary. The incremental
+`20261023192143_PrivateNoteAudioStorage` migration adds only the four nullable
+audio metadata columns to the existing `PrivateNotes` table.
 
 Audio bytes are stored outside the webroot in the existing private persistent
 Compose volume. The application uses this deterministic sequence:
 
 1. Stream the upload to a private temporary file under the configured storage
    root, enforcing the byte bound while receiving it.
-2. Inspect actual media/container data and decoded duration. Reject and remove
+2. Inspect actual media/container data and duration metadata. Reject and remove
    the temporary file on any validation failure.
 3. Move the validated file to an unpredictable final key using an atomic file
    operation, then commit the note metadata in the database transaction.
@@ -142,7 +163,7 @@ consistency protocol, not a distributed transaction, event bus or dedicated
 worker. Historical backup copies may retain deleted bytes until the
 deployment's normal backup retention expires.
 
-## 4. Approved API surface (Slice 1 text runtime; audio staged)
+## 4. Approved API surface (Slices 1-2 runtime available)
 
 Only these OpenAPI 3.1 paths are approved:
 
@@ -162,7 +183,9 @@ CSRF header for cookie mutations, strong ETags and `If-Match`, required
 idempotency headers, bounded `page`/`pageSize`/`q`/`customerId` filters and
 stable ordering by `createdAtUtc` descending then UUID. Responses expose only
 safe note/audio metadata; binary playback is authenticated inline output with
-server-selected content type and no path disclosure.
+server-selected content type and no path disclosure. The audio endpoint accepts
+optional `format=original|mp3` (default `original`); `mp3` is an on-demand local
+conversion with no permanent output.
 
 The RFC 7396 PATCH accepts `customerId` as an optional association member:
 omission preserves the current value, a UUID replaces it and explicit `null`
@@ -170,11 +193,14 @@ clears it. The owner must supply the current ETag, and a customer reference is
 validated before the note mutation is committed.
 
 Problem Details use stable codes for validation, unsupported/invalid media,
+including `audio_duration_exceeded` only when the calculated WebM duration is
+over the limit and `audio_duration_unknown` when no reliable bounded duration
+can be established; other stable codes cover
 `private_note_empty`, `private_note_audio_exists`, `customer_has_private_notes`,
 `idempotency_conflict`, stale/missing ETags and retryable storage failure.
-The Slice 1 runtime exposes the collection and note-detail text operations
-only. The audio subresource paths remain staged in the authoritative contract
-and do not appear in runtime OpenAPI until Slice 2 implementation.
+All eight operations above are runtime available. Runtime OpenAPI exposes the audio
+subresource operations, multipart headers, concrete binary media types and
+safe audio metadata schema; no storage key or filesystem path is returned.
 
 ## 5. Frontend and cache boundary
 
@@ -202,7 +228,7 @@ fallback states. It does not add a form framework or navigation system.
    missing user identity is denied generically.
 4. Customer references are optional, owner-editable, workspace-valid and
    restrictive; customer deletion returns `409 customer_has_private_notes`.
-5. Actual media content, decoded duration and byte size are validated against
+5. Actual media content, container duration metadata and byte size are validated against
    10 minutes and 26,214,400 bytes for MP3, WAV, M4A and WebM/Opus.
 6. Note creation and audio attachment are idempotent under sequential and
    concurrent equivalent retries; conflicts return `409` and no raw audio is
@@ -211,14 +237,14 @@ fallback states. It does not add a form framework or navigation system.
    leave no partial metadata/file mutation on stale or failed requests.
 8. Storage failures, interrupted uploads and deletion failures are retryable,
    do not expose partial audio and are covered by bounded orphan cleanup.
-9. Audio playback is authenticated, owner-scoped and absent from query or
+9. Audio playback and format downloads are authenticated, owner-scoped and absent from query or
    browser caches; backups are documented as a separate retention domain.
 10. The PWA preserves owner/workspace cache isolation, background revalidation,
     stale-response guards, accessible cancellation and responsive error states.
 11. PostgreSQL/Testcontainers, contract, security, frontend and migration
     tests cover the negative cases, and existing CRM behavior remains green.
 
-## 7. Implementation slices (authorized increment; Slice 1 complete)
+## 7. Implementation slices (authorized increment; Slices 1-2 complete)
 
 ### Slice 1 — Private Notes foundation — DONE
 
@@ -228,40 +254,54 @@ cached PWA surface. Verify user-bound Bearer rejection, cookie CSRF, ETags,
 restrictive Customer deletion and cross-owner isolation.
 
 Slice 1 is implemented and validated. Its focused validation covers the
-editable association; the runtime includes only text-only
-multipart creation, list/detail, text PATCH and note DELETE. Audio capture,
-storage and playback remain outside this slice.
+editable association, owner isolation and the text-only runtime foundation.
 
 #### Slice 1 validation evidence
 
 - `dotnet build Dictatia.slnx --no-restore` passed with zero warnings/errors.
-- PostgreSQL/Testcontainers `PrivateNoteIntegrationTests`: 5/5 passed,
+- PostgreSQL/Testcontainers `PrivateNoteIntegrationTests`: 18/18 passed,
   including migration, owner isolation, active-membership denial, app-only
   Bearer rejection, Customer deletion restriction, association clearing and
-  replacement, ETag rotation and concurrent writers. The final full
-  integration suite passed 156/156; an earlier run exposed a transient
-  Activities cursor assertion that passed on the final rerun and is unrelated
-  to this refinement.
+  replacement, ETag rotation and concurrent writers. The full integration
+  suite passed 169/169 in three consecutive runs with normal parallelism.
+  `ActivityIntegrationTests` passed 18/18 in three consecutive class runs,
+  and the previously intermittent tampered-cursor test passed 30/30 in a
+  sequential focused run after its deterministic byte-level tampering fix.
 - Unit tests: 111/111 passed. Contract tests: 16/16 passed.
-- Runtime OpenAPI integration validation passed for the five text operations,
+- Runtime OpenAPI integration validation passed for the text operations,
   security alternatives, query/header metadata, ETags, response schema bounds
-  and deferred audio paths.
-- Frontend Vitest: 9 files, 135 tests passed; TypeScript lint and production
+  and the implemented audio paths.
+- Frontend Vitest: 9 files, 141 tests passed; TypeScript lint and production
   build passed.
 - `dotnet ef migrations has-pending-model-changes` and `git diff --check`
   passed. Redocly CLI was not available in the environment; repository
   contract tests and the runtime OpenAPI test were used instead.
 
-### Slice 2 — Audio capture and storage
+### Slice 2 — Audio capture and storage — DONE
 
-Implement private temporary/final storage, actual media and duration
-validation, atomic multipart create, audio attachment/playback/delete and
-foreground MediaRecorder/manual fallback. Verify format variance, spoofed and
-corrupt media, limits, cancellation, partial failures and retry cleanup.
+Slice 2 implements private temporary/final storage, actual media and duration
+metadata validation, including WebM/Opus EBML timebase and Cluster timestamp
+fallbacks for MediaRecorder files without finalized duration metadata, atomic multipart create, audio attachment/playback/delete,
+foreground MediaRecorder/manual upload fallback, `.webm`/`.weba` round-trip
+compatibility and a live recording level indicator, plus bounded orphan cleanup.
+The audio download action also lets an owner choose the original representation
+or a temporary on-demand MP3 conversion. FFmpeg is installed in the API runtime
+image; conversion is owner-authorized, bounded and never persisted.
+The focused PostgreSQL, runtime OpenAPI and frontend tests cover supported
+format variance, spoofed/corrupt media, WebM duration units and timestamp
+fallbacks, limits, cancellation, partial failure cleanup, concurrent/idempotent
+retries and cache invalidation. No browser-generated binary fixture is checked
+into the repository; the WebM regressions use bounded EBML/Opus fixtures and a
+manual Chrome MediaRecorder upload remains part of Slice 3 release hardening.
+
+The default storage path is `private-data/private-note-audio` under the
+application base directory. Compose deployments bind the persistent
+`dictatia-private-note-audio` volume at `/var/lib/dictatia/private-note-audio`;
+operators must include that volume in backup and restore procedures.
 
 ### Slice 3 — Hardening and release review
 
-Compare runtime OpenAPI with this staged contract, verify migration/restore
+Compare runtime OpenAPI with the authoritative contract, verify migration/restore
 and backup wording, cache/logout isolation, security and accessibility
 regressions, and run the complete CRM regression matrix. Human review is
 required before MVP-009 can move to `DONE`.
@@ -271,7 +311,7 @@ required before MVP-009 can move to `DONE`.
 The product decisions, module ownership, API operations, authorization,
 privacy, persistence, media, deletion, idempotency and test expectations are
 approved. MVP-009 satisfied the repository Definition of Ready and remains
-`IN_PROGRESS` while Slice 1 is complete and Slices 2-3 remain pending.
+`IN_PROGRESS` while Slices 1-2 are complete and Slice 3 remains pending.
 
 The following are implementation acceptance prerequisites, not unresolved
 product decisions:
@@ -279,13 +319,14 @@ product decisions:
 - the existing Bearer handler must provide a verifiable user identity before
   any Bearer private-note operation is enabled; current app-only integration
   credentials remain fail-closed;
-- actual media/container and duration libraries must be selected within the
-  existing dependency policy and tested against the approved formats;
+- media/container validation is implemented with bounded structural parsers
+  for the four approved formats; release hardening should continue to test
+  parser coverage against representative real files;
 - application-level orphan reconciliation must be bounded, observable and
   safe across restart/restore without becoming a new worker subsystem.
 
-Slice 1 runtime endpoints, migration and frontend surface are implemented;
-audio runtime, storage and playback remain unimplemented. MVP-010 durable AI jobs,
+Slice 1 and Slice 2 runtime endpoints, migrations, storage and frontend surface
+are implemented. MVP-010 durable AI jobs,
 MVP-011 provider integration and MVP-012 draft confirmation remain future
 increments and are not authorized by MVP-009.
 

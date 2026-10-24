@@ -165,7 +165,7 @@ builder.Services.AddOpenApi("v1", options =>
             AddEtag(operation, "200", "201");
         }
 
-        foreach (var operationId in new[] { "createPrivateNote" })
+        foreach (var operationId in new[] { "createPrivateNote", "uploadPrivateNoteAudio" })
         {
             if (FindOperation(document, operationId) is not { } operation) continue;
             AddParameter(operation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String);
@@ -189,14 +189,34 @@ builder.Services.AddOpenApi("v1", options =>
             AddParameter(operation, "If-Match", ParameterLocation.Header, true, JsonSchemaType.String);
         }
 
-        foreach (var operationId in new[] { "updatePrivateNote", "deletePrivateNote" })
+        foreach (var operationId in new[] { "updatePrivateNote", "deletePrivateNote", "uploadPrivateNoteAudio" })
         {
             if (FindOperation(document, operationId) is not { } operation) continue;
             AddParameter(operation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String);
             AddParameter(operation, "If-Match", ParameterLocation.Header, true, JsonSchemaType.String, minLength: 1);
         }
 
-        foreach (var operationId in new[] { "getCommercialGroup", "updateCommercialGroup", "getCustomer", "updateCustomer", "getCustomerContact", "updateCustomerContact", "getCustomerActivity", "updateCustomerActivity", "getCommitment", "updateCommitment", "getPrivateNote" })
+        foreach (var operationId in new[] { "deletePrivateNoteAudio" })
+        {
+            if (FindOperation(document, operationId) is not { } operation) continue;
+            AddParameter(operation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String);
+            AddParameter(operation, "If-Match", ParameterLocation.Header, true, JsonSchemaType.String, minLength: 1);
+        }
+
+        if (FindOperation(document, "downloadPrivateNoteAudio") is { } downloadPrivateNoteAudio)
+        {
+            AddParameter(downloadPrivateNoteAudio, "format", ParameterLocation.Query, false, JsonSchemaType.String,
+                maxLength: 8, defaultValue: "original");
+            if (downloadPrivateNoteAudio.Parameters?.FirstOrDefault(item => item.Name == "format" && item.In == ParameterLocation.Query) is OpenApiParameter formatParameter &&
+                formatParameter.Schema is OpenApiSchema formatSchema)
+            {
+                formatSchema.Enum = [JsonValue.Create("original"), JsonValue.Create("mp3")];
+            }
+            AddResponseHeader(downloadPrivateNoteAudio, "200", "Content-Disposition", "string");
+            AddResponseHeader(downloadPrivateNoteAudio, "200", "Content-Length", format: "int64", type: JsonSchemaType.Integer);
+        }
+
+        foreach (var operationId in new[] { "getCommercialGroup", "updateCommercialGroup", "getCustomer", "updateCustomer", "getCustomerContact", "updateCustomerContact", "getCustomerActivity", "updateCustomerActivity", "getCommitment", "updateCommitment", "getPrivateNote", "uploadPrivateNoteAudio" })
         {
             if (FindOperation(document, operationId) is { } operation) AddEtag(operation, "200");
         }
@@ -220,7 +240,7 @@ builder.Services.AddOpenApi("v1", options =>
 
         if (document.Components is { Schemas: { } privateNoteSchemas })
         {
-            foreach (var schemaName in new[] { "PrivateNoteResponse", "PrivateNoteTextCreateRequest", "PrivateNoteMergePatch" })
+            foreach (var schemaName in new[] { "PrivateNote", "PrivateNoteAudio", "PrivateNoteCreateRequest", "PrivateNoteAudioUploadRequest", "PrivateNoteMergePatch" })
             {
                 if (!privateNoteSchemas.TryGetValue(schemaName, out var component) || component is not OpenApiSchema schema)
                     continue;
@@ -228,9 +248,24 @@ builder.Services.AddOpenApi("v1", options =>
                 schema.AdditionalPropertiesAllowed = false;
                 if (schema.Properties is { } properties && properties.TryGetValue("text", out var text) && text is OpenApiSchema textSchema)
                     textSchema.MaxLength = 20_000;
+                if (schemaName is "PrivateNoteCreateRequest" or "PrivateNoteAudioUploadRequest" &&
+                    schema.Properties is { } multipartProperties)
+                {
+                    multipartProperties["audio"] = new OpenApiSchema
+                    {
+                        Type = JsonSchemaType.String,
+                        Format = "binary",
+                        MaxLength = 26_214_400
+                    };
+                }
             }
 
-            if (privateNoteSchemas.TryGetValue("PrivateNoteResponse", out var responseComponent) &&
+            // Stream is an implementation detail of the multipart endpoint;
+            // expose the approved binary part shape instead of a runtime
+            // component schema for System.IO.Stream.
+            privateNoteSchemas.Remove("Stream");
+
+            if (privateNoteSchemas.TryGetValue("PrivateNote", out var responseComponent) &&
                 responseComponent is OpenApiSchema responseSchema)
             {
                 responseSchema.Required = new HashSet<string>(["id", "customerId", "text", "audio", "createdAtUtc", "updatedAtUtc"], StringComparer.Ordinal);
@@ -318,7 +353,7 @@ builder.Services.AddOpenApi("v1", options =>
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
         }
 
-        foreach (var operationId in new[] { "listPrivateNotes", "createPrivateNote", "getPrivateNote", "updatePrivateNote", "deletePrivateNote" })
+        foreach (var operationId in new[] { "listPrivateNotes", "createPrivateNote", "getPrivateNote", "updatePrivateNote", "deletePrivateNote", "uploadPrivateNoteAudio", "downloadPrivateNoteAudio", "deletePrivateNoteAudio" })
         {
             if (FindOperation(document, operationId) is { } operation)
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
