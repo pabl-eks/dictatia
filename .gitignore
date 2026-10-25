@@ -72,6 +72,11 @@ Desktop.ini
 **/recordings/
 **/audio-storage/
 
+# The Recordings module contains source code; only runtime recording assets
+# remain ignored.
+!src/backend/Dictatia.Api/Recordings/
+!src/backend/Dictatia.Api/Recordings/**
+
 # Python helpers / caches
 __pycache__/
 .pytest_cache/

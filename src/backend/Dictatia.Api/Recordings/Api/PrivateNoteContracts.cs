@@ -1,0 +1,34 @@
+using System.ComponentModel.DataAnnotations;
+
+namespace Dictatia.Api.Recordings.Api;
+
+public sealed record PrivateNoteCreateRequest(
+    [property: StringLength(20_000)] string? Text,
+    Guid? CustomerId,
+    Stream? Audio);
+
+public sealed record PrivateNoteMergePatch(
+    [property: StringLength(20_000)] string? Text = null,
+    Guid? CustomerId = null,
+    bool RemoveAudio = false);
+
+public sealed record PrivateNoteAudio(
+    [property: StringLength(100)] string ContentType,
+    [property: Range(1, 26_214_400)] long ByteLength,
+    [property: Range(0, 600)] double DurationSeconds);
+
+public sealed record PrivateNoteAudioUploadRequest(Stream Audio);
+
+public sealed record PrivateNote(
+    Guid Id,
+    Guid? CustomerId,
+    string? Text,
+    PrivateNoteAudio? Audio,
+    DateTime CreatedAtUtc,
+    DateTime UpdatedAtUtc);
+
+public sealed record PrivateNoteListResponse(
+    IReadOnlyList<PrivateNote> Items,
+    int Page,
+    int PageSize,
+    int Total);

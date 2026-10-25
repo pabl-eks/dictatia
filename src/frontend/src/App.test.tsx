@@ -434,8 +434,12 @@ describe('App', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Commitments' })).toBeInTheDocument())
     expect(screen.getByRole('tab', { name: 'Commitments' })).toHaveAttribute('aria-selected', 'true')
-    expect(requests.some(path => path.startsWith('/api/v1/commitments?') && path.includes(`customerId=${customerId}`))).toBe(true)
-    expect(screen.getByText('No commitments match the selected filters.')).toBeInTheDocument()
+    await waitFor(() => {
+      const commitmentRequest = requests.find(path => path.startsWith('/api/v1/commitments?'))
+      expect(commitmentRequest).toBeDefined()
+      expect(new URL(commitmentRequest!, 'http://localhost').searchParams.get('customerId')).toBe(customerId)
+    })
+    expect(await screen.findByText('No commitments match the selected filters.')).toBeInTheDocument()
   })
 
   it.each(['MEMBER', 'ADMIN'] as const)('opens the customer list after logging in as %s from a persisted customer detail route', async role => {

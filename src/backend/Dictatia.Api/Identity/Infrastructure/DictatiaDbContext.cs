@@ -3,6 +3,7 @@ using Dictatia.Api.Customers.Domain;
 using Dictatia.Api.Contacts.Domain;
 using Dictatia.Api.Activities.Domain;
 using Dictatia.Api.Commitments.Domain;
+using Dictatia.Api.Recordings.Domain;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
@@ -28,6 +29,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
     public DbSet<Activity> Activities => Set<Activity>();
     public DbSet<ActivityContact> ActivityContacts => Set<ActivityContact>();
     public DbSet<Commitment> Commitments => Set<Commitment>();
+    public DbSet<PrivateNote> PrivateNotes => Set<PrivateNote>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -461,6 +463,27 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(commitment => commitment.UpdatedByUserId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<Integration>().WithMany().HasForeignKey(commitment => commitment.CreatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<Integration>().WithMany().HasForeignKey(commitment => commitment.UpdatedByIntegrationId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        builder.Entity<PrivateNote>(entity =>
+        {
+            entity.ToTable("PrivateNotes");
+            entity.HasKey(note => note.Id);
+            entity.Property(note => note.OwnerUserId).IsRequired();
+            entity.Property(note => note.CustomerId);
+            entity.Property(note => note.Text).HasMaxLength(20_000);
+            entity.Property(note => note.CreatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(note => note.UpdatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(note => note.ConcurrencyToken).IsConcurrencyToken();
+            entity.Property(note => note.AudioContentType).HasMaxLength(100);
+            entity.Property(note => note.AudioByteLength);
+            entity.Property(note => note.AudioDurationSeconds);
+            entity.Property(note => note.AudioStorageKey).HasMaxLength(200);
+            entity.HasIndex(note => new { note.OwnerUserId, note.CreatedAtUtc, note.Id })
+                .HasDatabaseName("IX_PrivateNotes_OwnerCreatedId");
+            entity.HasIndex(note => note.CustomerId).HasDatabaseName("IX_PrivateNotes_CustomerId");
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(note => note.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Customer>().WithMany().HasForeignKey(note => note.CustomerId).OnDelete(DeleteBehavior.Restrict);
         });
 
         builder.Entity<CustomerDeletionAudit>(entity =>

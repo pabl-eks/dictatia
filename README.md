@@ -65,6 +65,14 @@ Invitations and password recovery require SMTP configuration in the deployment e
 
 The MVP Compose stack applies EF Core migrations automatically for its single API instance and persists ASP.NET Core Data Protection keys in the `dictatia-data-protection-keys` volume. For a production deployment, place the stack behind HTTPS and protect the database and key volumes.
 
+The API image includes the maintained Debian `ffmpeg` package for owner-authorized
+on-demand MP3 downloads of private-note audio. The original audio remains in the
+private volume; conversion uses temporary files, a 30-second timeout and a
+two-request concurrency limit. Deployments may override `DICTATIA_FFMPEG_PATH`,
+`DICTATIA_AUDIO_CONVERSION_TIMEOUT_SECONDS` and
+`DICTATIA_AUDIO_CONVERSION_MAX_CONCURRENT` when operating under a compatible
+runtime policy.
+
 ### Reverse proxy and client IP trust
 
 Dictatia uses the effective client IP for bounded authentication and technical-integration rate limits. ASP.NET Core processes `X-Forwarded-For` and `X-Forwarded-Proto` only when the immediate connection is an explicitly trusted proxy. With no `ForwardedHeaders:KnownProxies` or `ForwardedHeaders:KnownNetworks` entries, forwarded headers are ignored and the connection's actual remote IP is used. This default prevents a client from forging `X-Forwarded-For` to evade limits.

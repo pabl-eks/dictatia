@@ -107,16 +107,17 @@ plus customer-scoped server-side Activity discovery for global creation. The
 MVP-008 model, security and lifecycle remain unchanged. No subsequent
 increment is authorized automatically by this completion.
 
-MVP-009 — Private Note Capture and Upload is the next candidate but remains
-`READY`: its final design and staged API contract are approved, but runtime
-paths are not available. Its planning baseline treats `PrivateNote` as the primary
-The explicit approval makes this the next authorized increment; implementation
-is still pending and must start on its dedicated feature branch.
-Recordings-module resource: a note is private to its owner and may contain text,
-audio or both, with foreground capture, supported upload, authenticated
-playback and manual text fallback. The approved staged OpenAPI contract is not runtime-
-available. Final decisions set 10-minute/25-MiB actual-media validation,
-MP3/WAV/M4A/WebM-Opus support, immutable Customer association, owner-scoped
+MVP-009 — Private Note Capture and Upload is `IN_REVIEW`: its final design
+and API contract are approved, Slices 1-3 provide the owner-private text and
+audio runtime plus hardening evidence, and human review/merge remain before
+the workflow permits `DONE`.
+Its planning baseline treats `PrivateNote` as the primary Recordings-module
+resource: a note is private to its owner and may contain text, audio or both,
+with foreground capture, supported upload, authenticated playback and manual
+text fallback. The audio OpenAPI paths are runtime-available after Slice 2.
+The implementation remains on the dedicated feature branch; no subsequent
+increment is authorized automatically. Final decisions set 10-minute/25-MiB actual-media validation,
+MP3/WAV/M4A/WebM-Opus support, owner-editable Customer association, owner-scoped
 idempotency and restrictive Customer deletion. App-only technical Bearer
 credentials remain denied; a future Bearer request must carry a verifiable user
 identity. MVP-010 persistent AI jobs, MVP-011 provider integration

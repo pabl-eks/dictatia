@@ -58,6 +58,8 @@ public static class IdentityModule
             .Configure(options => options.PublicAppUrl = configuration["PublicAppUrl"] ?? "http://localhost:5173")
             .Validate(options => Uri.TryCreate(options.PublicAppUrl, UriKind.Absolute, out _), "PublicAppUrl must be an absolute URL.")
             .ValidateOnStart();
+        services.AddOptions<Dictatia.Api.Recordings.Application.PrivateNoteAudioOptions>()
+            .Bind(configuration.GetSection(Dictatia.Api.Recordings.Application.PrivateNoteAudioOptions.SectionName));
         services.AddSingleton<IValidateOptions<SmtpOptions>, SmtpOptionsValidator>();
         services.AddSingleton<IValidateOptions<EmailOptions>, EmailOptionsValidator>();
 
@@ -137,6 +139,11 @@ public static class IdentityModule
         services.AddScoped<Dictatia.Api.Commitments.Application.CommitmentService>();
         services.AddScoped<Dictatia.Api.Commitments.Application.CommitmentAssignedUserLookup>();
         services.AddScoped<Dictatia.Api.Customers.Application.ICustomerCommitmentReferenceChecker, Dictatia.Api.Commitments.Application.CommitmentReferenceChecker>();
+        services.AddScoped<Dictatia.Api.Customers.Application.ICustomerPrivateNoteReferenceChecker, Dictatia.Api.Recordings.Application.PrivateNoteReferenceChecker>();
+        services.AddScoped<Dictatia.Api.Recordings.Application.PrivateNoteService>();
+        services.AddSingleton<Dictatia.Api.Recordings.Application.IPrivateNoteAudioStorage, Dictatia.Api.Recordings.Application.PrivateNoteAudioStorage>();
+        services.Configure<Dictatia.Api.Recordings.Application.PrivateNoteAudioConversionOptions>(configuration.GetSection(Dictatia.Api.Recordings.Application.PrivateNoteAudioConversionOptions.SectionName));
+        services.AddSingleton<Dictatia.Api.Recordings.Application.IPrivateNoteAudioConverter, Dictatia.Api.Recordings.Application.FfmpegPrivateNoteAudioConverter>();
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityQueryService>();
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityResponsibleUserLookup>();
         services.AddOptions<Dictatia.Api.Activities.Application.ActivitySummaryOptions>()

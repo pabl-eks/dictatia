@@ -25,6 +25,10 @@ services:
       ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=dictatia;Username=dictatia;Password=${DICTATIA_DB_PASSWORD:-dictatia-dev-password};GSS Encryption Mode=Disable
       Database__ApplyMigrations: "true"
       DataProtection__KeyDirectory: /var/lib/dictatia/keys
+      PrivateNotes__Audio__StoragePath: /var/lib/dictatia/private-note-audio
+      PrivateNotes__AudioConversion__FfmpegPath: ${DICTATIA_FFMPEG_PATH:-ffmpeg}
+      PrivateNotes__AudioConversion__TimeoutSeconds: ${DICTATIA_AUDIO_CONVERSION_TIMEOUT_SECONDS:-30}
+      PrivateNotes__AudioConversion__MaxConcurrentConversions: ${DICTATIA_AUDIO_CONVERSION_MAX_CONCURRENT:-2}
       Invitations__LifetimeDays: ${DICTATIA_INVITATION_LIFETIME_DAYS:-30}
       EmailVerification__CodeLifetimeMinutes: ${DICTATIA_OTP_LIFETIME_MINUTES:-15}
       EmailVerification__MaxAttempts: ${DICTATIA_OTP_MAX_ATTEMPTS:-5}
@@ -57,6 +61,7 @@ services:
       - "8080:8080"
     volumes:
       - dictatia-data-protection-keys:/var/lib/dictatia/keys
+      - dictatia-private-note-audio:/var/lib/dictatia/private-note-audio
     depends_on:
       postgres:
         condition: service_healthy
@@ -75,3 +80,4 @@ services:
 volumes:
   dictatia-postgres-data:
   dictatia-data-protection-keys:
+  dictatia-private-note-audio:

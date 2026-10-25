@@ -276,7 +276,7 @@ persistence contract.
 
 ### M4. Dictation, audio upload and AI processing
 - Record a **short note** via supported browser media capture while app remains foregrounded; support manual transcript text input if capture is unsupported.
-- Upload MP3, WAV or M4A subject to configurable size/duration limits; validate extension, actual media type and decoded media constraints server-side.
+- Upload MP3, WAV, M4A or WebM/Opus subject to the approved size/duration limits; `.webm` and `.weba` are equivalent WebM/Opus filename extensions, and actual container structure, EBML timebases/timestamps and media constraints are validated server-side rather than trusting filenames or client metadata. Browser capture shows a live elapsed-time and microphone-level indicator without adding a second microphone stream.
 - API handles transcription and structured extraction through provider interfaces. Default to a configured external provider; optional local providers must be replaceable.
 - Extraction fields: short summary, visit purpose, customer needs, products, competitor mentions, commitments with due-date candidates, suggested follow-up date and uncertainty markers.
 - Validate structured JSON against a versioned schema; resolve relative dates using explicit locale, timezone and activity date; never invent missing details.
@@ -284,19 +284,33 @@ persistence contract.
 - Processing failure is visible and retryable; no silent partial records. Long jobs must not block the HTTP request indefinitely.
 - Track provider/model, prompt/schema versions, job status, errors sanitized for logs and user correction outcomes.
 
-#### MVP-009 approved planning baseline (runtime not implemented)
+#### MVP-009 Slices 1-3 implementation (release review pending)
 
 MVP-009 narrows the first voice-to-visit increment to a private `PrivateNote`
 owned by the Recordings module. A note may contain text, audio or both and is
 visible only to its owner; active membership and owner object authorization are
 both required, including for Admins and only user-bound Bearer requests.
-Text-only notes,
-foreground browser capture, supported upload, authenticated playback and
-explicit deletion are in scope. Transcription, extraction, AI summaries,
-persistent jobs and automatic Activity/Commitment creation remain future work.
+Text-only and audio notes, foreground browser capture, supported upload,
+authenticated playback and explicit deletion are in scope. The edit form
+defers persisted-audio deletion locally and sends `removeAudio: true` with the
+text/Customer PATCH, so an audio-only note can add text and remove audio in one
+save. Slices 1-3
+implement owner-private note CRUD/list/detail, optional owner-editable Customer
+association, PostgreSQL persistence, ETags, idempotent multipart creation and
+audio attachment, private filesystem storage, bounded reconciliation and the
+cached PWA surface. Slice 3 adds reproducible Docker/FFmpeg conversion and
+restart/recreation persistence verification. Audio playback defaults to the original stored format; an
+owner may request a temporary on-demand MP3 conversion with local FFmpeg,
+without changing note metadata or persisting a second audio object.
+Transcription, extraction, AI summaries, persistent jobs
+and automatic Activity/Commitment creation remain future work.
 
-The note may have an optional immutable Customer association through a narrow
-Customers application contract, but no Activity link is introduced. A Customer
+The note may have an optional owner-editable Customer association through a
+narrow Customers application contract. PATCH distinguishes omitted
+`customerId` (preserve) from explicit `null` (clear), and a UUID replaces the
+association. `removeAudio` omission or `false` preserves audio; `true` removes
+the existing audio in the same transaction, subject to the final-state content
+invariant. No Activity link is introduced. A Customer
 with a note is protected from physical deletion with
 `customer_has_private_notes`. Audio bytes remain in private storage outside the
 webroot; PostgreSQL keeps metadata and opaque references. The existing
@@ -305,12 +319,13 @@ binaries are never cached or persisted in browser storage.
 
 The approved policy is a 10-minute/25-MiB maximum, actual-media validation for
 MP3, WAV, M4A and WebM/Opus, no automatic expiration, explicit owner deletion,
-immutable Customer association, atomic multipart creation, separate non-
+owner-editable Customer association, atomic multipart creation, separate non-
 replacement audio attachment, seven-day scoped idempotency and independent
 `private-notes.read`/`private-notes.write` scopes. Bearer access additionally
 requires an unambiguous authenticated user identity; app-only integration
-credentials remain denied. MVP-009 is `READY`, while its staged OpenAPI paths
-are not runtime available.
+credentials remain denied. MVP-009 is `IN_REVIEW`: Slices 1-3 are runtime
+available and validated, including the isolated Docker/FFmpeg smoke path;
+human review and merge remain before `DONE`.
 
 ### M5. Map and calendar
 - Map customers with valid coordinates, cluster if necessary; allow filtering visits by date and opening the activity/customer card.

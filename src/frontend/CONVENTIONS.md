@@ -20,6 +20,14 @@ stale-request cancellation; the selected opaque identifier remains separate
 from the temporary search text. Do not download an unbounded entity catalogue
 solely to implement autocomplete.
 
+All server-backed text searches use the same 300 ms debounce after the last
+keystroke and reset pagination when the debounced query is applied. An
+implementation may keep the visible query separate from the applied request
+query or debounce the list-loading effect directly. A cache hit may render
+immediately and revalidate in the background, but it must not change the
+query semantics or display stale results for another context. Static local
+filters and fixed option selectors do not issue server searches.
+
 ## Reference labels
 
 Opaque entity identifiers remain in form state, request URLs and React keys,

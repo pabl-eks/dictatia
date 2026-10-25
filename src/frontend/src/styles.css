@@ -202,6 +202,32 @@ button:disabled { cursor: wait; opacity: .65; }
 .contact-readonly-grid { row-gap: .6rem; }
 .contact-readonly-grid h4, .contact-readonly-grid p { margin: 0; line-height: 1.35; }
 .contact-readonly-grid + .record-actions { margin-top: .7rem; }
+.private-note-list { display: grid; gap: .75rem; margin: 1rem 0; padding: 0; list-style: none; }
+.private-note-card { display: grid; gap: .55rem; }
+.private-note-card p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.private-note-card small { color: #9db0bd; }
+.private-note-audio { display: grid; gap: .35rem; }
+.private-note-audio audio, .private-note-audio-controls audio { width: 100%; }
+.private-note-audio-controls { display: grid; gap: .65rem; }
+.private-note-audio-controls input[type="file"] { width: 100%; }
+.audio-download-options { display: grid; gap: .5rem; }
+.audio-download-options p { margin: 0; color: #9db0bd; line-height: 1.45; }
+.audio-download-options .record-actions { margin-top: .75rem; }
+.recording-status { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .45rem; min-height: 2rem; color: #e8edf4; }
+.recording-led { width: .7rem; height: .7rem; border-radius: 50%; background: #ef6262; box-shadow: 0 0 0 .15rem #ef626233; animation: recording-led-pulse 1.1s ease-in-out infinite; }
+.recording-level-meter { display: inline-flex; align-items: flex-end; gap: .15rem; height: 1.5rem; min-width: 4.5rem; padding: .2rem .35rem; border: 1px solid #294453; border-radius: .35rem; background: #10202a; }
+.recording-level-bar { display: block; width: .22rem; height: 4px; border-radius: .15rem; background: #78d5c5; transition: height .08s linear; }
+@keyframes recording-led-pulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .recording-led { animation: none; opacity: 1; }
+  .recording-level-bar { transition: none; }
+}
+.private-note-form { min-height: 100%; grid-template-rows: minmax(0, 1fr) auto; }
+.private-note-form fieldset { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 1rem; min-height: 0; }
+.private-note-form fieldset > label { min-height: 0; }
+.private-note-form textarea { height: 100%; min-height: 12rem; resize: vertical; }
+.entity-form-dialog.private-note-dialog { width: min(100%, 109.2rem); max-width: 109.2rem; min-height: min(90vh, 64rem); }
+.private-note-dialog .entity-form-dialog-body { display: grid; grid-template-rows: minmax(0, 1fr); }
 .activity-timeline-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; align-items: start; }
 .activity-section { display: grid; gap: .75rem; min-width: 0; }
 .activity-section .section-heading { margin-bottom: 0; }
@@ -393,6 +419,7 @@ button:disabled { cursor: wait; opacity: .65; }
   .customer-detail-actions button { width: 100%; }
   .entity-form-dialog-overlay { place-items: stretch; padding: .5rem; }
   .entity-form-dialog { width: 100%; max-height: calc(100dvh - 1rem); border-radius: .7rem; }
+  .entity-form-dialog.private-note-dialog { min-height: 0; }
   .activity-form-dialog { min-height: 0; }
   .entity-form-dialog-header, .entity-form-dialog-body, .entity-form-dialog-footer { padding-inline: 1rem; }
   .entity-form-dialog-body > form > .record-actions { margin-inline: -1rem; padding-inline: 1rem; }
