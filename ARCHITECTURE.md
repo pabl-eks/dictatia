@@ -292,7 +292,18 @@ committing PostgreSQL metadata before best-effort physical cleanup; failed
 cleanup is handled by the existing bounded reconciliation path and never
 restores API-visible audio. Human review approved the implementation and PR #17
 merged it at `c0d52fc`; MVP-009 is `DONE`. Multiple independent audio clips are
-deferred to planned MVP-009.1 and are not part of this increment.
+deferred to `READY` MVP-009.1 and are not part of this increment.
+
+MVP-009.1 is `READY` with an approved staged contract, but its runtime is not
+implemented. Recordings remains the owner of the `PrivateNote` aggregate and
+the `PrivateNoteAudioClip` child table. Parent-ETag multipart Save/Cancel
+semantics and the existing private-volume, validation, conversion and
+reconciliation boundaries remain authoritative. Clip metadata is embedded in
+the note representation and clip bytes use a nested owner-authorized download
+route; no clip-level authorization, generic attachment subsystem, worker or
+external object store is introduced. The implementation uses an additive EF
+Core schema-evolution migration and may recreate development databases because
+there are no production installations or historical data requiring backfill.
 
 All entity creation and editing forms use the shared `EntityFormDialog` pattern
 unless an explicit architectural exception is documented. The dialog provides
@@ -310,7 +321,7 @@ Contacts, Activities and Commercial Groups.
 **Source of truth:** `contracts/openapi/dictatia-v1.yaml`. Keep generated runtime OpenAPI aligned with it through automated checks.
 
 - Base path: `/api/v1`.
-- Resources: `/customers`, `/commercial-groups`, `/contacts`, `/activities`, `/commitments`, `/private-notes`, `/private-notes/{id}/audio`, `/ai-jobs`, `/visit-drafts` (final paths defined by OpenAPI; MVP-009 note and audio paths are runtime available after Slice 2).
+- Resources: `/customers`, `/commercial-groups`, `/contacts`, `/activities`, `/commitments`, `/private-notes`, `/private-notes/{id}/audio`, staged `/private-notes/{id}/audio-clips/{clipId}/audio`, `/ai-jobs`, `/visit-drafts` (final paths defined by OpenAPI; the MVP-009.1 clip route is not runtime-available until implementation).
 - Use stable opaque identifiers; never rely on sequential IDs for authorization.
 - UTC ISO 8601 timestamps on the wire; client displays user timezone. Relative AI dates use activity date + explicit locale/timezone.
 - List responses support documented pagination, stable ordering and allowlisted filters/sorts. Set bounded page sizes.
@@ -486,6 +497,8 @@ Reverse proxy / HTTPS
 Record meaningful trade-offs in `docs/adr/ADR-NNN-title.md` using: **Context → Decision → Alternatives → Consequences → Revisit trigger**.
 
 Accepted ADR:
+
+- [ADR-007 - Multiple Audio Clips for Private Notes](docs/adr/ADR-007-private-note-multiple-audio-clips.md)
 
 - [ADR-001 — Single-Workspace Collaborative CRM Model](docs/adr/ADR-001-single-workspace-collaborative-crm.md)
 - [ADR-002 — Administrative Invitations with Email OTP Registration](docs/adr/ADR-002-email-otp-invitation-registration.md)

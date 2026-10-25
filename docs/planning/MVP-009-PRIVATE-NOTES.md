@@ -383,7 +383,7 @@ product decisions:
   safe across restart/restore without becoming a new worker subsystem.
 
 Slice 1 and Slice 2 runtime endpoints, migrations, storage and frontend surface
-plus Slice 3 hardening are implemented. MVP-009.1 remains a separate planned
+plus Slice 3 hardening are implemented. MVP-009.1 is a separate `READY`
 follow-up for multiple independent audio clips and is not part of this release.
 MVP-010 durable AI jobs,
 MVP-011 provider integration and MVP-012 draft confirmation remain future
@@ -394,6 +394,8 @@ increments and are not authorized by MVP-009.
 MVP-009 is closed at merged commit `c0d52fc` (PR #17). The delivered scope
 matches the approved API, privacy, storage, concurrency, idempotency and PWA
 decisions. Multiple independent audio clips per PrivateNote are explicitly
-deferred to **MVP-009.1 — Multiple Audio Clips** (`PLANNED`); its design,
-contract and implementation tasks require a separate approval phase.
+deferred to [MVP-009.1 - Multiple Audio Clips](MVP-009.1-MULTIPLE-AUDIO-CLIPS.md)
+(`READY`). Its architecture and staged OpenAPI contract are approved, while
+runtime implementation remains a separate task; this follow-up does not
+change MVP-009 or its implemented API.
 

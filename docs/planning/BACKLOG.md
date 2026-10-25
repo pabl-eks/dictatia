@@ -321,12 +321,26 @@ and concurrency rules.
 
 ### MVP-009.1 — Multiple Audio Clips
 
-- **Status:** PLANNED
-- **Scope:** Support multiple independent audio clips per PrivateNote while
-  preserving strict owner-only privacy and Save/Cancel semantics.
+- **Status:** READY — approved for implementation; runtime not implemented
+- **Plan:** [MVP-009.1 - Multiple Audio Clips](MVP-009.1-MULTIPLE-AUDIO-CLIPS.md).
+- **Value:** Let one private note retain a bounded set of independently
+  playable visit recordings without weakening owner privacy or Save/Cancel.
+- **Scope:** The approved design adds a `PrivateNoteAudioClip` child entity,
+  an additive development-stage schema evolution, an atomic multipart Save
+  bundle, nested clip playback/download and a multi-clip Private Notes editor.
+- **Excludes:** Transcription, AI processing, concatenation, sharing,
+  reordering, clip titles, background uploads and external object storage.
+- **Security/tests:** Preserve owner-derived authorization, active membership,
+  independent `private-notes.read`/`private-notes.write`, CSRF, parent ETags,
+  actor-scoped idempotency, actual media validation, aggregate quotas and
+  private storage reconciliation.
 - **Dependencies:** MVP-009 (`DONE`).
-- **Boundary:** Contract, persistence and implementation details require a
-  separate design phase; this follow-up does not change the MVP-009 API.
+- **Acceptance:** The nine functional and architectural decisions are
+  approved. Runtime implementation and release review must still prove fresh
+  database migrations, generated OpenAPI parity, owner privacy, concurrency,
+  idempotency and storage reconciliation. Development databases may be
+  recreated; no production backfill or historical filename recovery is in
+  scope.
 
 ### MVP-010 — Persistent AI jobs with fake providers
 
@@ -468,3 +482,5 @@ and concurrency rules.
 | 2026-10-23 | Implemented and validated MVP-009 Slice 1: owner-private text notes, optional owner-editable Customer references with ETag-protected association changes, restrictive customer deletion, CSRF/ETag/idempotency controls, app-only Bearer rejection, additive PostgreSQL migration and cached PWA CRUD surface. Runtime audio paths remain deferred to Slice 2; MVP-009 stays `IN_PROGRESS`. |
 | 2026-10-24 | Completed MVP-009 Slice 3 hardening: 169 PostgreSQL/Testcontainers integration tests passed in three consecutive runs, runtime OpenAPI and contract checks passed, frontend tests/lint/build passed, migrations and formatting passed, and the isolated Docker smoke path verified real WebM/Opus upload, FFmpeg MP3 conversion, private storage, cleanup and restart/recreation persistence. MVP-009 is `IN_REVIEW`; human review and merge remain before `DONE`. |
 | 2026-10-25 | Human review approved MVP-009 and GitHub squash-and-merge completed PR #17 at `c0d52fc`; the documented release matrix and Docker/FFmpeg smoke evidence close MVP-009 as `DONE`. Multiple independent audio clips remain deferred to planned MVP-009.1. |
+| 2026-10-25 | Created the planning baseline for MVP-009.1 Multiple Audio Clips. The proposal covers the child model, migration, bounded limits, multipart Save/Cancel semantics, legacy compatibility, security and test slices; explicit decisions and implementation remain pending. |
+| 2026-10-25 | Human approval finalized MVP-009.1 architecture and the staged OpenAPI contract. The increment moved to `READY`; development-stage schema evolution may recreate databases, and no production backfill or historical filename recovery is required. |
