@@ -83,4 +83,20 @@ public sealed class PrivateNoteTests
 
         Assert.Throws<InvalidOperationException>(() => note.DetachAudio(DateTime.UtcNow.AddMinutes(1)));
     }
+
+    [Fact]
+    public void Removing_a_specific_clip_keeps_other_clips_and_changes_parent_concurrency()
+    {
+        var note = new PrivateNote(Guid.NewGuid(), "Visit notes", null, DateTime.UtcNow);
+        var first = note.AddAudioClip("first.webm", "audio/webm", 10, 1, "first-key.webm", DateTime.UtcNow);
+        var second = note.AddAudioClip("second.webm", "audio/webm", 10, 1, "second-key.webm", DateTime.UtcNow.AddSeconds(1));
+        var originalToken = note.ConcurrencyToken;
+
+        var removed = note.RemoveAudioClip(first.Id, DateTime.UtcNow.AddMinutes(1));
+
+        Assert.Same(first, removed);
+        Assert.Equal([second], note.AudioClips.ToArray());
+        Assert.NotEqual(originalToken, note.ConcurrencyToken);
+        Assert.Null(note.RemoveAudioClip(Guid.NewGuid(), DateTime.UtcNow.AddMinutes(2)));
+    }
 }

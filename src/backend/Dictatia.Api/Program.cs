@@ -14,6 +14,11 @@ using System.Net;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Multipart Private Note Saves may contain the approved aggregate audio
+// limit. Endpoint-level checks still reject requests outside that boundary.
+builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(options =>
+    options.MultipartBodyLengthLimit = Dictatia.Api.Recordings.Application.PrivateNoteAudioStorage.MaxAggregateBytes + 1_048_576);
+
 builder.Services.AddOpenApi("v1", options =>
 {
     options.OpenApiVersion = Microsoft.OpenApi.OpenApiSpecVersion.OpenApi3_1;
@@ -196,6 +201,10 @@ builder.Services.AddOpenApi("v1", options =>
             AddParameter(operation, "If-Match", ParameterLocation.Header, true, JsonSchemaType.String, minLength: 1);
         }
 
+        if (FindOperation(document, "updatePrivateNote") is { } privateNoteUpdate)
+            AddParameter(privateNoteUpdate, "Idempotency-Key", ParameterLocation.Header, false, JsonSchemaType.String,
+                minLength: 16, maxLength: 128);
+
         foreach (var operationId in new[] { "deletePrivateNoteAudio" })
         {
             if (FindOperation(document, operationId) is not { } operation) continue;
@@ -214,6 +223,17 @@ builder.Services.AddOpenApi("v1", options =>
             }
             AddResponseHeader(downloadPrivateNoteAudio, "200", "Content-Disposition", "string");
             AddResponseHeader(downloadPrivateNoteAudio, "200", "Content-Length", format: "int64", type: JsonSchemaType.Integer);
+        }
+
+        if (FindOperation(document, "downloadPrivateNoteAudioClip") is { } downloadPrivateNoteAudioClip)
+        {
+            AddParameter(downloadPrivateNoteAudioClip, "format", ParameterLocation.Query, false, JsonSchemaType.String,
+                maxLength: 8, defaultValue: "original");
+            if (downloadPrivateNoteAudioClip.Parameters?.FirstOrDefault(item => item.Name == "format" && item.In == ParameterLocation.Query) is OpenApiParameter formatParameter &&
+                formatParameter.Schema is OpenApiSchema formatSchema)
+                formatSchema.Enum = [JsonValue.Create("original"), JsonValue.Create("mp3")];
+            AddResponseHeader(downloadPrivateNoteAudioClip, "200", "Content-Disposition", "string");
+            AddResponseHeader(downloadPrivateNoteAudioClip, "200", "Content-Length", format: "int64", type: JsonSchemaType.Integer);
         }
 
         foreach (var operationId in new[] { "getCommercialGroup", "updateCommercialGroup", "getCustomer", "updateCustomer", "getCustomerContact", "updateCustomerContact", "getCustomerActivity", "updateCustomerActivity", "getCommitment", "updateCommitment", "getPrivateNote", "uploadPrivateNoteAudio" })
@@ -240,12 +260,14 @@ builder.Services.AddOpenApi("v1", options =>
 
         if (document.Components is { Schemas: { } privateNoteSchemas })
         {
-            foreach (var schemaName in new[] { "PrivateNote", "PrivateNoteAudio", "PrivateNoteAudioClip", "PrivateNoteCreateRequest", "PrivateNoteAudioUploadRequest", "PrivateNoteMergePatch" })
+            foreach (var schemaName in new[] { "PrivateNote", "PrivateNoteAudio", "PrivateNoteAudioClip", "PrivateNoteCreateRequest", "PrivateNoteAudioUploadRequest", "PrivateNoteMergePatch", "PrivateNoteClipOperations", "PrivateNoteMultipartSaveRequest" })
             {
                 if (!privateNoteSchemas.TryGetValue(schemaName, out var component) || component is not OpenApiSchema schema)
                     continue;
 
                 schema.AdditionalPropertiesAllowed = false;
+                if (schemaName is "PrivateNoteCreateRequest" or "PrivateNoteMergePatch" or "PrivateNoteClipOperations")
+                    schema.Required = new HashSet<string>(StringComparer.Ordinal);
                 if (schema.Properties is { } properties && properties.TryGetValue("text", out var text) && text is OpenApiSchema textSchema)
                     textSchema.MaxLength = 20_000;
                 if (schemaName is "PrivateNoteCreateRequest" or "PrivateNoteAudioUploadRequest" &&
@@ -253,11 +275,65 @@ builder.Services.AddOpenApi("v1", options =>
                 {
                     multipartProperties["audio"] = new OpenApiSchema
                     {
-                        Type = JsonSchemaType.String,
-                        Format = "binary",
-                        MaxLength = 26_214_400
+                        Type = schemaName == "PrivateNoteCreateRequest" ? JsonSchemaType.Array : JsonSchemaType.String,
+                        Items = schemaName == "PrivateNoteCreateRequest" ? new OpenApiSchema { Type = JsonSchemaType.String, Format = "binary", MaxLength = 26_214_400 } : null,
+                        Format = schemaName == "PrivateNoteCreateRequest" ? null : "binary",
+                        MaxLength = schemaName == "PrivateNoteCreateRequest" ? null : 26_214_400,
+                        MaxItems = schemaName == "PrivateNoteCreateRequest" ? 12 : null
                     };
                 }
+
+                if (schemaName == "PrivateNoteMultipartSaveRequest" && schema.Properties is { } multipartSaveProperties)
+                {
+                    schema.Required = new HashSet<string>(["operations"], StringComparer.Ordinal);
+                    multipartSaveProperties["operations"] = new OpenApiSchemaReference("PrivateNoteClipOperations", document);
+                    multipartSaveProperties["audio"] = new OpenApiSchema
+                    {
+                        Type = JsonSchemaType.Array,
+                        MaxItems = 12,
+                        Items = new OpenApiSchema { Type = JsonSchemaType.String, Format = "binary", MaxLength = 26_214_400 }
+                    };
+                }
+                if (schemaName == "PrivateNoteClipOperations" && schema.Properties is { } operationProperties)
+                {
+                    schema.AdditionalPropertiesAllowed = false;
+                    schema.Required = new HashSet<string>(StringComparer.Ordinal);
+                    if (operationProperties.TryGetValue("text", out var operationText) && operationText is OpenApiSchema operationTextSchema)
+                    {
+                        operationTextSchema.Type = JsonSchemaType.String | JsonSchemaType.Null;
+                        operationTextSchema.MaxLength = 20_000;
+                    }
+                    if (operationProperties.TryGetValue("customerId", out var operationCustomer) && operationCustomer is OpenApiSchema operationCustomerSchema)
+                    {
+                        operationCustomerSchema.Type = JsonSchemaType.String | JsonSchemaType.Null;
+                        operationCustomerSchema.Format = "uuid";
+                    }
+                    if (operationProperties.TryGetValue("removeClipIds", out var operationRemovals) && operationRemovals is OpenApiSchema operationRemovalsSchema)
+                    {
+                        operationRemovalsSchema.Type = JsonSchemaType.Array;
+                        operationRemovalsSchema.MaxItems = 12;
+                        operationRemovalsSchema.UniqueItems = true;
+                        operationRemovalsSchema.Items = new OpenApiSchema { Type = JsonSchemaType.String, Format = "uuid" };
+                    }
+                }
+            }
+
+            // The PATCH handler reads both representations from HttpContext,
+            // so the merge-patch DTO is not present in endpoint binding
+            // metadata. Keep its approved component explicit for clients.
+            if (!privateNoteSchemas.ContainsKey("PrivateNoteMergePatch"))
+            {
+                privateNoteSchemas["PrivateNoteMergePatch"] = new OpenApiSchema
+                {
+                    Type = JsonSchemaType.Object,
+                    AdditionalPropertiesAllowed = false,
+                    Properties = new Dictionary<string, IOpenApiSchema>
+                    {
+                        ["text"] = new OpenApiSchema { Type = JsonSchemaType.String | JsonSchemaType.Null, MaxLength = 20_000 },
+                        ["customerId"] = new OpenApiSchema { Type = JsonSchemaType.String | JsonSchemaType.Null, Format = "uuid" },
+                        ["removeAudio"] = new OpenApiSchema { Type = JsonSchemaType.Boolean, Default = JsonValue.Create(false) }
+                    }
+                };
             }
 
             // Stream is an implementation detail of the multipart endpoint;
@@ -272,6 +348,21 @@ builder.Services.AddOpenApi("v1", options =>
                 if (responseSchema.Properties is { } responseProperties &&
                     responseProperties.TryGetValue("audioClips", out var audioClips) && audioClips is OpenApiSchema audioClipsSchema)
                     audioClipsSchema.MaxItems = 12;
+            }
+
+            if (FindOperation(document, "updatePrivateNote") is { } updatePrivateNote &&
+                updatePrivateNote.RequestBody is OpenApiRequestBody updateRequestBody)
+            {
+                updateRequestBody.Content ??= new Dictionary<string, OpenApiMediaType>();
+                updateRequestBody.Content["application/merge-patch+json"] = new OpenApiMediaType
+                {
+                    Schema = new OpenApiSchemaReference("PrivateNoteMergePatch", document)
+                };
+                if (updateRequestBody.Content["multipart/form-data"] is OpenApiMediaType multipartMedia)
+                {
+                    multipartMedia.Encoding ??= new Dictionary<string, OpenApiEncoding>();
+                    multipartMedia.Encoding["operations"] = new OpenApiEncoding { ContentType = "application/json" };
+                }
             }
         }
 

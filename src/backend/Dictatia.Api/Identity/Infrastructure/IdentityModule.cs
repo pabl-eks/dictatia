@@ -59,7 +59,9 @@ public static class IdentityModule
             .Validate(options => Uri.TryCreate(options.PublicAppUrl, UriKind.Absolute, out _), "PublicAppUrl must be an absolute URL.")
             .ValidateOnStart();
         services.AddOptions<Dictatia.Api.Recordings.Application.PrivateNoteAudioOptions>()
-            .Bind(configuration.GetSection(Dictatia.Api.Recordings.Application.PrivateNoteAudioOptions.SectionName));
+            .Bind(configuration.GetSection(Dictatia.Api.Recordings.Application.PrivateNoteAudioOptions.SectionName))
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
         services.AddSingleton<IValidateOptions<SmtpOptions>, SmtpOptionsValidator>();
         services.AddSingleton<IValidateOptions<EmailOptions>, EmailOptionsValidator>();
 

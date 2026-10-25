@@ -59,6 +59,15 @@ public sealed class PrivateNote
         return clip;
     }
 
+    public PrivateNoteAudioClip? RemoveAudioClip(Guid clipId, DateTime nowUtc)
+    {
+        var clip = audioClips.SingleOrDefault(item => item.Id == clipId);
+        if (clip is null) return null;
+        audioClips.Remove(clip);
+        Touch(nowUtc);
+        return clip;
+    }
+
     public string? DetachAudio(DateTime nowUtc)
     {
         if (audioClips.Count != 1) throw new InvalidOperationException("Legacy single-audio removal requires exactly one clip.");

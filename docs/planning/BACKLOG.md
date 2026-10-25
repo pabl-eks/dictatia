@@ -321,13 +321,15 @@ and concurrency rules.
 
 ### MVP-009.1 — Multiple Audio Clips
 
-- **Status:** READY — approved for implementation; runtime not implemented
+- **Status:** READY — Slice 2 API implemented; frontend and release review remain
 - **Plan:** [MVP-009.1 - Multiple Audio Clips](MVP-009.1-MULTIPLE-AUDIO-CLIPS.md).
 - **Value:** Let one private note retain a bounded set of independently
   playable visit recordings without weakening owner privacy or Save/Cancel.
 - **Scope:** The approved design adds a `PrivateNoteAudioClip` child entity,
   an additive development-stage schema evolution, an atomic multipart Save
   bundle, nested clip playback/download and a multi-clip Private Notes editor.
+  Slice 2 implements the API bundle and nested download; the editor remains
+  deferred to Slice 3.
 - **Excludes:** Transcription, AI processing, concatenation, sharing,
   reordering, clip titles, background uploads and external object storage.
 - **Security/tests:** Preserve owner-derived authorization, active membership,
@@ -484,3 +486,4 @@ and concurrency rules.
 | 2026-10-25 | Human review approved MVP-009 and GitHub squash-and-merge completed PR #17 at `c0d52fc`; the documented release matrix and Docker/FFmpeg smoke evidence close MVP-009 as `DONE`. Multiple independent audio clips remain deferred to planned MVP-009.1. |
 | 2026-10-25 | Created the planning baseline for MVP-009.1 Multiple Audio Clips. The proposal covers the child model, migration, bounded limits, multipart Save/Cancel semantics, legacy compatibility, security and test slices; explicit decisions and implementation remain pending. |
 | 2026-10-25 | Human approval finalized MVP-009.1 architecture and the staged OpenAPI contract. The increment moved to `READY`; development-stage schema evolution may recreate databases, and no production backfill or historical filename recovery is required. |
+| 2026-10-25 | Implemented MVP-009.1 Slice 2 API: repeated-file create, parent-ETag multipart Save, bounded aggregate validation, actor/resource-scoped idempotency, nested owner-authorized clip downloads and legacy ambiguity conflicts. The multi-clip frontend and release review remain pending; MVP-009.1 stays `READY`. |

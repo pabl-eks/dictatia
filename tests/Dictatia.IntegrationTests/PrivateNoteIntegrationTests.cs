@@ -1153,6 +1153,115 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
         Assert.Equal("audio_duration_exceeded", await ReadProblemCodeAsync(overflowingDuration));
     }
 
+    [Fact]
+    public async Task Multiple_clip_create_save_replay_and_nested_download_are_atomic_and_owner_scoped()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory(new FakeAudioConverter());
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+
+        var firstAudio = CreateWaveBytes();
+        var secondAudio = CreateWaveBytes(2);
+        var create = await SendMultipartCreateAsync(client, await GetCsrfAsync(client), "Initial note", "private-note-multipart-create-01", (firstAudio, "first.wav"), (secondAudio, "second.wav"));
+        Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+        var created = (await create.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        Assert.Equal(2, created.AudioClips.Length);
+        Assert.Null(created.Audio);
+        var firstClip = created.AudioClips.Single(clip => clip.OriginalFileName == "first.wav");
+        var secondClip = created.AudioClips.Single(clip => clip.OriginalFileName == "second.wav");
+
+        var replay = await SendMultipartCreateAsync(client, await GetCsrfAsync(client), "Initial note", "private-note-multipart-create-01", (firstAudio, "first.wav"), (secondAudio, "second.wav"));
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.Equal(created.Id, (await replay.Content.ReadFromJsonAsync<PrivateNoteBody>())!.Id);
+
+        var conflictingReplay = await SendMultipartCreateAsync(client, await GetCsrfAsync(client), "Changed note", "private-note-multipart-create-01", (firstAudio, "first.wav"), (secondAudio, "second.wav"));
+        Assert.Equal(HttpStatusCode.Conflict, conflictingReplay.StatusCode);
+        Assert.Equal("idempotency_conflict", await ReadProblemCodeAsync(conflictingReplay));
+
+        var etag = create.Headers.GetValues("ETag").Single();
+        var save = await SendMultipartSaveAsync(client, created.Id, etag, await GetCsrfAsync(client), "private-note-multipart-save-01",
+            $"{{\"text\":\"Saved note\",\"removeClipIds\":[\"{firstClip.Id:D}\"]}}", (CreateWaveBytes(3), "third.wav"));
+        Assert.Equal(HttpStatusCode.OK, save.StatusCode);
+        var saved = (await save.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        Assert.Equal("Saved note", saved.Text);
+        Assert.Equal(2, saved.AudioClips.Length);
+        Assert.DoesNotContain(saved.AudioClips, clip => clip.Id == firstClip.Id);
+
+        var saveReplay = await SendMultipartSaveAsync(client, created.Id, etag, await GetCsrfAsync(client), "private-note-multipart-save-01",
+            $"{{\"removeClipIds\":[\"{firstClip.Id:D}\"],\"text\":\"Saved note\"}}", (CreateWaveBytes(3), "third.wav"));
+        Assert.Equal(HttpStatusCode.OK, saveReplay.StatusCode);
+        Assert.Equal(saved.AudioClips.Select(item => item.Id).OrderBy(id => id),
+            (await saveReplay.Content.ReadFromJsonAsync<PrivateNoteBody>())!.AudioClips.Select(item => item.Id).OrderBy(id => id));
+
+        var stale = await SendMultipartSaveAsync(client, created.Id, etag, await GetCsrfAsync(client), "private-note-multipart-save-stale",
+            "{\"text\":\"stale\"}");
+        Assert.Equal(HttpStatusCode.PreconditionFailed, stale.StatusCode);
+        var survivingClip = saved.AudioClips.Single(clip => clip.Id == secondClip.Id);
+        var original = await client.GetAsync($"/api/v1/private-notes/{created.Id}/audio-clips/{survivingClip.Id}/audio?format=original");
+        Assert.Equal(HttpStatusCode.OK, original.StatusCode);
+        Assert.Equal("audio/wav", original.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(secondAudio, await original.Content.ReadAsByteArrayAsync());
+        var mp3 = await client.GetAsync($"/api/v1/private-notes/{created.Id}/audio-clips/{survivingClip.Id}/audio?format=mp3");
+        Assert.Equal(HttpStatusCode.OK, mp3.StatusCode);
+        Assert.Equal("audio/mpeg", mp3.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/v1/private-notes/{created.Id}/audio-clips/{Guid.NewGuid()}/audio")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Multipart_clip_limits_and_remove_validation_leave_persisted_state_unchanged()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var clips = Enumerable.Range(0, 13).Select(index => (CreateWaveBytes(), $"clip-{index}.wav")).ToArray();
+        var tooMany = await SendMultipartCreateAsync(client, await GetCsrfAsync(client), null, "private-note-multipart-limit-01", clips);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, tooMany.StatusCode);
+        Assert.Equal("private_note_clip_limit_exceeded", await ReadProblemCodeAsync(tooMany));
+
+        var create = await CreateNoteAsync(client, await GetCsrfAsync(client), "Text remains", null, "private-note-multipart-remove-01");
+        var note = (await create.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var attach = await SendMultipartSaveAsync(client, note.Id, create.Headers.GetValues("ETag").Single(), await GetCsrfAsync(client), "private-note-multipart-add-01", "{}", (CreateWaveBytes(), "one.wav"));
+        var attached = (await attach.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var duplicate = await SendMultipartSaveAsync(client, note.Id, attach.Headers.GetValues("ETag").Single(), await GetCsrfAsync(client), "private-note-multipart-remove-duplicate", $"{{\"removeClipIds\":[\"{attached.AudioClips[0].Id:D}\",\"{attached.AudioClips[0].Id:D}\"]}}");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, duplicate.StatusCode);
+        Assert.Equal("validation_error", await ReadProblemCodeAsync(duplicate));
+        var unchanged = await client.GetFromJsonAsync<PrivateNoteBody>($"/api/v1/private-notes/{note.Id}");
+        Assert.Single(unchanged!.AudioClips);
+        Assert.Equal("Text remains", unchanged.Text);
+
+        var audioOnly = await SendAudioCreateAsync(client, await GetCsrfAsync(client), CreateWaveBytes(), "private-note-multipart-empty-audio");
+        var audioOnlyBody = (await audioOnly.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var removeLast = await SendMultipartSaveAsync(client, audioOnlyBody.Id, audioOnly.Headers.GetValues("ETag").Single(), await GetCsrfAsync(client), "private-note-multipart-empty-remove",
+            $"{{\"removeClipIds\":[\"{audioOnlyBody.AudioClips[0].Id:D}\"]}}");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, removeLast.StatusCode);
+        Assert.Equal("private_note_empty", await ReadProblemCodeAsync(removeLast));
+        Assert.Single((await client.GetFromJsonAsync<PrivateNoteBody>($"/api/v1/private-notes/{audioOnlyBody.Id}"))!.AudioClips);
+    }
+
+    [Fact]
+    public async Task Concurrent_identical_multipart_saves_converge_on_one_clip_set()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var created = await CreateNoteAsync(client, await GetCsrfAsync(client), "Concurrent multipart", null, "private-note-multipart-concurrent-create");
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var etag = created.Headers.GetValues("ETag").Single();
+        var csrf = await GetCsrfAsync(client);
+        var responses = await Task.WhenAll(
+            SendMultipartSaveAsync(client, note.Id, etag, csrf, "private-note-multipart-concurrent-save", "{}", (CreateWaveBytes(), "same.wav")),
+            SendMultipartSaveAsync(client, note.Id, etag, csrf, "private-note-multipart-concurrent-save", "{}", (CreateWaveBytes(), "same.wav")));
+
+        Assert.All(responses, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+        var bodies = await Task.WhenAll(responses.Select(response => response.Content.ReadFromJsonAsync<PrivateNoteBody>()));
+        Assert.All(bodies, body => Assert.NotNull(body));
+        Assert.Single(bodies[0]!.AudioClips);
+        Assert.Equal(bodies[0]!.AudioClips[0].Id, bodies[1]!.AudioClips[0].Id);
+    }
+
     private WebApplicationFactory<Program> CreateFactory(IPrivateNoteAudioConverter? audioConverter = null, bool audioStorage = false, bool failNoteUpdate = false) => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
     {
         builder.UseEnvironment("Testing");
@@ -1230,6 +1339,29 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
         if (customerId is { } id) content.Add(new StringContent(id.ToString("D")), "customerId");
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/private-notes") { Content = content };
         request.Headers.Add("X-CSRF-TOKEN", csrf);
+        request.Headers.Add("Idempotency-Key", key);
+        return await client.SendAsync(request);
+    }
+
+    private static async Task<HttpResponseMessage> SendMultipartCreateAsync(HttpClient client, string csrf, string? text, string key, params (byte[] Bytes, string FileName)[] clips)
+    {
+        using var content = new MultipartFormDataContent();
+        if (text is not null) content.Add(new StringContent(text), "text");
+        foreach (var clip in clips) content.Add(new ByteArrayContent(clip.Bytes), "audio", clip.FileName);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/private-notes") { Content = content };
+        request.Headers.Add("X-CSRF-TOKEN", csrf);
+        request.Headers.Add("Idempotency-Key", key);
+        return await client.SendAsync(request);
+    }
+
+    private static async Task<HttpResponseMessage> SendMultipartSaveAsync(HttpClient client, Guid noteId, string etag, string csrf, string key, string operations, params (byte[] Bytes, string FileName)[] clips)
+    {
+        using var content = new MultipartFormDataContent();
+        content.Add(new StringContent(operations, System.Text.Encoding.UTF8, "application/json"), "operations");
+        foreach (var clip in clips) content.Add(new ByteArrayContent(clip.Bytes), "audio", clip.FileName);
+        using var request = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/private-notes/{noteId}") { Content = content };
+        request.Headers.Add("X-CSRF-TOKEN", csrf);
+        request.Headers.Add("If-Match", etag);
         request.Headers.Add("Idempotency-Key", key);
         return await client.SendAsync(request);
     }

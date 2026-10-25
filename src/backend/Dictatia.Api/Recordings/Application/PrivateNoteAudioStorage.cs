@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using System.Security.Cryptography;
 using Microsoft.Extensions.Options;
@@ -22,12 +23,24 @@ public sealed class PrivateNoteAudioOptions
 {
     public const string SectionName = "PrivateNotes:Audio";
     public string StoragePath { get; set; } = Path.Combine(AppContext.BaseDirectory, "private-data", "private-note-audio");
+
+    [Range(1, PrivateNoteAudioStorage.MaxClipsPerNote)]
+    public int MaxClipsPerNote { get; set; } = PrivateNoteAudioStorage.MaxClipsPerNote;
+
+    [Range(1, PrivateNoteAudioStorage.MaxAggregateDurationSeconds)]
+    public double MaxAggregateDurationSeconds { get; set; } = PrivateNoteAudioStorage.MaxAggregateDurationSeconds;
+
+    [Range(1, PrivateNoteAudioStorage.MaxAggregateBytes)]
+    public long MaxAggregateBytes { get; set; } = PrivateNoteAudioStorage.MaxAggregateBytes;
 }
 
 public sealed class PrivateNoteAudioStorage(IOptions<PrivateNoteAudioOptions> options, ILogger<PrivateNoteAudioStorage> logger) : IPrivateNoteAudioStorage
 {
     public const long MaxBytes = 26_214_400;
     public const double MaxDurationSeconds = 600;
+    public const int MaxClipsPerNote = 12;
+    public const double MaxAggregateDurationSeconds = 3_600;
+    public const long MaxAggregateBytes = 209_715_200;
     private readonly string root = Path.GetFullPath(options.Value.StoragePath);
 
     public async Task<(string TempPath, ValidatedAudio Audio)> StageAsync(PrivateNoteAudioUpload upload, CancellationToken cancellationToken)

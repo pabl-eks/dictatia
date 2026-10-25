@@ -5,7 +5,7 @@ namespace Dictatia.Api.Recordings.Api;
 public sealed record PrivateNoteCreateRequest(
     [property: StringLength(20_000)] string? Text,
     Guid? CustomerId,
-    Stream? Audio);
+    IReadOnlyList<Stream>? Audio);
 
 public sealed record PrivateNoteMergePatch(
     [property: StringLength(20_000)] string? Text = null,
@@ -26,6 +26,15 @@ public sealed record PrivateNoteAudioClip(
     DateTime CreatedAtUtc);
 
 public sealed record PrivateNoteAudioUploadRequest(Stream Audio);
+
+public sealed record PrivateNoteClipOperations(
+    [property: StringLength(20_000)] string? Text,
+    Guid? CustomerId,
+    IReadOnlyList<Guid>? RemoveClipIds);
+
+public sealed record PrivateNoteMultipartSaveRequest(
+    PrivateNoteClipOperations Operations,
+    IReadOnlyList<Stream>? Audio);
 
 public sealed record PrivateNote(
     Guid Id,
