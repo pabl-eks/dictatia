@@ -9,6 +9,14 @@ type PrivateNote = {
   customerId: string | null
   text: string | null
   audio: { contentType: string; byteLength: number; durationSeconds: number } | null
+  audioClips: Array<{
+    id: string
+    originalFileName: string
+    contentType: string
+    byteLength: number
+    durationSeconds: number
+    createdAtUtc: string
+  }>
   createdAtUtc: string
   updatedAtUtc: string
 }

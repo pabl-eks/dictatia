@@ -209,7 +209,7 @@ public static class PrivateNoteEndpoints
             });
         var result = await service.OpenAudioAsync(owner.Value, noteId, requestedFormat, cancellationToken);
         if (result.ConflictCode is not null) return await HandleConflict(context, result.ConflictCode);
-        var contentType = requestedFormat == "mp3" ? "audio/mpeg" : result.Note!.AudioContentType!;
+        var contentType = requestedFormat == "mp3" ? "audio/mpeg" : result.Note!.AudioClips.Single().ContentType;
         var extension = contentType switch
         {
             "audio/mpeg" => ".mp3",
@@ -350,6 +350,13 @@ public static class PrivateNoteEndpoints
 
     private static PrivateNote ToResponse(Dictatia.Api.Recordings.Domain.PrivateNote note) =>
         new(note.Id, note.CustomerId, note.Text,
-            note.HasAudio ? new PrivateNoteAudio(note.AudioContentType!, note.AudioByteLength!.Value, note.AudioDurationSeconds!.Value) : null,
+            note.AudioClips.Count == 1
+                ? new PrivateNoteAudio(note.AudioClips.Single().ContentType, note.AudioClips.Single().ByteLength, note.AudioClips.Single().DurationSeconds)
+                : null,
+            note.AudioClips
+                .OrderBy(item => item.CreatedAtUtc)
+                .ThenBy(item => item.Id)
+                .Select(item => new PrivateNoteAudioClip(item.Id, item.OriginalFileName, item.ContentType, item.ByteLength, item.DurationSeconds, item.CreatedAtUtc))
+                .ToArray(),
             note.CreatedAtUtc, note.UpdatedAtUtc);
 }

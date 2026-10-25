@@ -240,7 +240,7 @@ builder.Services.AddOpenApi("v1", options =>
 
         if (document.Components is { Schemas: { } privateNoteSchemas })
         {
-            foreach (var schemaName in new[] { "PrivateNote", "PrivateNoteAudio", "PrivateNoteCreateRequest", "PrivateNoteAudioUploadRequest", "PrivateNoteMergePatch" })
+            foreach (var schemaName in new[] { "PrivateNote", "PrivateNoteAudio", "PrivateNoteAudioClip", "PrivateNoteCreateRequest", "PrivateNoteAudioUploadRequest", "PrivateNoteMergePatch" })
             {
                 if (!privateNoteSchemas.TryGetValue(schemaName, out var component) || component is not OpenApiSchema schema)
                     continue;
@@ -268,7 +268,10 @@ builder.Services.AddOpenApi("v1", options =>
             if (privateNoteSchemas.TryGetValue("PrivateNote", out var responseComponent) &&
                 responseComponent is OpenApiSchema responseSchema)
             {
-                responseSchema.Required = new HashSet<string>(["id", "customerId", "text", "audio", "createdAtUtc", "updatedAtUtc"], StringComparer.Ordinal);
+                responseSchema.Required = new HashSet<string>(["id", "customerId", "text", "audio", "audioClips", "createdAtUtc", "updatedAtUtc"], StringComparer.Ordinal);
+                if (responseSchema.Properties is { } responseProperties &&
+                    responseProperties.TryGetValue("audioClips", out var audioClips) && audioClips is OpenApiSchema audioClipsSchema)
+                    audioClipsSchema.MaxItems = 12;
             }
         }
 

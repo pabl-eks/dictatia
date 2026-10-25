@@ -2,6 +2,8 @@ namespace Dictatia.Api.Recordings.Domain;
 
 public sealed class PrivateNote
 {
+    private readonly List<PrivateNoteAudioClip> audioClips = [];
+
     private PrivateNote() { }
 
     public PrivateNote(Guid ownerUserId, string? text, Guid? customerId, DateTime nowUtc, Guid? id = null)
@@ -21,12 +23,8 @@ public sealed class PrivateNote
     public DateTime CreatedAtUtc { get; private set; }
     public DateTime UpdatedAtUtc { get; private set; }
     public Guid ConcurrencyToken { get; private set; }
-    public string? AudioContentType { get; private set; }
-    public long? AudioByteLength { get; private set; }
-    public double? AudioDurationSeconds { get; private set; }
-    public string? AudioStorageKey { get; private set; }
-
-    public bool HasAudio => AudioStorageKey is not null;
+    public IReadOnlyCollection<PrivateNoteAudioClip> AudioClips => audioClips;
+    public bool HasAudio => audioClips.Count > 0;
 
     public void UpdateText(string? text, DateTime nowUtc)
     {
@@ -35,42 +33,49 @@ public sealed class PrivateNote
 
     public void Update(string? text, Guid? customerId, DateTime nowUtc)
     {
-        _ = ApplyUpdate(text, customerId, nowUtc, removeAudio: false);
+        ApplyUpdate(text, customerId, nowUtc);
     }
 
-    public string? UpdateAndDetachAudio(string? text, Guid? customerId, DateTime nowUtc) =>
-        ApplyUpdate(text, customerId, nowUtc, removeAudio: true);
-
-    public void AttachAudio(string contentType, long byteLength, double durationSeconds, string storageKey, DateTime nowUtc)
+    public string? UpdateAndDetachAudio(string? text, Guid? customerId, DateTime nowUtc)
     {
-        AudioContentType = contentType;
-        AudioByteLength = byteLength;
-        AudioDurationSeconds = durationSeconds;
-        AudioStorageKey = storageKey;
-        UpdatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
-        ConcurrencyToken = Guid.NewGuid();
+        if (audioClips.Count != 1) throw new InvalidOperationException("Legacy single-audio removal requires exactly one clip.");
+        var storageKey = audioClips[0].StorageKey;
+        audioClips.Clear();
+        ApplyUpdate(text, customerId, nowUtc);
+        return storageKey;
+    }
+
+    public PrivateNoteAudioClip AttachAudio(string originalFileName, string contentType, long byteLength, double durationSeconds, string storageKey, DateTime nowUtc)
+    {
+        if (HasAudio) throw new InvalidOperationException("A private note already has audio.");
+        return AddAudioClip(originalFileName, contentType, byteLength, durationSeconds, storageKey, nowUtc);
+    }
+
+    public PrivateNoteAudioClip AddAudioClip(string originalFileName, string contentType, long byteLength, double durationSeconds, string storageKey, DateTime nowUtc)
+    {
+        var clip = new PrivateNoteAudioClip(Id, originalFileName, contentType, byteLength, durationSeconds, storageKey, nowUtc);
+        audioClips.Add(clip);
+        Touch(nowUtc);
+        return clip;
     }
 
     public string? DetachAudio(DateTime nowUtc)
     {
-        return ApplyUpdate(Text, CustomerId, nowUtc, removeAudio: true);
+        if (audioClips.Count != 1) throw new InvalidOperationException("Legacy single-audio removal requires exactly one clip.");
+        return UpdateAndDetachAudio(Text, CustomerId, nowUtc);
     }
 
-    private string? ApplyUpdate(string? text, Guid? customerId, DateTime nowUtc, bool removeAudio)
+    private void ApplyUpdate(string? text, Guid? customerId, DateTime nowUtc)
     {
-        var key = removeAudio ? AudioStorageKey : null;
         Text = text is null ? null : NormalizeText(text);
         CustomerId = customerId;
-        if (removeAudio)
-        {
-            AudioContentType = null;
-            AudioByteLength = null;
-            AudioDurationSeconds = null;
-            AudioStorageKey = null;
-        }
+        Touch(nowUtc);
+    }
+
+    private void Touch(DateTime nowUtc)
+    {
         UpdatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         ConcurrencyToken = Guid.NewGuid();
-        return key;
     }
 
     public static string NormalizeText(string value) => value.Trim();

@@ -17,6 +17,14 @@ public sealed record PrivateNoteAudio(
     [property: Range(1, 26_214_400)] long ByteLength,
     [property: Range(0, 600)] double DurationSeconds);
 
+public sealed record PrivateNoteAudioClip(
+    Guid Id,
+    [property: StringLength(255, MinimumLength = 1)] string OriginalFileName,
+    [property: StringLength(100, MinimumLength = 1)] string ContentType,
+    [property: Range(1, 26_214_400)] long ByteLength,
+    [property: Range(0, 600)] double DurationSeconds,
+    DateTime CreatedAtUtc);
+
 public sealed record PrivateNoteAudioUploadRequest(Stream Audio);
 
 public sealed record PrivateNote(
@@ -24,6 +32,7 @@ public sealed record PrivateNote(
     Guid? CustomerId,
     string? Text,
     PrivateNoteAudio? Audio,
+    IReadOnlyList<PrivateNoteAudioClip> AudioClips,
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc);
 

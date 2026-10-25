@@ -154,6 +154,114 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
     }
 
     [Fact]
+    public async Task Multiple_clip_fixture_is_ordered_and_legacy_operations_fail_closed()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var created = await CreateNoteAsync(client, csrf, "Several clips", null, "private-note-multiclip-01");
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var firstCreated = DateTime.UtcNow.AddMinutes(-1);
+        Guid firstId;
+        Guid secondId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            var first = new PrivateNoteAudioClip(note.Id, "first.webm", "audio/webm", 100, 2, "first-clip.webm", firstCreated);
+            var second = new PrivateNoteAudioClip(note.Id, "second.wav", "audio/wav", 200, 3, "second-clip.wav", firstCreated.AddSeconds(1));
+            firstId = first.Id;
+            secondId = second.Id;
+            db.PrivateNoteAudioClips.AddRange(first, second);
+            await db.SaveChangesAsync();
+        }
+
+        var current = await client.GetAsync($"/api/v1/private-notes/{note.Id}");
+        Assert.Equal(HttpStatusCode.OK, current.StatusCode);
+        using (var document = JsonDocument.Parse(await current.Content.ReadAsStringAsync()))
+        {
+            var root = document.RootElement;
+            Assert.True(root.GetProperty("audio").ValueKind == JsonValueKind.Null);
+            var clips = root.GetProperty("audioClips");
+            Assert.Equal(2, clips.GetArrayLength());
+            Assert.Equal(firstId, clips[0].GetProperty("id").GetGuid());
+            Assert.Equal(secondId, clips[1].GetProperty("id").GetGuid());
+            Assert.Equal("first.webm", clips[0].GetProperty("originalFileName").GetString());
+            Assert.False(clips[0].TryGetProperty("storageKey", out _));
+        }
+
+        var download = await client.GetAsync($"/api/v1/private-notes/{note.Id}/audio");
+        Assert.Equal(HttpStatusCode.Conflict, download.StatusCode);
+        Assert.Equal("private_note_multiple_audio_clips", await ReadProblemCodeAsync(download));
+
+        using var deleteAudio = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/private-notes/{note.Id}/audio");
+        deleteAudio.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        deleteAudio.Headers.Add("If-Match", current.Headers.GetValues("ETag").Single());
+        var deleteResponse = await client.SendAsync(deleteAudio);
+        Assert.Equal(HttpStatusCode.Conflict, deleteResponse.StatusCode);
+        Assert.Equal("private_note_multiple_audio_clips", await ReadProblemCodeAsync(deleteResponse));
+
+        var attachResponse = await SendAudioAttachAsync(client, note.Id, current.Headers.GetValues("ETag").Single(), CreateWaveBytes(), "private-note-multiclip-attach");
+        Assert.Equal(HttpStatusCode.Conflict, attachResponse.StatusCode);
+        Assert.Equal("private_note_multiple_audio_clips", await ReadProblemCodeAsync(attachResponse));
+
+        using var removePatch = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/private-notes/{note.Id}")
+        {
+            Content = JsonContent.Create(new { removeAudio = true })
+        };
+        removePatch.Content.Headers.ContentType = new MediaTypeHeaderValue("application/merge-patch+json");
+        removePatch.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        removePatch.Headers.Add("If-Match", current.Headers.GetValues("ETag").Single());
+        var removeResponse = await client.SendAsync(removePatch);
+        Assert.Equal(HttpStatusCode.Conflict, removeResponse.StatusCode);
+        Assert.Equal("private_note_multiple_audio_clips", await ReadProblemCodeAsync(removeResponse));
+
+        using var deleteNote = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/private-notes/{note.Id}");
+        deleteNote.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        deleteNote.Headers.Add("If-Match", current.Headers.GetValues("ETag").Single());
+        Assert.Equal(HttpStatusCode.NoContent, (await client.SendAsync(deleteNote)).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            Assert.Empty(await db.PrivateNoteAudioClips.AsNoTracking().Where(item => item.PrivateNoteId == note.Id).ToListAsync());
+        }
+    }
+
+    [Fact]
+    public async Task Audio_clip_table_enforces_parent_foreign_key_and_unique_storage_key()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var created = await CreateNoteAsync(client, csrf, "Clip constraints", null, "private-note-multiclip-constraints");
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            db.PrivateNoteAudioClips.Add(new PrivateNoteAudioClip(note.Id, "first.webm", "audio/webm", 100, 2, "unique-clip.webm", DateTime.UtcNow));
+            await db.SaveChangesAsync();
+        }
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            db.PrivateNoteAudioClips.Add(new PrivateNoteAudioClip(note.Id, "duplicate.webm", "audio/webm", 100, 2, "unique-clip.webm", DateTime.UtcNow));
+            await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        }
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            db.PrivateNoteAudioClips.Add(new PrivateNoteAudioClip(Guid.NewGuid(), "orphan.webm", "audio/webm", 100, 2, "orphan-clip.webm", DateTime.UtcNow));
+            await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        }
+    }
+
+    [Fact]
     public async Task App_only_bearer_is_rejected_and_customer_delete_is_restricted()
     {
         await postgres.ResetAsync();
@@ -572,7 +680,7 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
-            var storageKey = await db.PrivateNotes.AsNoTracking().Where(item => item.Id == note.Id).Select(item => item.AudioStorageKey).SingleAsync();
+            var storageKey = await db.PrivateNoteAudioClips.AsNoTracking().Where(item => item.PrivateNoteId == note.Id).Select(item => item.StorageKey).SingleAsync();
             Assert.NotNull(storageKey);
             storageFile = Path.Combine(scope.ServiceProvider.GetRequiredService<IOptions<PrivateNoteAudioOptions>>().Value.StoragePath, storageKey!);
             Assert.True(File.Exists(storageFile));
@@ -604,7 +712,7 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
-            Assert.Null(await db.PrivateNotes.AsNoTracking().Where(item => item.Id == note.Id).Select(item => item.AudioStorageKey).SingleAsync());
+            Assert.Empty(await db.PrivateNoteAudioClips.AsNoTracking().Where(item => item.PrivateNoteId == note.Id).ToListAsync());
         }
         Assert.False(File.Exists(storageFile));
         Assert.NotNull(attachedBody.Audio);
@@ -1088,7 +1196,7 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
     {
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
-        var storageKey = await db.PrivateNotes.AsNoTracking().Where(item => item.Id == noteId).Select(item => item.AudioStorageKey).SingleAsync();
+        var storageKey = await db.PrivateNoteAudioClips.AsNoTracking().Where(item => item.PrivateNoteId == noteId).Select(item => item.StorageKey).SingleAsync();
         Assert.NotNull(storageKey);
         var storagePath = scope.ServiceProvider.GetRequiredService<IOptions<PrivateNoteAudioOptions>>().Value.StoragePath;
         return Path.Combine(storagePath, storageKey!);
@@ -1401,8 +1509,9 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
     private sealed record CsrfToken(string Token);
     private sealed record CustomerBody(Guid Id);
     private sealed record CustomerCreated(Guid Id, string Etag);
-    private sealed record PrivateNoteBody(Guid Id, Guid? CustomerId, string? Text, PrivateNoteAudioBody? Audio, DateTime CreatedAtUtc, DateTime UpdatedAtUtc);
+    private sealed record PrivateNoteBody(Guid Id, Guid? CustomerId, string? Text, PrivateNoteAudioBody? Audio, PrivateNoteAudioClipBody[] AudioClips, DateTime CreatedAtUtc, DateTime UpdatedAtUtc);
     private sealed record PrivateNoteAudioBody(string ContentType, long ByteLength, double DurationSeconds);
+    private sealed record PrivateNoteAudioClipBody(Guid Id, string OriginalFileName, string ContentType, long ByteLength, double DurationSeconds, DateTime CreatedAtUtc);
     private sealed record PrivateNoteListBody(PrivateNoteBody[] Items, int Page, int PageSize, int Total);
     private sealed record IntegrationCredentialSecret(string Secret);
 }
