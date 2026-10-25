@@ -248,7 +248,7 @@ Activity selectors use the existing Activities application contract with a
 bounded `q` search and protected cursor filter binding; no module reaches into
 another module's DbSet and no new persistence is introduced.
 
-### MVP-009 private notes (Slices 1-3 implemented; release review pending)
+### MVP-009 private notes (Slices 1-3 implemented; DONE)
 
 MVP-009 keeps private note ownership in the Recordings module rather than
 introducing a parallel Notes module. `PrivateNote` is the primary aggregate and
@@ -290,8 +290,9 @@ and cleanup through `deploy/mvp009-audio-smoke.ps1`. The edit form defers
 persisted-audio deletion into the owner ETag-protected PATCH (`removeAudio: true`),
 committing PostgreSQL metadata before best-effort physical cleanup; failed
 cleanup is handled by the existing bounded reconciliation path and never
-restores API-visible audio. Human review and merge
-remain before the increment is marked `DONE`.
+restores API-visible audio. Human review approved the implementation and PR #17
+merged it at `c0d52fc`; MVP-009 is `DONE`. Multiple independent audio clips are
+deferred to planned MVP-009.1 and are not part of this increment.
 
 All entity creation and editing forms use the shared `EntityFormDialog` pattern
 unless an explicit architectural exception is documented. The dialog provides

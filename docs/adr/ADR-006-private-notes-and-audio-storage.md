@@ -1,6 +1,6 @@
 # ADR-006: Private Notes and Associated Audio Storage
 
-- **Status:** Accepted and implemented for MVP-009 Slices 1-3; release review pending
+- **Status:** Accepted and implemented for MVP-009 Slices 1-3; MVP-009 DONE at merged PR #17 (`c0d52fc`)
 - **Date:** 2026-10-23
 
 ## Context

@@ -284,7 +284,7 @@ persistence contract.
 - Processing failure is visible and retryable; no silent partial records. Long jobs must not block the HTTP request indefinitely.
 - Track provider/model, prompt/schema versions, job status, errors sanitized for logs and user correction outcomes.
 
-#### MVP-009 Slices 1-3 implementation (release review pending)
+#### MVP-009 Slices 1-3 implementation (DONE)
 
 MVP-009 narrows the first voice-to-visit increment to a private `PrivateNote`
 owned by the Recordings module. A note may contain text, audio or both and is
@@ -323,9 +323,11 @@ owner-editable Customer association, atomic multipart creation, separate non-
 replacement audio attachment, seven-day scoped idempotency and independent
 `private-notes.read`/`private-notes.write` scopes. Bearer access additionally
 requires an unambiguous authenticated user identity; app-only integration
-credentials remain denied. MVP-009 is `IN_REVIEW`: Slices 1-3 are runtime
+credentials remain denied. MVP-009 is `DONE`: Slices 1-3 are runtime
 available and validated, including the isolated Docker/FFmpeg smoke path;
-human review and merge remain before `DONE`.
+human approval and GitHub merge completed PR #17 at `c0d52fc`. Multiple
+independent audio clips remain outside this increment and are planned as
+MVP-009.1.
 
 ### M5. Map and calendar
 - Map customers with valid coordinates, cluster if necessary; allow filtering visits by date and opening the activity/customer card.

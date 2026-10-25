@@ -1,6 +1,6 @@
 # MVP-009 — Private Note Capture and Upload
 
-**Status:** `IN_REVIEW — Slices 1-3 implemented and validated; awaiting human review and merge`
+**Status:** `DONE — Slices 1-3 implemented, validated and merged through PR #17`
 **Scope:** MVP-009 only
 **Depends on:** MVP-008 and MVP-008.1 (`DONE`)
 **Owner module:** Recordings, with a narrow Customers application contract
@@ -8,16 +8,19 @@
 
 This document is the approved planning baseline and implementation record for
 the private-note increment. The product, security and API decisions below are
-final for MVP-009. Slices 1-3 are runtime-implemented and validated; human
-review and merge remain before the workflow permits `DONE`. MVP-009 is now
-`IN_REVIEW`. The implementation adds only the approved Recordings runtime,
-additive migration, private filesystem storage and cached PWA surface; it does
+final for MVP-009. Slices 1-3 are runtime-implemented, validated and merged;
+the increment is now `DONE`. The implementation adds only the approved
+Recordings runtime, additive migration, private filesystem storage and cached
+PWA surface; it does
 not add a generic attachment subsystem or external media service.
 
 ## 1. Governance and repository evidence
 
-- The implementation branch is `feature/mvp-009`; the approved design baseline
-  is recorded in the preceding documentation commit.
+- The implementation was developed on `feature/mvp-009`; the approved design
+  baseline is recorded in the preceding documentation commit.
+- Human review and GitHub squash-and-merge completed PR #17. The checked-out
+  `main` and `origin/main` both point to `c0d52fc` (`feat(recordings): implement
+  private notes and audio support (#17)`).
 - MVP-008 and MVP-008.1 are complete.
 - The existing frontend server-state cache is the only cache used by this
   increment. Private-note keys must include the workspace/session and owner
@@ -323,7 +326,7 @@ Docker Desktop's host-side VM backing path is not exposed as a Windows path by
 this environment. Operators must include the named volume and PostgreSQL
 metadata in backup and restore procedures, restoring both consistently.
 
-### Slice 3 — Hardening and release review — IN_REVIEW
+### Slice 3 — Hardening and release review — DONE
 
 Slice 3 completed the release hardening checks without changing the approved
 API or persistence design. The reproducible `deploy/mvp009-audio-smoke.ps1`
@@ -356,16 +359,16 @@ The generated fixture is representative FFmpeg WebM/Opus, not a Chrome
 MediaRecorder capture. Browser-specific acceptance of a recording produced by
 the exact target Chrome version remains a manual release check; the parser
 regressions cover missing Duration, EBML timebase units, unknown-size segments,
-cluster timestamps and `.weba` handling. Human review and merge are still
-required before the workflow permits MVP-009 to move to `DONE`.
+cluster timestamps and `.weba` handling. Human review and merge completed
+through PR #17, and the release evidence recorded above closes MVP-009.
 
-## 8. Definition of Ready and remaining implementation risks
+## 8. Definition of Done and remaining implementation risks
 
 The product decisions, module ownership, API operations, authorization,
 privacy, persistence, media, deletion, idempotency and test expectations are
-approved. MVP-009 satisfies the repository Definition of Ready and is
-`IN_REVIEW` after completion of Slices 1-3; human approval and merge remain
-the only workflow steps before `DONE`.
+approved. MVP-009 satisfies the repository Definition of Done and is now
+`DONE` after completion of Slices 1-3, release validation, human approval and
+merge.
 
 The following are implementation acceptance prerequisites, not unresolved
 product decisions:
@@ -380,7 +383,17 @@ product decisions:
   safe across restart/restore without becoming a new worker subsystem.
 
 Slice 1 and Slice 2 runtime endpoints, migrations, storage and frontend surface
-plus Slice 3 hardening are implemented. MVP-010 durable AI jobs,
+plus Slice 3 hardening are implemented. MVP-009.1 remains a separate planned
+follow-up for multiple independent audio clips and is not part of this release.
+MVP-010 durable AI jobs,
 MVP-011 provider integration and MVP-012 draft confirmation remain future
 increments and are not authorized by MVP-009.
+
+## 9. Closure and follow-up scope
+
+MVP-009 is closed at merged commit `c0d52fc` (PR #17). The delivered scope
+matches the approved API, privacy, storage, concurrency, idempotency and PWA
+decisions. Multiple independent audio clips per PrivateNote are explicitly
+deferred to **MVP-009.1 — Multiple Audio Clips** (`PLANNED`); its design,
+contract and implementation tasks require a separate approval phase.
 
