@@ -1,6 +1,6 @@
 # MVP-009 — Private Note Capture and Upload
 
-**Status:** `IN_PROGRESS — Slices 1-2 implemented and validated; Slice 3 pending`
+**Status:** `IN_REVIEW — Slices 1-3 implemented and validated; awaiting human review and merge`
 **Scope:** MVP-009 only
 **Depends on:** MVP-008 and MVP-008.1 (`DONE`)
 **Owner module:** Recordings, with a narrow Customers application contract
@@ -8,9 +8,9 @@
 
 This document is the approved planning baseline and implementation record for
 the private-note increment. The product, security and API decisions below are
-final for MVP-009. Slices 1-2 are runtime-implemented and validated; Slice 3
-hardening and release review remains pending. MVP-009 itself remains in
-progress. The implementation adds only the approved Recordings runtime,
+final for MVP-009. Slices 1-3 are runtime-implemented and validated; human
+review and merge remain before the workflow permits `DONE`. MVP-009 is now
+`IN_REVIEW`. The implementation adds only the approved Recordings runtime,
 additive migration, private filesystem storage and cached PWA surface; it does
 not add a generic attachment subsystem or external media service.
 
@@ -99,13 +99,25 @@ notes unchanged. Backup retention is separate from active-data deletion.
   two-request concurrency limit; converted bytes are never persisted as note
   metadata or a second attachment. Conversion failures return retryable
   Problem Details and leave the original unchanged.
+- The New and Edit forms enforce the single-audio rule consistently: a pending
+  upload or recording disables the other input until the user explicitly
+  discards it, while persisted audio must be explicitly marked for deletion
+  before another audio can be attached. Delete audio is local form state only;
+  Undo removal restores the persisted controls, Cancel discards the pending
+  deletion, and Save sends the explicit `removeAudio: true` instruction with
+  the text and Customer changes. The final-state content invariant rejects an
+  audio-only note unless meaningful text is supplied in the same save. Text and
+  Customer drafts remain unchanged when pending audio changes are discarded.
 - MVP-009 introduces no automatic expiration or retention cleanup. Owners
   explicitly delete notes; deployment backup policy governs historical copies.
 
 Each note has at most one audio object. Audio replacement is not supported in
 MVP-009. A separate audio upload attaches audio only to a text-only note; an
-existing audio object returns `409 private_note_audio_exists`. Audio deletion
-is allowed only when text remains.
+existing audio object returns `409 private_note_audio_exists`. The immediate
+audio DELETE operation remains available for API clients and is allowed only
+when text remains. The edit form uses deferred deletion through the
+transactional PATCH so an audio-only note may add text and remove audio in one
+save.
 
 ### D-04 — Transport, idempotency and concurrency
 
@@ -153,15 +165,17 @@ Compose volume. The application uses this deterministic sequence:
 5. If the binary move or database commit fails, no successful note/audio
    representation is returned and the idempotency record remains retryable.
 
-Deletion first commits removal of the metadata, making the note inaccessible
-under owner queries, and then removes active audio. If binary deletion fails,
-the API returns the stable retryable `private_note_storage_failure`; the note
-is already unavailable and a bounded reconciliation pass removes the now
-unreferenced file. Repeated cleanup is idempotent and no old audio is served
-through the API after metadata deletion. This is an application-level
-consistency protocol, not a distributed transaction, event bus or dedicated
-worker. Historical backup copies may retain deleted bytes until the
-deployment's normal backup retention expires.
+The edit-form removal path locks the owner row, validates the ETag, Customer
+reference and final content invariant, detaches audio metadata in the same
+PostgreSQL transaction as text/Customer changes, commits, and only then removes
+the old binary. A database failure therefore cannot lose the referenced file;
+a physical cleanup failure leaves no API-visible audio and the existing
+bounded reconciliation pass retries the unreferenced file during later storage
+operations. Repeated cleanup is idempotent. The immediate audio DELETE and
+whole-note DELETE retain their existing API behavior. This is an
+application-level consistency protocol, not a distributed transaction, event
+bus or dedicated worker. Historical backup copies may retain deleted bytes
+until the deployment's normal backup retention expires.
 
 ## 4. Approved API surface (Slices 1-2 runtime available)
 
@@ -187,10 +201,12 @@ server-selected content type and no path disclosure. The audio endpoint accepts
 optional `format=original|mp3` (default `original`); `mp3` is an on-demand local
 conversion with no permanent output.
 
-The RFC 7396 PATCH accepts `customerId` as an optional association member:
+The RFC 7396 PATCH accepts `customerId` and `removeAudio` as optional members:
 omission preserves the current value, a UUID replaces it and explicit `null`
-clears it. The owner must supply the current ETag, and a customer reference is
-validated before the note mutation is committed.
+clears the association. `removeAudio` omission or `false` preserves audio;
+`true` removes the existing audio as part of the same update. The owner must
+supply the current ETag, and a customer reference is validated before the note
+mutation is committed.
 
 Problem Details use stable codes for validation, unsupported/invalid media,
 including `audio_duration_exceeded` only when the calculated WebM duration is
@@ -206,8 +222,8 @@ safe audio metadata schema; no storage key or filesystem path is returned.
 
 The PWA reuses the existing server-state cache. List/detail keys include the
 singleton workspace, authenticated owner/session context, customer filter,
-search and pagination. Create, text update, audio attach/delete and note
-delete invalidate the affected owner-scoped detail and list entries while
+search and pagination. Create, text update, deferred audio removal, audio
+attach and note delete invalidate the affected owner-scoped detail and list entries while
 keeping resolved data visible during background revalidation. Route and owner
 identity guards ignore late responses; logout, user switch and session
 invalidation clear or namespace private-note metadata. Audio bytes are fetched
@@ -234,7 +250,9 @@ fallback states. It does not add a form framework or navigation system.
    concurrent equivalent retries; conflicts return `409` and no raw audio is
    stored in idempotency records.
 7. PATCH, note DELETE and audio DELETE/attach require current strong ETags and
-   leave no partial metadata/file mutation on stale or failed requests.
+   leave no partial metadata/file mutation on stale or failed requests. PATCH
+   can remove audio only when the intended final state still has meaningful
+   content.
 8. Storage failures, interrupted uploads and deletion failures are retryable,
    do not expose partial audio and are covered by bounded orphan cleanup.
 9. Audio playback and format downloads are authenticated, owner-scoped and absent from query or
@@ -292,26 +310,62 @@ format variance, spoofed/corrupt media, WebM duration units and timestamp
 fallbacks, limits, cancellation, partial failure cleanup, concurrent/idempotent
 retries and cache invalidation. No browser-generated binary fixture is checked
 into the repository; the WebM regressions use bounded EBML/Opus fixtures and a
-manual Chrome MediaRecorder upload remains part of Slice 3 release hardening.
+manual Chrome MediaRecorder upload remains a documented browser-specific
+release check rather than a checked-in fixture.
 
 The default storage path is `private-data/private-note-audio` under the
 application base directory. Compose deployments bind the persistent
 `dictatia-private-note-audio` volume at `/var/lib/dictatia/private-note-audio`;
-operators must include that volume in backup and restore procedures.
+the current Compose project names the Docker-managed volume
+`deploy_dictatia-private-note-audio`. `docker volume inspect` reports the
+Linux mountpoint `/var/lib/docker/volumes/deploy_dictatia-private-note-audio/_data`;
+Docker Desktop's host-side VM backing path is not exposed as a Windows path by
+this environment. Operators must include the named volume and PostgreSQL
+metadata in backup and restore procedures, restoring both consistently.
 
-### Slice 3 — Hardening and release review
+### Slice 3 — Hardening and release review — IN_REVIEW
 
-Compare runtime OpenAPI with the authoritative contract, verify migration/restore
-and backup wording, cache/logout isolation, security and accessibility
-regressions, and run the complete CRM regression matrix. Human review is
-required before MVP-009 can move to `DONE`.
+Slice 3 completed the release hardening checks without changing the approved
+API or persistence design. The reproducible `deploy/mvp009-audio-smoke.ps1`
+path starts an isolated PostgreSQL/API Compose project, generates a synthetic
+real WebM/Opus fixture with the API image's FFmpeg, creates and reads a note
+over HTTP, verifies byte-identical original downloads, performs on-demand MP3
+conversion, validates the MP3 with `ffprobe`, checks private-storage and
+temporary-file cleanup, and verifies persistence after API restart and
+recreation without deleting volumes. The script removes only its own
+disposable project and volumes unless `-KeepResources` is supplied.
+
+Release evidence:
+
+- `dotnet build Dictatia.slnx --no-restore`: passed, 0 warnings/errors.
+- PostgreSQL/Testcontainers integration: two consecutive complete runs passed
+  178/178; the focused audio-deletion regressions passed 7/7.
+- Unit tests: 111/111 passed. Contract tests: 16/16 passed.
+- Frontend Vitest: 9 files, 150/150 passed; TypeScript lint and production
+  build passed outside the sandbox because esbuild requires access denied by
+  the sandbox's path resolver.
+- `dotnet ef migrations has-pending-model-changes --no-build`: no pending
+  model changes. `dotnet format ... --verify-no-changes` and `git diff --check`
+  passed. Compose configuration and the API image build passed.
+- Real Docker smoke: WebM/Opus upload, original download, MP3 conversion,
+  valid `audio/mpeg` output, unchanged original bytes, no permanent MP3,
+  empty conversion-temp directory, HTTP 404 for direct static access, and
+  successful restart/recreation persistence checks.
+
+The generated fixture is representative FFmpeg WebM/Opus, not a Chrome
+MediaRecorder capture. Browser-specific acceptance of a recording produced by
+the exact target Chrome version remains a manual release check; the parser
+regressions cover missing Duration, EBML timebase units, unknown-size segments,
+cluster timestamps and `.weba` handling. Human review and merge are still
+required before the workflow permits MVP-009 to move to `DONE`.
 
 ## 8. Definition of Ready and remaining implementation risks
 
 The product decisions, module ownership, API operations, authorization,
 privacy, persistence, media, deletion, idempotency and test expectations are
-approved. MVP-009 satisfied the repository Definition of Ready and remains
-`IN_PROGRESS` while Slices 1-2 are complete and Slice 3 remains pending.
+approved. MVP-009 satisfies the repository Definition of Ready and is
+`IN_REVIEW` after completion of Slices 1-3; human approval and merge remain
+the only workflow steps before `DONE`.
 
 The following are implementation acceptance prerequisites, not unresolved
 product decisions:
@@ -319,14 +373,14 @@ product decisions:
 - the existing Bearer handler must provide a verifiable user identity before
   any Bearer private-note operation is enabled; current app-only integration
   credentials remain fail-closed;
-- media/container validation is implemented with bounded structural parsers
-  for the four approved formats; release hardening should continue to test
-  parser coverage against representative real files;
-- application-level orphan reconciliation must be bounded, observable and
+- browser-specific Chrome MediaRecorder acceptance remains a manual check for
+  the deployed browser version because no browser-captured binary fixture is
+  checked into the repository;
+- application-level orphan reconciliation remains bounded, observable and
   safe across restart/restore without becoming a new worker subsystem.
 
 Slice 1 and Slice 2 runtime endpoints, migrations, storage and frontend surface
-are implemented. MVP-010 durable AI jobs,
+plus Slice 3 hardening are implemented. MVP-010 durable AI jobs,
 MVP-011 provider integration and MVP-012 draft confirmation remain future
 increments and are not authorized by MVP-009.
 

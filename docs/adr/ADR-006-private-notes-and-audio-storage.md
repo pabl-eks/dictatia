@@ -1,6 +1,6 @@
 # ADR-006: Private Notes and Associated Audio Storage
 
-- **Status:** Accepted and implemented for MVP-009 Slices 1-2; Slice 3 hardening pending
+- **Status:** Accepted and implemented for MVP-009 Slices 1-3; release review pending
 - **Date:** 2026-10-23
 
 ## Context
@@ -49,7 +49,10 @@ PWA displays an elapsed timer and RMS-based live microphone level meter during
 MediaRecorder capture, with reduced-motion handling and explicit resource
 cleanup. Each note has
 at most one audio object; a separate audio upload cannot replace existing
-audio, and audio deletion is allowed only while text remains.
+audio. The immediate audio DELETE operation is allowed only while text remains;
+the edit form instead marks deletion locally and sends `removeAudio: true` with
+the text/Customer PATCH so an audio-only note can add text and remove audio in
+one save.
 
 Note creation and separate audio attachment use multipart form data and the
 existing seven-day, 16–128 character idempotency convention. Equivalent
@@ -78,16 +81,23 @@ operations removes unreferenced final and age-bounded temporary files. The
 additive `20261023192143_PrivateNoteAudioStorage` migration adds the four
 nullable audio metadata columns. Compose mounts
 `dictatia-private-note-audio` at `/var/lib/dictatia/private-note-audio`; the
-operator must include this volume in backup and restore procedures.
+operator must include this volume in backup and restore procedures. In the
+current Compose project the Docker-managed volume is
+`deploy_dictatia-private-note-audio`, whose inspected Linux mountpoint is
+`/var/lib/docker/volumes/deploy_dictatia-private-note-audio/_data`; Docker
+Desktop's Windows host-side VM path is intentionally not assumed.
 
-Deletion first commits metadata removal, making the note inaccessible, and then
-removes active audio. A binary deletion failure returns retryable
-`private_note_storage_failure`; the unreferenced file is handled by the
-bounded reconciliation pass, no old audio is served through the API after
-metadata deletion and repeated cleanup is idempotent. This application-level
-protocol avoids a distributed transaction, worker, event bus and object-store
-dependency. Deployment backup policy governs historical copies; active
-deletion does not promise immediate backup erasure.
+The edit-form removal path locks the owner row, validates the ETag, Customer
+reference and final content invariant, detaches audio metadata in the same
+PostgreSQL transaction as text/Customer changes, commits, and only then removes
+the old binary. A database failure therefore cannot lose the referenced file;
+a physical cleanup failure leaves no API-visible audio and the existing bounded
+reconciliation pass retries the unreferenced file during later storage
+operations. The immediate audio DELETE and whole-note DELETE retain their
+existing API behavior. This application-level protocol avoids a distributed
+transaction, worker, event bus and object-store dependency. Deployment backup
+policy governs historical copies; active deletion does not promise immediate
+backup erasure.
 
 The frontend reuses the existing server-state cache for owner-scoped metadata.
 Workspace/session/owner/query identity is part of every key and mutation

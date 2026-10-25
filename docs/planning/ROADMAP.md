@@ -107,9 +107,10 @@ plus customer-scoped server-side Activity discovery for global creation. The
 MVP-008 model, security and lifecycle remain unchanged. No subsequent
 increment is authorized automatically by this completion.
 
-MVP-009 — Private Note Capture and Upload is `IN_PROGRESS`: its final design
-and API contract are approved, Slices 1-2 provide the owner-private text and
-audio runtime foundation, and Slice 3 hardening/release review remains pending.
+MVP-009 — Private Note Capture and Upload is `IN_REVIEW`: its final design
+and API contract are approved, Slices 1-3 provide the owner-private text and
+audio runtime plus hardening evidence, and human review/merge remain before
+the workflow permits `DONE`.
 Its planning baseline treats `PrivateNote` as the primary Recordings-module
 resource: a note is private to its owner and may contain text, audio or both,
 with foreground capture, supported upload, authenticated playback and manual

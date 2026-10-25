@@ -424,6 +424,8 @@ public sealed class OpenApiContractTests
         Assert.Equal("uuid", Scalar(Mapping(patchProperties, "customerId"), "format"));
         Assert.Contains("string", SequenceType(Mapping(patchProperties, "customerId")));
         Assert.Contains("null", SequenceType(Mapping(patchProperties, "customerId")));
+        Assert.Equal("boolean", Scalar(Mapping(patchProperties, "removeAudio"), "type"));
+        Assert.Equal("false", Scalar(Mapping(patchProperties, "removeAudio"), "default"));
         Assert.DoesNotContain("required", Mapping(schemas, "PrivateNoteMergePatch").Children.Keys.Select(key => key.ToString()));
         var permissions = Sequence(Mapping(schemas, "IntegrationPermission"), "enum").Children.Select(node => node.ToString()).ToArray();
         Assert.Contains("private-notes.read", permissions);

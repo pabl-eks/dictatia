@@ -9,7 +9,8 @@ public sealed record PrivateNoteCreateRequest(
 
 public sealed record PrivateNoteMergePatch(
     [property: StringLength(20_000)] string? Text = null,
-    Guid? CustomerId = null);
+    Guid? CustomerId = null,
+    bool RemoveAudio = false);
 
 public sealed record PrivateNoteAudio(
     [property: StringLength(100)] string ContentType,

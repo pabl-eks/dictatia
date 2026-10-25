@@ -31,7 +31,8 @@ public sealed class PrivateNoteService(
     DictatiaDbContext db,
     CustomerService customers,
     IPrivateNoteAudioStorage audioStorage,
-    IPrivateNoteAudioConverter audioConverter)
+    IPrivateNoteAudioConverter audioConverter,
+    ILogger<PrivateNoteService> logger)
 {
     private const int MaxTextLength = 20_000;
     private const string CreateOperation = "private-note.create";
@@ -127,35 +128,73 @@ public sealed class PrivateNoteService(
     public async Task<PrivateNoteMutationResult> UpdateAsync(Guid ownerUserId, Guid noteId, JsonObject patch, string? ifMatch, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(ifMatch)) return PrivateNoteMutationResult.Conflict("precondition_required");
-        var note = await db.PrivateNotes.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"PrivateNotes\" WHERE \"Id\" = {noteId} AND \"OwnerUserId\" = {ownerUserId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
-        if (note is null) return PrivateNoteMutationResult.Conflict("not_found");
-        if (!CustomerService.ETagMatches(note.ConcurrencyToken, ifMatch)) return PrivateNoteMutationResult.Conflict("precondition_failed");
-        string? nextText = note.Text; Guid? nextCustomerId = note.CustomerId;
-        foreach (var item in patch)
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        try
         {
-            if (item.Key is not ("text" or "customerId")) return PrivateNoteMutationResult.Validation(new() { [item.Key] = ["The field is not writable."] });
-            if (item.Key == "text")
+            var note = await db.PrivateNotes.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"PrivateNotes\" WHERE \"Id\" = {noteId} AND \"OwnerUserId\" = {ownerUserId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
+            if (note is null) return PrivateNoteMutationResult.Conflict("not_found");
+            if (!CustomerService.ETagMatches(note.ConcurrencyToken, ifMatch)) return PrivateNoteMutationResult.Conflict("precondition_failed");
+            string? nextText = note.Text; Guid? nextCustomerId = note.CustomerId; var removeAudio = false;
+            foreach (var item in patch)
             {
-                if (item.Value is null || item.Value.GetValueKind() == System.Text.Json.JsonValueKind.Null) nextText = null;
-                else if (item.Value is JsonValue value && value.TryGetValue<string>(out var text)) nextText = text;
-                else return PrivateNoteMutationResult.Validation(new() { [item.Key] = ["The field must be a string or null."] });
+                if (item.Key is not ("text" or "customerId" or "removeAudio")) return PrivateNoteMutationResult.Validation(new() { [item.Key] = ["The field is not writable."] });
+                if (item.Key == "text")
+                {
+                    if (item.Value is null || item.Value.GetValueKind() == System.Text.Json.JsonValueKind.Null) nextText = null;
+                    else if (item.Value is JsonValue value && value.TryGetValue<string>(out var text)) nextText = text;
+                    else return PrivateNoteMutationResult.Validation(new() { [item.Key] = ["The field must be a string or null."] });
+                }
+                else if (item.Key == "customerId")
+                {
+                    if (item.Value is null || item.Value.GetValueKind() == System.Text.Json.JsonValueKind.Null) nextCustomerId = null;
+                    else if (item.Value is JsonValue value && value.TryGetValue<Guid>(out var customerId)) nextCustomerId = customerId;
+                    else if (item.Value is JsonValue stringValue && stringValue.TryGetValue<string>(out var customerText) && Guid.TryParse(customerText, out var parsedCustomerId)) nextCustomerId = parsedCustomerId;
+                    else return PrivateNoteMutationResult.Validation(new() { [item.Key] = ["The field must be a UUID or null."] });
+                }
+                else
+                {
+                    if (item.Value is JsonValue value && value.TryGetValue<bool>(out var requestedRemoveAudio)) removeAudio = requestedRemoveAudio;
+                    else return PrivateNoteMutationResult.Validation(new() { [item.Key] = ["The field must be a boolean."] });
+                }
             }
-            else
+            var finalHasAudio = note.HasAudio && !removeAudio;
+            var validation = ValidateText(nextText, requireText: !finalHasAudio); if (validation.Count > 0) return PrivateNoteMutationResult.Validation(validation);
+            if (nextCustomerId is { } requestedCustomerId && !await customers.CustomerExistsAsync(requestedCustomerId, cancellationToken)) return PrivateNoteMutationResult.Conflict("not_found");
+            var normalized = nextText is null ? null : PrivateNote.NormalizeText(nextText);
+            var changes = !string.Equals(note.Text, normalized, StringComparison.Ordinal) || note.CustomerId != nextCustomerId || (removeAudio && note.HasAudio);
+            if (!changes)
             {
-                if (item.Value is null || item.Value.GetValueKind() == System.Text.Json.JsonValueKind.Null) nextCustomerId = null;
-                else if (item.Value is JsonValue value && value.TryGetValue<Guid>(out var customerId)) nextCustomerId = customerId;
-                else if (item.Value is JsonValue stringValue && stringValue.TryGetValue<string>(out var customerText) && Guid.TryParse(customerText, out var parsedCustomerId)) nextCustomerId = parsedCustomerId;
-                else return PrivateNoteMutationResult.Validation(new() { [item.Key] = ["The field must be a UUID or null."] });
+                await transaction.CommitAsync(cancellationToken);
+                return PrivateNoteMutationResult.Success(note);
             }
+
+            var hadAudio = note.HasAudio;
+            var removedAudioKey = removeAudio && hadAudio
+                ? note.UpdateAndDetachAudio(normalized, nextCustomerId, DateTime.UtcNow)
+                : null;
+            if (!removeAudio || !hadAudio)
+                note.Update(normalized, nextCustomerId, DateTime.UtcNow);
+
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            await DeleteAudioAfterCommitAsync(removedAudioKey);
+            return PrivateNoteMutationResult.Success(note);
         }
-        var validation = ValidateText(nextText, requireText: !note.HasAudio); if (validation.Count > 0) return PrivateNoteMutationResult.Validation(validation);
-        if (nextCustomerId is { } requestedCustomerId && !await customers.CustomerExistsAsync(requestedCustomerId, cancellationToken)) return PrivateNoteMutationResult.Conflict("not_found");
-        var normalized = nextText is null ? null : PrivateNote.NormalizeText(nextText);
-        if (string.Equals(note.Text, normalized, StringComparison.Ordinal) && note.CustomerId == nextCustomerId) return PrivateNoteMutationResult.Success(note);
-        note.Update(normalized, nextCustomerId, DateTime.UtcNow);
-        try { await db.SaveChangesAsync(cancellationToken); return PrivateNoteMutationResult.Success(note); }
         catch (DbUpdateConcurrencyException) { return PrivateNoteMutationResult.Conflict("precondition_failed"); }
         catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation }) { return PrivateNoteMutationResult.Conflict("not_found"); }
+    }
+
+    private async Task DeleteAudioAfterCommitAsync(string? storageKey)
+    {
+        if (string.IsNullOrWhiteSpace(storageKey)) return;
+        try
+        {
+            await audioStorage.DeleteAsync(storageKey, CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "Private note audio cleanup was deferred after metadata commit.");
+        }
     }
 
     public async Task<PrivateNoteMutationResult> DeleteAsync(Guid ownerUserId, Guid noteId, string? ifMatch, CancellationToken cancellationToken)

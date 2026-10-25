@@ -329,6 +329,9 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         Assert.Equal("uuid", customerIdPatch.GetProperty("format").GetString());
         Assert.True(customerIdPatch.GetProperty("type").EnumerateArray().Select(item => item.GetString()).ToHashSet()
             .SetEquals(["string", "null"]));
+        var removeAudioPatch = privateNotePatchSchema.GetProperty("properties").GetProperty("removeAudio");
+        Assert.Equal("boolean", removeAudioPatch.GetProperty("type").GetString());
+        Assert.False(removeAudioPatch.GetProperty("default").GetBoolean());
         if (privateNotePatchSchema.TryGetProperty("required", out var patchRequired))
             Assert.DoesNotContain("customerId", patchRequired.EnumerateArray().Select(item => item.GetString() ?? string.Empty));
 

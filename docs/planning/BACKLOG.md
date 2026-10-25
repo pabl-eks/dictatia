@@ -278,8 +278,8 @@ and concurrency rules.
 
 ### MVP-009 — Private note capture and upload
 
-- **Status:** IN_PROGRESS — Slices 1-2 implemented and validated; Slice 3
-  hardening and final release review remain pending.
+- **Status:** IN_REVIEW — Slices 1-3 implemented and validated; awaiting human
+  review and merge.
 - **Plan:** [MVP-009 — Private Note Capture and Upload](MVP-009-PRIVATE-NOTES.md).
 - **Value:** Users provide private voice or text input safely without exposing
   personal notes to other workspace members.
@@ -303,14 +303,19 @@ and concurrency rules.
   bounded cleanup. Cover cross-user/workspace denial, invalid Bearer fallback,
   spoofed/corrupt/oversized media, retries, cancellation and partial failure
   with real PostgreSQL/Testcontainers where applicable.
+- **Editing semantics:** The edit form marks persisted audio for deletion
+  locally and sends `removeAudio: true` with the owner ETag-protected PATCH;
+  omission or `false` preserves audio, and the existing immediate DELETE API
+  remains available to API clients.
 - **Acceptance/demo:** A fictional owner can create text-only, audio-only and
   combined notes; unsupported capture leaves manual text usable; another
   member cannot enumerate or access the note. The shared query cache never
   stores audio bytes or leaks notes across owner/session context.
 - **Dependencies:** MVP-008 and MVP-008.1 are DONE. Final duration,
   size/media, retention, owner, Customer-association, multipart/idempotency and
-  scope decisions are approved. Slice 1 text runtime and Slice 2 audio
-  runtime/migration are implemented and validated; Slice 3 remains pending.
+  scope decisions are approved. Slices 1-3 runtime, migration, frontend,
+  PostgreSQL, OpenAPI and real Docker/FFmpeg hardening checks are complete;
+  workflow approval and merge remain before `DONE`.
 - **Commit (future):** `feat(recordings): add private note capture and upload`
 
 ### MVP-010 — Persistent AI jobs with fake providers
@@ -451,3 +456,4 @@ and concurrency rules.
 | 2026-10-21 | Closure hardening for MVP-008/MVP-008.1: added the incremental composite Commitment Activity/Customer FK and Activity-requires-Customer CHECK with deterministic legacy-data validation, direct SQL/EF/concurrency regressions, response relationship assertions, actual Commitment dirty-state propagation, central App navigation-guard regression, duplicate Activity-search elimination and OpenAPI Merge Patch/runtime nullability alignment. Rebuilt validation passed with 108 unit, 151 PostgreSQL/Testcontainers integration, 15 contract and 118 frontend tests plus lint/build/format/EF checks. Human approval recorded closure; MVP-008 and MVP-008.1 are `DONE`. |
 | 2026-10-23 | Human approval resolved all MVP-009 design blockers: strict owner-derived privacy, user-bound Bearer requirement with app-only integration denial, optional owner-editable Customer reference and restrictive deletion, 10-minute/25-MiB MP3/WAV/M4A/WebM-Opus validation, atomic multipart creation, non-replacement audio attachment, scoped idempotency and private storage reconciliation. MVP-009 moved to `READY`; runtime implementation remains pending. |
 | 2026-10-23 | Implemented and validated MVP-009 Slice 1: owner-private text notes, optional owner-editable Customer references with ETag-protected association changes, restrictive customer deletion, CSRF/ETag/idempotency controls, app-only Bearer rejection, additive PostgreSQL migration and cached PWA CRUD surface. Runtime audio paths remain deferred to Slice 2; MVP-009 stays `IN_PROGRESS`. |
+| 2026-10-24 | Completed MVP-009 Slice 3 hardening: 169 PostgreSQL/Testcontainers integration tests passed in three consecutive runs, runtime OpenAPI and contract checks passed, frontend tests/lint/build passed, migrations and formatting passed, and the isolated Docker smoke path verified real WebM/Opus upload, FFmpeg MP3 conversion, private storage, cleanup and restart/recreation persistence. MVP-009 is `IN_REVIEW`; human review and merge remain before `DONE`. |

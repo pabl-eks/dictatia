@@ -248,7 +248,7 @@ Activity selectors use the existing Activities application contract with a
 bounded `q` search and protected cursor filter binding; no module reaches into
 another module's DbSet and no new persistence is introduced.
 
-### MVP-009 private notes (Slices 1-2 implemented; Slice 3 hardening pending)
+### MVP-009 private notes (Slices 1-3 implemented; release review pending)
 
 MVP-009 keeps private note ownership in the Recordings module rather than
 introducing a parallel Notes module. `PrivateNote` is the primary aggregate and
@@ -260,7 +260,7 @@ optional owner-editable Customer reference; a Customer with a note is protected 
 the `customer_has_private_notes` conflict and no Activity or Commitment
 relationship is added.
 
-Slices 1-2 PostgreSQL stores bounded text and audio metadata, ownership,
+The PostgreSQL implementation stores bounded text and audio metadata, ownership,
 optional Customer association and an opaque concurrency token. The migrations
 are additive: Slice 1 creates `PrivateNotes`, and
 `20261023192143_PrivateNoteAudioStorage` adds only the four nullable audio
@@ -284,7 +284,14 @@ when the response stream closes. The PWA reuses
 the existing server-state cache with owner/session/query-key isolation and
 background revalidation; audio binaries are never put in that cache or browser
 storage. ADR-006 records the accepted design. Slice 1 text and Slice 2 audio
-paths are runtime available; Slice 3 hardening remains pending.
+paths are runtime available; Slice 3 hardening verifies runtime OpenAPI parity,
+Docker-backed PostgreSQL, real FFmpeg conversion, private-volume persistence
+and cleanup through `deploy/mvp009-audio-smoke.ps1`. The edit form defers
+persisted-audio deletion into the owner ETag-protected PATCH (`removeAudio: true`),
+committing PostgreSQL metadata before best-effort physical cleanup; failed
+cleanup is handled by the existing bounded reconciliation path and never
+restores API-visible audio. Human review and merge
+remain before the increment is marked `DONE`.
 
 All entity creation and editing forms use the shared `EntityFormDialog` pattern
 unless an explicit architectural exception is documented. The dialog provides

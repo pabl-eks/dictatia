@@ -9,11 +9,14 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
 using Xunit;
 using Dictatia.Api.Recordings.Application;
+using Dictatia.Api.Recordings.Domain;
 
 namespace Dictatia.IntegrationTests;
 
@@ -173,6 +176,9 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
         using var appOnly = factory.CreateClient();
         appOnly.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secret);
         Assert.Equal(HttpStatusCode.Forbidden, (await appOnly.GetAsync("/api/v1/private-notes")).StatusCode);
+        using var appOnlyAudioDelete = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/private-notes/{note.Id}/audio");
+        appOnlyAudioDelete.Headers.Add("If-Match", noteResponse.Headers.GetValues("ETag").Single());
+        Assert.Equal(HttpStatusCode.Forbidden, (await appOnly.SendAsync(appOnlyAudioDelete)).StatusCode);
 
         using var deleteCustomer = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/customers/{customer.Id}");
         deleteCustomer.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
@@ -246,6 +252,8 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
         var created = await CreateNoteAsync(admin, csrf, "Admin private note", customer.Id, "private-note-create-0003");
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var attached = await SendAudioAttachAsync(admin, note.Id, created.Headers.GetValues("ETag").Single(), CreateWaveBytes(), "private-note-audio-owner-scope");
+        Assert.Equal(HttpStatusCode.OK, attached.StatusCode);
 
         var memberId = await CreateMemberAsync(factory, "private-note-member@example.com");
         using var member = factory.CreateClient();
@@ -264,6 +272,12 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
         foreignPatch.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(member));
         foreignPatch.Headers.Add("If-Match", created.Headers.GetValues("ETag").Single());
         Assert.Equal(HttpStatusCode.NotFound, (await member.SendAsync(foreignPatch)).StatusCode);
+
+        using var foreignDelete = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/private-notes/{note.Id}/audio");
+        foreignDelete.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(member));
+        foreignDelete.Headers.Add("If-Match", attached.Headers.GetValues("ETag").Single());
+        Assert.Equal(HttpStatusCode.NotFound, (await member.SendAsync(foreignDelete)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync($"/api/v1/private-notes/{note.Id}/audio")).StatusCode);
 
         await DeactivateMembershipAsync(factory, memberId);
         Assert.Equal(HttpStatusCode.Unauthorized, (await member.GetAsync("/api/v1/private-notes")).StatusCode);
@@ -535,6 +549,363 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
     }
 
     [Fact]
+    public async Task Deleting_audio_from_a_text_note_preserves_content_and_returns_a_new_etag()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var customer = await CreateCustomerAsync(client, csrf, "private-note-delete-audio-customer");
+        var created = await CreateNoteAsync(client, csrf, "Text survives audio deletion", customer.Id, "private-note-delete-audio-01");
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var attached = await SendAudioAttachAsync(client, note.Id, created.Headers.GetValues("ETag").Single(), CreateWaveBytes(), "private-note-delete-audio-attach-01");
+        Assert.Equal(HttpStatusCode.OK, attached.StatusCode);
+        var attachedBody = (await attached.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var attachedEtag = attached.Headers.GetValues("ETag").Single();
+
+        var originalAudio = await client.GetAsync($"/api/v1/private-notes/{note.Id}/audio");
+        Assert.Equal(HttpStatusCode.OK, originalAudio.StatusCode);
+        var originalBytes = await originalAudio.Content.ReadAsByteArrayAsync();
+        string storageFile;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            var storageKey = await db.PrivateNotes.AsNoTracking().Where(item => item.Id == note.Id).Select(item => item.AudioStorageKey).SingleAsync();
+            Assert.NotNull(storageKey);
+            storageFile = Path.Combine(scope.ServiceProvider.GetRequiredService<IOptions<PrivateNoteAudioOptions>>().Value.StoragePath, storageKey!);
+            Assert.True(File.Exists(storageFile));
+        }
+
+        using var staleDelete = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/private-notes/{note.Id}/audio");
+        staleDelete.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        staleDelete.Headers.Add("If-Match", created.Headers.GetValues("ETag").Single());
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await client.SendAsync(staleDelete)).StatusCode);
+
+        using var delete = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/private-notes/{note.Id}/audio");
+        delete.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        delete.Headers.Add("If-Match", attachedEtag);
+        Assert.Null(delete.Content);
+        var deleted = await client.SendAsync(delete);
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        Assert.Null(deleted.Content.Headers.ContentType);
+        var deletedEtag = deleted.Headers.GetValues("ETag").Single();
+        Assert.NotEqual(attachedEtag, deletedEtag);
+
+        var current = await client.GetAsync($"/api/v1/private-notes/{note.Id}");
+        Assert.Equal(HttpStatusCode.OK, current.StatusCode);
+        Assert.Equal(deletedEtag, current.Headers.GetValues("ETag").Single());
+        var currentBody = (await current.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        Assert.Equal("Text survives audio deletion", currentBody.Text);
+        Assert.Equal(customer.Id, currentBody.CustomerId);
+        Assert.Null(currentBody.Audio);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/v1/private-notes/{note.Id}/audio")).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            Assert.Null(await db.PrivateNotes.AsNoTracking().Where(item => item.Id == note.Id).Select(item => item.AudioStorageKey).SingleAsync());
+        }
+        Assert.False(File.Exists(storageFile));
+        Assert.NotNull(attachedBody.Audio);
+        Assert.Equal(originalBytes.Length, attachedBody.Audio!.ByteLength);
+    }
+
+    [Fact]
+    public async Task Deleting_only_audio_returns_private_note_empty_and_succeeds_after_text_is_saved()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var customer = await CreateCustomerAsync(client, csrf, "private-note-audio-only-customer");
+        var created = await SendAudioCreateAsync(client, csrf, CreateWaveBytes(), "private-note-audio-only-delete-01", customerId: customer.Id);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        Assert.Null(note.Text);
+        Assert.Equal(customer.Id, note.CustomerId);
+        var etag = created.Headers.GetValues("ETag").Single();
+
+        using var delete = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/private-notes/{note.Id}/audio");
+        delete.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        delete.Headers.Add("If-Match", etag);
+        var rejected = await client.SendAsync(delete);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+        Assert.Equal("application/problem+json", rejected.Content.Headers.ContentType?.MediaType);
+        using (var problem = JsonDocument.Parse(await rejected.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("about:blank", problem.RootElement.GetProperty("type").GetString());
+            Assert.Equal("Validation Failed", problem.RootElement.GetProperty("title").GetString());
+            Assert.Equal(422, problem.RootElement.GetProperty("status").GetInt32());
+            Assert.Equal("private_note_empty", problem.RootElement.GetProperty("code").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(problem.RootElement.GetProperty("correlationId").GetString()));
+        }
+
+        var unchanged = await client.GetAsync($"/api/v1/private-notes/{note.Id}");
+        Assert.Equal(etag, unchanged.Headers.GetValues("ETag").Single());
+        var unchangedBody = (await unchanged.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        Assert.Null(unchangedBody.Text);
+        Assert.Equal(customer.Id, unchangedBody.CustomerId);
+        Assert.NotNull(unchangedBody.Audio);
+        Assert.Equal(CreateWaveBytes(), await (await client.GetAsync($"/api/v1/private-notes/{note.Id}/audio")).Content.ReadAsByteArrayAsync());
+
+        using var addText = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/private-notes/{note.Id}")
+        {
+            Content = JsonContent.Create(new { text = "Text added before removing audio" })
+        };
+        addText.Content.Headers.ContentType = new MediaTypeHeaderValue("application/merge-patch+json");
+        addText.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        addText.Headers.Add("If-Match", etag);
+        var patched = await client.SendAsync(addText);
+        Assert.Equal(HttpStatusCode.OK, patched.StatusCode);
+        var patchedEtag = patched.Headers.GetValues("ETag").Single();
+
+        using var deleteAfterText = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/private-notes/{note.Id}/audio");
+        deleteAfterText.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        deleteAfterText.Headers.Add("If-Match", patchedEtag);
+        var deleted = await client.SendAsync(deleteAfterText);
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        var final = (await client.GetFromJsonAsync<PrivateNoteBody>($"/api/v1/private-notes/{note.Id}"))!;
+        Assert.Equal("Text added before removing audio", final.Text);
+        Assert.Equal(customer.Id, final.CustomerId);
+        Assert.Null(final.Audio);
+    }
+
+    [Fact]
+    public async Task Updating_text_and_removing_audio_commits_both_changes_in_one_patch()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var created = await CreateNoteAsync(client, csrf, "Original text", null, "private-note-patch-remove-audio-01");
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var attached = await SendAudioAttachAsync(client, note.Id, created.Headers.GetValues("ETag").Single(), CreateWaveBytes(), "private-note-patch-remove-audio-attach-01");
+        var attachedEtag = attached.Headers.GetValues("ETag").Single();
+
+        using var patch = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/private-notes/{note.Id}")
+        {
+            Content = JsonContent.Create(new { text = "Updated text", removeAudio = true })
+        };
+        patch.Content.Headers.ContentType = new MediaTypeHeaderValue("application/merge-patch+json");
+        patch.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        patch.Headers.Add("If-Match", attachedEtag);
+        var updated = await client.SendAsync(patch);
+
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        var body = (await updated.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        Assert.Equal("Updated text", body.Text);
+        Assert.Null(body.Audio);
+        Assert.NotEqual(attachedEtag, updated.Headers.GetValues("ETag").Single());
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/v1/private-notes/{note.Id}/audio")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Updating_audio_only_note_with_text_and_remove_audio_is_allowed()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var created = await SendAudioCreateAsync(client, csrf, CreateWaveBytes(), "private-note-patch-audio-only-01");
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+
+        using var patch = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/private-notes/{note.Id}")
+        {
+            Content = JsonContent.Create(new { text = "Text added", removeAudio = true })
+        };
+        patch.Content.Headers.ContentType = new MediaTypeHeaderValue("application/merge-patch+json");
+        patch.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        patch.Headers.Add("If-Match", created.Headers.GetValues("ETag").Single());
+        var updated = await client.SendAsync(patch);
+
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        var body = (await updated.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        Assert.Equal("Text added", body.Text);
+        Assert.Null(body.Audio);
+    }
+
+    [Fact]
+    public async Task Omitted_and_false_remove_audio_preserve_audio_and_invalid_customer_is_atomic()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var created = await CreateNoteAsync(client, csrf, "Original text", null, "private-note-patch-preserve-audio-01");
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var attached = await SendAudioAttachAsync(client, note.Id, created.Headers.GetValues("ETag").Single(), CreateWaveBytes(), "private-note-patch-preserve-audio-attach-01");
+        var attachedEtag = attached.Headers.GetValues("ETag").Single();
+
+        using var omittedPatch = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/private-notes/{note.Id}")
+        {
+            Content = JsonContent.Create(new { text = "Updated text" })
+        };
+        omittedPatch.Content.Headers.ContentType = new MediaTypeHeaderValue("application/merge-patch+json");
+        omittedPatch.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        omittedPatch.Headers.Add("If-Match", attachedEtag);
+        var omitted = await client.SendAsync(omittedPatch);
+        Assert.Equal(HttpStatusCode.OK, omitted.StatusCode);
+        Assert.NotNull((await omitted.Content.ReadFromJsonAsync<PrivateNoteBody>())!.Audio);
+
+        using var falsePatch = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/private-notes/{note.Id}")
+        {
+            Content = JsonContent.Create(new { removeAudio = false })
+        };
+        falsePatch.Content.Headers.ContentType = new MediaTypeHeaderValue("application/merge-patch+json");
+        falsePatch.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        falsePatch.Headers.Add("If-Match", omitted.Headers.GetValues("ETag").Single());
+        var falseResult = await client.SendAsync(falsePatch);
+        Assert.Equal(HttpStatusCode.OK, falseResult.StatusCode);
+        Assert.NotNull((await falseResult.Content.ReadFromJsonAsync<PrivateNoteBody>())!.Audio);
+
+        using var invalidCustomerPatch = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/private-notes/{note.Id}")
+        {
+            Content = JsonContent.Create(new { customerId = Guid.NewGuid(), removeAudio = true })
+        };
+        invalidCustomerPatch.Content.Headers.ContentType = new MediaTypeHeaderValue("application/merge-patch+json");
+        invalidCustomerPatch.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        invalidCustomerPatch.Headers.Add("If-Match", falseResult.Headers.GetValues("ETag").Single());
+        Assert.Equal(HttpStatusCode.NotFound, (await client.SendAsync(invalidCustomerPatch)).StatusCode);
+
+        var unchanged = await client.GetAsync($"/api/v1/private-notes/{note.Id}");
+        Assert.Equal(falseResult.Headers.GetValues("ETag").Single(), unchanged.Headers.GetValues("ETag").Single());
+        var unchangedBody = (await unchanged.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        Assert.Equal("Updated text", unchangedBody.Text);
+        Assert.Null(unchangedBody.CustomerId);
+        Assert.NotNull(unchangedBody.Audio);
+    }
+
+    [Fact]
+    public async Task Removing_audio_without_meaningful_final_text_is_rejected_without_side_effects()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var created = await CreateNoteAsync(client, csrf, "Original text", null, "private-note-patch-empty-01");
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var attached = await SendAudioAttachAsync(client, note.Id, created.Headers.GetValues("ETag").Single(), CreateWaveBytes(), "private-note-patch-empty-attach-01");
+        var attachedEtag = attached.Headers.GetValues("ETag").Single();
+
+        using var patch = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/private-notes/{note.Id}")
+        {
+            Content = JsonContent.Create(new { text = "   ", removeAudio = true })
+        };
+        patch.Content.Headers.ContentType = new MediaTypeHeaderValue("application/merge-patch+json");
+        patch.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        patch.Headers.Add("If-Match", attachedEtag);
+        var rejected = await client.SendAsync(patch);
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+        var current = await client.GetAsync($"/api/v1/private-notes/{note.Id}");
+        Assert.Equal(attachedEtag, current.Headers.GetValues("ETag").Single());
+        var body = (await current.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        Assert.Equal("Original text", body.Text);
+        Assert.NotNull(body.Audio);
+    }
+
+    [Fact]
+    public async Task Stale_remove_audio_patch_preserves_audio()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var created = await CreateNoteAsync(client, csrf, "Original text", null, "private-note-patch-stale-01");
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var attached = await SendAudioAttachAsync(client, note.Id, created.Headers.GetValues("ETag").Single(), CreateWaveBytes(), "private-note-patch-stale-attach-01");
+        var currentEtag = attached.Headers.GetValues("ETag").Single();
+
+        using var patch = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/private-notes/{note.Id}")
+        {
+            Content = JsonContent.Create(new { removeAudio = true })
+        };
+        patch.Content.Headers.ContentType = new MediaTypeHeaderValue("application/merge-patch+json");
+        patch.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        patch.Headers.Add("If-Match", created.Headers.GetValues("ETag").Single());
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await client.SendAsync(patch)).StatusCode);
+
+        var current = await client.GetAsync($"/api/v1/private-notes/{note.Id}");
+        Assert.Equal(currentEtag, current.Headers.GetValues("ETag").Single());
+        Assert.NotNull((await current.Content.ReadFromJsonAsync<PrivateNoteBody>())!.Audio);
+    }
+
+    [Fact]
+    public async Task Failed_post_commit_audio_cleanup_does_not_restore_audio_and_is_reconciled()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory(audioStorage: true);
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var created = await CreateNoteAsync(client, csrf, "Keep this text", null, "private-note-patch-cleanup-01");
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var attached = await SendAudioAttachAsync(client, note.Id, created.Headers.GetValues("ETag").Single(), CreateWaveBytes(), "private-note-patch-cleanup-attach-01");
+        var storageFile = await GetAudioStorageFileAsync(factory, note.Id);
+
+        using var patch = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/private-notes/{note.Id}")
+        {
+            Content = JsonContent.Create(new { removeAudio = true })
+        };
+        patch.Content.Headers.ContentType = new MediaTypeHeaderValue("application/merge-patch+json");
+        patch.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        patch.Headers.Add("If-Match", attached.Headers.GetValues("ETag").Single());
+        var updated = await client.SendAsync(patch);
+
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        Assert.Null((await updated.Content.ReadFromJsonAsync<PrivateNoteBody>())!.Audio);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/v1/private-notes/{note.Id}/audio")).StatusCode);
+        Assert.True(File.Exists(storageFile));
+
+        File.SetLastWriteTimeUtc(storageFile, DateTime.UtcNow.AddHours(-2));
+        var cleanupTarget = await CreateNoteAsync(client, await GetCsrfAsync(client), "Cleanup trigger", null, "private-note-patch-cleanup-trigger");
+        var cleanupNote = (await cleanupTarget.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var cleanupAttach = await SendAudioAttachAsync(client, cleanupNote.Id, cleanupTarget.Headers.GetValues("ETag").Single(), CreateWaveBytes(), "private-note-patch-cleanup-trigger-attach");
+        Assert.Equal(HttpStatusCode.OK, cleanupAttach.StatusCode);
+        Assert.False(File.Exists(storageFile));
+    }
+
+    [Fact]
+    public async Task Failed_database_transaction_preserves_audio_metadata_and_file()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory(failNoteUpdate: true);
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var created = await CreateNoteAsync(client, csrf, "Keep this text", null, "private-note-patch-db-failure-01");
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var attached = await SendAudioAttachAsync(client, note.Id, created.Headers.GetValues("ETag").Single(), CreateWaveBytes(), "private-note-patch-db-failure-attach-01");
+        var attachedEtag = attached.Headers.GetValues("ETag").Single();
+        var storageFile = await GetAudioStorageFileAsync(factory, note.Id);
+        factory.Services.GetRequiredService<FailingNoteUpdateInterceptor>().FailNoteUpdates = true;
+
+        using var patch = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/private-notes/{note.Id}")
+        {
+            Content = JsonContent.Create(new { text = "This must not commit", removeAudio = true })
+        };
+        patch.Content.Headers.ContentType = new MediaTypeHeaderValue("application/merge-patch+json");
+        patch.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        patch.Headers.Add("If-Match", attachedEtag);
+        var failed = await client.SendAsync(patch);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+        var unchanged = await client.GetAsync($"/api/v1/private-notes/{note.Id}");
+        Assert.Equal(attachedEtag, unchanged.Headers.GetValues("ETag").Single());
+        var unchangedBody = (await unchanged.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        Assert.Equal("Keep this text", unchangedBody.Text);
+        Assert.NotNull(unchangedBody.Audio);
+        Assert.True(File.Exists(storageFile));
+    }
+
+    [Fact]
     public async Task Supported_audio_containers_are_detected_from_content_not_filename_or_mime()
     {
         await postgres.ResetAsync();
@@ -674,7 +1045,7 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
         Assert.Equal("audio_duration_exceeded", await ReadProblemCodeAsync(overflowingDuration));
     }
 
-    private WebApplicationFactory<Program> CreateFactory(IPrivateNoteAudioConverter? audioConverter = null) => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+    private WebApplicationFactory<Program> CreateFactory(IPrivateNoteAudioConverter? audioConverter = null, bool audioStorage = false, bool failNoteUpdate = false) => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
     {
         builder.UseEnvironment("Testing");
         builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -690,7 +1061,38 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
                 services.AddSingleton(audioConverter);
             });
         }
+        if (audioStorage)
+        {
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<IPrivateNoteAudioStorage>();
+                services.AddSingleton<IPrivateNoteAudioStorage>(serviceProvider =>
+                    new FailingDeleteAudioStorage(ActivatorUtilities.CreateInstance<PrivateNoteAudioStorage>(serviceProvider)));
+            });
+        }
+        if (failNoteUpdate)
+        {
+            builder.ConfigureServices(services =>
+            {
+                services.AddSingleton<FailingNoteUpdateInterceptor>();
+                services.AddDbContext<DictatiaDbContext>((serviceProvider, options) =>
+                {
+                    options.UseNpgsql(postgres.Container.GetConnectionString(), npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory", "dictatia"));
+                    options.AddInterceptors(serviceProvider.GetRequiredService<FailingNoteUpdateInterceptor>());
+                });
+            });
+        }
     });
+
+    private static async Task<string> GetAudioStorageFileAsync(WebApplicationFactory<Program> factory, Guid noteId)
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        var storageKey = await db.PrivateNotes.AsNoTracking().Where(item => item.Id == noteId).Select(item => item.AudioStorageKey).SingleAsync();
+        Assert.NotNull(storageKey);
+        var storagePath = scope.ServiceProvider.GetRequiredService<IOptions<PrivateNoteAudioOptions>>().Value.StoragePath;
+        return Path.Combine(storagePath, storageKey!);
+    }
 
     private static async Task BootstrapAsync(HttpClient client)
     {
@@ -724,7 +1126,7 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
         return await client.SendAsync(request);
     }
 
-    private static async Task<HttpResponseMessage> SendAudioCreateAsync(HttpClient client, string csrf, byte[] bytes, string key, string fileName = "recording.wav", string? contentType = null)
+    private static async Task<HttpResponseMessage> SendAudioCreateAsync(HttpClient client, string csrf, byte[] bytes, string key, string fileName = "recording.wav", string? contentType = null, Guid? customerId = null)
     {
         using var content = new MultipartFormDataContent();
         var audio = new ByteArrayContent(bytes);
@@ -740,6 +1142,7 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
             audio.Headers.ContentType = mediaType;
         }
         content.Add(audio, "audio", fileName);
+        if (customerId is { } id) content.Add(new StringContent(id.ToString("D")), "customerId");
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/private-notes") { Content = content };
         request.Headers.Add("X-CSRF-TOKEN", csrf);
         request.Headers.Add("Idempotency-Key", key);
@@ -770,6 +1173,30 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
                 : Task.FromResult<Stream>(new MemoryStream(CreateMp3Bytes(), writable: false));
         }
 
+    }
+
+    private sealed class FailingDeleteAudioStorage(IPrivateNoteAudioStorage inner) : IPrivateNoteAudioStorage
+    {
+        public Task<(string TempPath, ValidatedAudio Audio)> StageAsync(PrivateNoteAudioUpload upload, CancellationToken cancellationToken) => inner.StageAsync(upload, cancellationToken);
+        public Task<string> FinalizeAsync(string tempPath, ValidatedAudio audio, CancellationToken cancellationToken) => inner.FinalizeAsync(tempPath, audio, cancellationToken);
+        public Task DeleteAsync(string? storageKey, CancellationToken cancellationToken) => Task.FromException(new IOException("simulated post-commit cleanup failure"));
+        public Task<Stream?> OpenReadAsync(string storageKey, CancellationToken cancellationToken) => inner.OpenReadAsync(storageKey, cancellationToken);
+        public Task ReconcileAsync(IReadOnlySet<string> referencedKeys, CancellationToken cancellationToken) => inner.ReconcileAsync(referencedKeys, cancellationToken);
+    }
+
+    private sealed class FailingNoteUpdateInterceptor : SaveChangesInterceptor
+    {
+        public bool FailNoteUpdates { get; set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (FailNoteUpdates && eventData.Context?.ChangeTracker.Entries<PrivateNote>().Any(entry => entry.State == EntityState.Modified) == true)
+                throw new DbUpdateException("Simulated note transaction failure.", new InvalidOperationException("Simulated failure."));
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
     }
 
     private static byte[] CreateWaveBytes(int seconds = 1)

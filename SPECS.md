@@ -284,18 +284,22 @@ persistence contract.
 - Processing failure is visible and retryable; no silent partial records. Long jobs must not block the HTTP request indefinitely.
 - Track provider/model, prompt/schema versions, job status, errors sanitized for logs and user correction outcomes.
 
-#### MVP-009 Slices 1-2 implementation (Slice 3 hardening pending)
+#### MVP-009 Slices 1-3 implementation (release review pending)
 
 MVP-009 narrows the first voice-to-visit increment to a private `PrivateNote`
 owned by the Recordings module. A note may contain text, audio or both and is
 visible only to its owner; active membership and owner object authorization are
 both required, including for Admins and only user-bound Bearer requests.
 Text-only and audio notes, foreground browser capture, supported upload,
-authenticated playback and explicit deletion are in scope. Slices 1-2
+authenticated playback and explicit deletion are in scope. The edit form
+defers persisted-audio deletion locally and sends `removeAudio: true` with the
+text/Customer PATCH, so an audio-only note can add text and remove audio in one
+save. Slices 1-3
 implement owner-private note CRUD/list/detail, optional owner-editable Customer
 association, PostgreSQL persistence, ETags, idempotent multipart creation and
 audio attachment, private filesystem storage, bounded reconciliation and the
-cached PWA surface. Audio playback defaults to the original stored format; an
+cached PWA surface. Slice 3 adds reproducible Docker/FFmpeg conversion and
+restart/recreation persistence verification. Audio playback defaults to the original stored format; an
 owner may request a temporary on-demand MP3 conversion with local FFmpeg,
 without changing note metadata or persisting a second audio object.
 Transcription, extraction, AI summaries, persistent jobs
@@ -304,7 +308,9 @@ and automatic Activity/Commitment creation remain future work.
 The note may have an optional owner-editable Customer association through a
 narrow Customers application contract. PATCH distinguishes omitted
 `customerId` (preserve) from explicit `null` (clear), and a UUID replaces the
-association. No Activity link is introduced. A Customer
+association. `removeAudio` omission or `false` preserves audio; `true` removes
+the existing audio in the same transaction, subject to the final-state content
+invariant. No Activity link is introduced. A Customer
 with a note is protected from physical deletion with
 `customer_has_private_notes`. Audio bytes remain in private storage outside the
 webroot; PostgreSQL keeps metadata and opaque references. The existing
@@ -317,8 +323,9 @@ owner-editable Customer association, atomic multipart creation, separate non-
 replacement audio attachment, seven-day scoped idempotency and independent
 `private-notes.read`/`private-notes.write` scopes. Bearer access additionally
 requires an unambiguous authenticated user identity; app-only integration
-credentials remain denied. MVP-009 is `IN_PROGRESS`: Slices 1-2 are runtime
-available and Slice 3 hardening/release review remains pending.
+credentials remain denied. MVP-009 is `IN_REVIEW`: Slices 1-3 are runtime
+available and validated, including the isolated Docker/FFmpeg smoke path;
+human review and merge remain before `DONE`.
 
 ### M5. Map and calendar
 - Map customers with valid coordinates, cluster if necessary; allow filtering visits by date and opening the activity/customer card.

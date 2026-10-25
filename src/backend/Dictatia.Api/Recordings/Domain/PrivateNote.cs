@@ -35,11 +35,11 @@ public sealed class PrivateNote
 
     public void Update(string? text, Guid? customerId, DateTime nowUtc)
     {
-        Text = text is null ? null : NormalizeText(text);
-        CustomerId = customerId;
-        UpdatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
-        ConcurrencyToken = Guid.NewGuid();
+        _ = ApplyUpdate(text, customerId, nowUtc, removeAudio: false);
     }
+
+    public string? UpdateAndDetachAudio(string? text, Guid? customerId, DateTime nowUtc) =>
+        ApplyUpdate(text, customerId, nowUtc, removeAudio: true);
 
     public void AttachAudio(string contentType, long byteLength, double durationSeconds, string storageKey, DateTime nowUtc)
     {
@@ -53,11 +53,21 @@ public sealed class PrivateNote
 
     public string? DetachAudio(DateTime nowUtc)
     {
-        var key = AudioStorageKey;
-        AudioContentType = null;
-        AudioByteLength = null;
-        AudioDurationSeconds = null;
-        AudioStorageKey = null;
+        return ApplyUpdate(Text, CustomerId, nowUtc, removeAudio: true);
+    }
+
+    private string? ApplyUpdate(string? text, Guid? customerId, DateTime nowUtc, bool removeAudio)
+    {
+        var key = removeAudio ? AudioStorageKey : null;
+        Text = text is null ? null : NormalizeText(text);
+        CustomerId = customerId;
+        if (removeAudio)
+        {
+            AudioContentType = null;
+            AudioByteLength = null;
+            AudioDurationSeconds = null;
+            AudioStorageKey = null;
+        }
         UpdatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         ConcurrencyToken = Guid.NewGuid();
         return key;
