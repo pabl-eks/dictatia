@@ -329,10 +329,10 @@ human approval and GitHub merge completed PR #17 at `c0d52fc`. Multiple
 independent audio clips remain outside this increment and are planned as
 MVP-009.1.
 
-#### MVP-009.1 Multiple Audio Clips (READY; Slice 2 API implemented)
+#### MVP-009.1 Multiple Audio Clips (READY; Slice 3 implemented)
 
-MVP-009.1 is `READY`; Slice 2 implements the approved API while the frontend
-editor and release review remain pending. It keeps `PrivateNote` owner-private and introduces a bounded
+MVP-009.1 is `READY`; Slices 1-3 implement the approved persistence, API and
+frontend editor while release review remains pending. It keeps `PrivateNote` owner-private and introduces a bounded
 `PrivateNoteAudioClip` collection with stable UUIDs. The approved defaults are
 12 clips per note, 60 aggregate minutes and 200 MiB aggregate audio, while
 retaining the MVP-009 10-minute/25-MiB per-clip limits. New clips and explicit

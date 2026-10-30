@@ -154,6 +154,28 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
     }
 
     [Fact]
+    public async Task Reusing_create_idempotency_key_with_a_different_customer_is_a_conflict()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var firstCustomer = await CreateCustomerAsync(client, await GetCsrfAsync(client), "private-note-idempotency-customer-01");
+        var secondCustomer = await CreateCustomerAsync(client, await GetCsrfAsync(client), "private-note-idempotency-customer-02");
+
+        var first = await CreateNoteAsync(client, await GetCsrfAsync(client), "Idempotency scope", firstCustomer.Id, "private-note-create-scope-01");
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+
+        var conflictingReplay = await CreateNoteAsync(client, await GetCsrfAsync(client), "Idempotency scope", secondCustomer.Id, "private-note-create-scope-01");
+        Assert.Equal(HttpStatusCode.Conflict, conflictingReplay.StatusCode);
+        Assert.Equal("idempotency_conflict", await ReadProblemCodeAsync(conflictingReplay));
+
+        var list = await client.GetFromJsonAsync<PrivateNoteListBody>("/api/v1/private-notes?page=1&pageSize=10");
+        Assert.NotNull(list);
+        Assert.Equal(1, list!.Total);
+    }
+
+    [Fact]
     public async Task Multiple_clip_fixture_is_ordered_and_legacy_operations_fail_closed()
     {
         await postgres.ResetAsync();
@@ -226,6 +248,63 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
             var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
             Assert.Empty(await db.PrivateNoteAudioClips.AsNoTracking().Where(item => item.PrivateNoteId == note.Id).ToListAsync());
         }
+    }
+
+    [Fact]
+    public async Task Concurrent_note_deletes_with_the_same_etag_are_serialized()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var created = await CreateNoteAsync(client, await GetCsrfAsync(client), "Delete once", null, "private-note-delete-concurrent");
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var etag = created.Headers.GetValues("ETag").Single();
+        var csrf = await GetCsrfAsync(client);
+
+        async Task<HttpStatusCode> DeleteAsync()
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/private-notes/{note.Id}");
+            request.Headers.Add("X-CSRF-TOKEN", csrf);
+            request.Headers.Add("If-Match", etag);
+            using var response = await client.SendAsync(request);
+            return response.StatusCode;
+        }
+
+        var responses = await Task.WhenAll(DeleteAsync(), DeleteAsync());
+
+        Assert.Contains(HttpStatusCode.NoContent, responses);
+        Assert.Contains(HttpStatusCode.NotFound, responses);
+        Assert.DoesNotContain(HttpStatusCode.InternalServerError, responses);
+    }
+
+    [Fact]
+    public async Task Whole_note_delete_remains_successful_when_post_commit_audio_cleanup_is_deferred()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory(audioStorage: true);
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var created = await CreateNoteAsync(client, csrf, "Delete with deferred cleanup", null, "private-note-delete-cleanup");
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var attached = await SendAudioAttachAsync(client, note.Id, created.Headers.GetValues("ETag").Single(), CreateWaveBytes(), "private-note-delete-cleanup-attach");
+        Assert.Equal(HttpStatusCode.OK, attached.StatusCode);
+        var storageFile = await GetAudioStorageFileAsync(factory, note.Id);
+
+        using var delete = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/private-notes/{note.Id}");
+        delete.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(client));
+        delete.Headers.Add("If-Match", attached.Headers.GetValues("ETag").Single());
+        var deleted = await client.SendAsync(delete);
+
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/v1/private-notes/{note.Id}")).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            Assert.Empty(await db.PrivateNoteAudioClips.AsNoTracking().Where(item => item.PrivateNoteId == note.Id).ToListAsync());
+        }
+        Assert.True(File.Exists(storageFile));
     }
 
     [Fact]

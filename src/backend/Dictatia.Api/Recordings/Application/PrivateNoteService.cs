@@ -71,7 +71,11 @@ public sealed class PrivateNoteService(
             var effectiveFingerprint = WithAudioFingerprints(fingerprint, stagedUploads.Select(item => item.Audio.Sha256).ToArray());
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
             var now = DateTime.UtcNow;
-            var operation = await db.CustomerCreationOperations.SingleOrDefaultAsync(item => item.ActorKind == "user" && item.ActorId == ownerUserId && item.Operation == CreateOperation && item.TargetCustomerId == customerId && item.IdempotencyKey == idempotencyKey, cancellationToken);
+            // Note creation is actor/operation/key scoped. The optional Customer
+            // association is part of the fingerprint, never part of the
+            // idempotency resource scope; changing it must conflict rather than
+            // create a second note with the same key.
+            var operation = await db.CustomerCreationOperations.SingleOrDefaultAsync(item => item.ActorKind == "user" && item.ActorId == ownerUserId && item.Operation == CreateOperation && item.TargetCustomerId == null && item.IdempotencyKey == idempotencyKey, cancellationToken);
             if (operation is not null && operation.ExpiresAtUtc > now)
             {
                 if (!string.Equals(operation.RequestFingerprint, effectiveFingerprint, StringComparison.Ordinal)) return PrivateNoteCreateResult.Conflict("idempotency_conflict");
@@ -88,7 +92,7 @@ public sealed class PrivateNoteService(
             }
             db.PrivateNotes.Add(note);
             if (note.AudioClips.Count > 0) db.PrivateNoteAudioClips.AddRange(note.AudioClips);
-            db.CustomerCreationOperations.Add(new CustomerCreationOperation("user", ownerUserId, CreateOperation, idempotencyKey, effectiveFingerprint, note.Id, customerId, null, now));
+            db.CustomerCreationOperations.Add(new CustomerCreationOperation("user", ownerUserId, CreateOperation, idempotencyKey, effectiveFingerprint, note.Id, null, null, now));
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
@@ -99,7 +103,7 @@ public sealed class PrivateNoteService(
             catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
             {
                 await transaction.RollbackAsync(cancellationToken);
-                var replayOperation = await db.CustomerCreationOperations.SingleOrDefaultAsync(item => item.ActorKind == "user" && item.ActorId == ownerUserId && item.Operation == CreateOperation && item.TargetCustomerId == customerId && item.IdempotencyKey == idempotencyKey, cancellationToken);
+                var replayOperation = await db.CustomerCreationOperations.SingleOrDefaultAsync(item => item.ActorKind == "user" && item.ActorId == ownerUserId && item.Operation == CreateOperation && item.TargetCustomerId == null && item.IdempotencyKey == idempotencyKey, cancellationToken);
                 if (replayOperation is not null && string.Equals(replayOperation.RequestFingerprint, effectiveFingerprint, StringComparison.Ordinal) && replayOperation.CustomerId is { } replayId)
                 {
                     var replay = await NotesForOwner(ownerUserId).SingleOrDefaultAsync(item => item.Id == replayId, cancellationToken);
@@ -369,14 +373,22 @@ public sealed class PrivateNoteService(
     public async Task<PrivateNoteMutationResult> DeleteAsync(Guid ownerUserId, Guid noteId, string? ifMatch, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(ifMatch)) return PrivateNoteMutationResult.Conflict("precondition_required");
-        var note = await db.PrivateNotes.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"PrivateNotes\" WHERE \"Id\" = {noteId} AND \"OwnerUserId\" = {ownerUserId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
-        if (note is null) return PrivateNoteMutationResult.Conflict("not_found");
-        await LoadAudioClipsAsync(note, cancellationToken);
-        if (!CustomerService.ETagMatches(note.ConcurrencyToken, ifMatch)) return PrivateNoteMutationResult.Conflict("precondition_failed");
-        var keys = note.AudioClips.Select(item => item.StorageKey).ToArray();
-        db.PrivateNotes.Remove(note); await db.SaveChangesAsync(cancellationToken);
-        try { foreach (var key in keys) await audioStorage.DeleteAsync(key, cancellationToken); return PrivateNoteMutationResult.Success(note); }
-        catch (IOException) { return PrivateNoteMutationResult.Conflict("private_note_storage_failure"); }
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            var note = await db.PrivateNotes.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"PrivateNotes\" WHERE \"Id\" = {noteId} AND \"OwnerUserId\" = {ownerUserId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
+            if (note is null) return PrivateNoteMutationResult.Conflict("not_found");
+            await LoadAudioClipsAsync(note, cancellationToken);
+            if (!CustomerService.ETagMatches(note.ConcurrencyToken, ifMatch)) return PrivateNoteMutationResult.Conflict("precondition_failed");
+            var keys = note.AudioClips.Select(item => item.StorageKey).ToArray();
+            db.PrivateNotes.Remove(note);
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            foreach (var key in keys) await DeleteAudioAfterCommitAsync(key);
+            return PrivateNoteMutationResult.Success(note);
+        }
+        catch (DbUpdateConcurrencyException) { return PrivateNoteMutationResult.Conflict("precondition_failed"); }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation }) { return PrivateNoteMutationResult.Conflict("not_found"); }
     }
 
     public async Task<PrivateNoteMutationResult> AttachAudioAsync(Guid ownerUserId, Guid noteId, string? ifMatch, string idempotencyKey, string fingerprint, PrivateNoteAudioUpload upload, CancellationToken cancellationToken)
@@ -433,19 +445,26 @@ public sealed class PrivateNoteService(
     public async Task<(PrivateNote? Note, string? ConflictCode)> DeleteAudioAsync(Guid ownerUserId, Guid noteId, string? ifMatch, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(ifMatch)) return (null, "precondition_required");
-        var note = await db.PrivateNotes.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"PrivateNotes\" WHERE \"Id\" = {noteId} AND \"OwnerUserId\" = {ownerUserId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
-        if (note is null) return (null, "not_found");
-        await LoadAudioClipsAsync(note, cancellationToken);
-        if (!CustomerService.ETagMatches(note.ConcurrencyToken, ifMatch)) return (null, "precondition_failed");
-        if (!note.HasAudio) return (null, "not_found");
-        if (note.AudioClips.Count > 1) return (null, "private_note_multiple_audio_clips");
-        if (string.IsNullOrWhiteSpace(note.Text)) return (null, "private_note_empty");
-        var clip = note.AudioClips.Single();
-        var key = note.DetachAudio(DateTime.UtcNow);
-        db.PrivateNoteAudioClips.Remove(clip);
-        await db.SaveChangesAsync(cancellationToken);
-        try { await audioStorage.DeleteAsync(key, cancellationToken); return (note, null); }
-        catch (IOException) { return (note, "private_note_storage_failure"); }
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            var note = await db.PrivateNotes.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"PrivateNotes\" WHERE \"Id\" = {noteId} AND \"OwnerUserId\" = {ownerUserId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
+            if (note is null) return (null, "not_found");
+            await LoadAudioClipsAsync(note, cancellationToken);
+            if (!CustomerService.ETagMatches(note.ConcurrencyToken, ifMatch)) return (null, "precondition_failed");
+            if (!note.HasAudio) return (null, "not_found");
+            if (note.AudioClips.Count > 1) return (null, "private_note_multiple_audio_clips");
+            if (string.IsNullOrWhiteSpace(note.Text)) return (null, "private_note_empty");
+            var clip = note.AudioClips.Single();
+            var key = note.DetachAudio(DateTime.UtcNow);
+            db.PrivateNoteAudioClips.Remove(clip);
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            await DeleteAudioAfterCommitAsync(key);
+            return (note, null);
+        }
+        catch (DbUpdateConcurrencyException) { return (null, "precondition_failed"); }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation }) { return (null, "not_found"); }
     }
 
     public async Task<(PrivateNote? Note, Stream? Stream, string? ConflictCode)> OpenAudioAsync(

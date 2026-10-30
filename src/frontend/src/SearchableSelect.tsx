@@ -33,7 +33,12 @@ export function SearchableSelect({ label, ariaLabel, value, options, selectedOpt
   const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
-  const selected = options.find(option => option.value === value) ?? (selectedOption?.value === value ? selectedOption : selectedOptionRef.current?.value === value ? selectedOptionRef.current : undefined)
+  // An empty value represents an unselected reference. Its option is still
+  // available for explicit clearing, but it must never become the editable
+  // input value merely because it is the first option in the list.
+  const selected = value
+    ? options.find(option => option.value === value) ?? (selectedOption?.value === value ? selectedOption : selectedOptionRef.current?.value === value ? selectedOptionRef.current : undefined)
+    : undefined
   const inputAriaLabel = ariaLabel ?? label
   const filtered = useMemo(() => {
     const normalized = normalizeSearchText(query)
@@ -62,7 +67,7 @@ export function SearchableSelect({ label, ariaLabel, value, options, selectedOpt
   const choose = (option: SearchableSelectOption | undefined) => {
     if (!option || option.disabled) return
     onChange(option.value)
-    setQuery(option.label)
+    setQuery(option.value ? option.label : '')
     setOpen(false)
     setSearching(false)
   }
@@ -96,7 +101,7 @@ export function SearchableSelect({ label, ariaLabel, value, options, selectedOpt
   }
 
   return <div className="searchable-select">
-    <label>{label}<input ref={inputRef} role="combobox" aria-label={inputAriaLabel} aria-expanded={open} aria-controls={listboxId} aria-autocomplete="list" aria-activedescendant={open && filtered[activeIndex] ? `${listboxId}-option-${activeIndex}` : undefined} required={required && !value} disabled={disabled} placeholder={placeholder} value={searching ? query : selected?.label ?? ''} onFocus={beginSearch} onClick={beginSearch} onChange={event => { const next = event.target.value; setQuery(next); setOpen(true); setSearching(true); const exact = options.find(option => option.value === next); if (exact) choose(exact) }} onKeyDown={handleKeyDown} onBlur={() => window.setTimeout(() => { setOpen(false); setSearching(false) }, 120)} /></label>
+    <label>{label}<input ref={inputRef} role="combobox" aria-label={inputAriaLabel} aria-expanded={open} aria-controls={listboxId} aria-autocomplete="list" aria-activedescendant={open && filtered[activeIndex] ? `${listboxId}-option-${activeIndex}` : undefined} required={required && !value} disabled={disabled} placeholder={placeholder} value={searching ? query : selected?.label ?? ''} onFocus={beginSearch} onClick={beginSearch} onChange={event => { const next = event.target.value; setQuery(next); setOpen(true); setSearching(true); const exact = next ? options.find(option => option.value === next) : undefined; if (exact) choose(exact) }} onKeyDown={handleKeyDown} onBlur={() => window.setTimeout(() => { setOpen(false); setSearching(false) }, 120)} /></label>
     <input type="hidden" name={label} value={value} readOnly />
     {open && !disabled && <ul id={listboxId} role="listbox" aria-label={`${inputAriaLabel} options`} className="searchable-select-options">
       {loading ? <li role="status" className="searchable-select-empty">Loading options…</li> : error ? <li role="status" className="searchable-select-empty">{error}</li> : filtered.length === 0 ? <li role="status" className="searchable-select-empty">{emptyLabel}</li> : filtered.map((option, index) => <li id={`${listboxId}-option-${index}`} role="option" aria-selected={option.value === value} aria-disabled={option.disabled || undefined} key={option.value} className={option.value === value ? 'selected' : ''} onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}>{option.label}</li>)}
