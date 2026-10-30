@@ -417,8 +417,17 @@ public sealed class OpenApiContractTests
         var createProperties = Mapping(Mapping(schemas, "PrivateNoteCreateRequest"), "properties");
         Assert.Equal("20000", Scalar(Mapping(createProperties, "text"), "maxLength"));
         Assert.Contains("customerId", createProperties.Children.Keys.Select(key => key.ToString()));
-        Assert.Equal("binary", Scalar(Mapping(createProperties, "audio"), "format"));
-        Assert.Equal("26214400", Scalar(Mapping(createProperties, "audio"), "maxLength"));
+        Assert.Equal("array", Scalar(Mapping(createProperties, "audio"), "type"));
+        Assert.Equal("12", Scalar(Mapping(createProperties, "audio"), "maxItems"));
+        Assert.Equal("binary", Scalar(Mapping(Mapping(createProperties, "audio"), "items"), "format"));
+        Assert.Equal("26214400", Scalar(Mapping(Mapping(createProperties, "audio"), "items"), "maxLength"));
+        var clipAudio = Mapping(paths, "/api/v1/private-notes/{noteId}/audio-clips/{clipId}/audio");
+        Assert.Equal("downloadPrivateNoteAudioClip", Scalar(Mapping(clipAudio, "get"), "operationId"));
+        Assert.Contains(Sequence(Mapping(clipAudio, "get"), "parameters").Children,
+            parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/PrivateNoteAudioClipId");
+        var clipProperties = Mapping(Mapping(schemas, "PrivateNoteAudioClip"), "properties");
+        Assert.Equal("255", Scalar(Mapping(clipProperties, "originalFileName"), "maxLength"));
+        Assert.Equal("12", Scalar(Mapping(noteProperties, "audioClips"), "maxItems"));
         var patchProperties = Mapping(Mapping(schemas, "PrivateNoteMergePatch"), "properties");
         Assert.Contains("customerId", patchProperties.Children.Keys.Select(key => key.ToString()));
         Assert.Equal("uuid", Scalar(Mapping(patchProperties, "customerId"), "format"));

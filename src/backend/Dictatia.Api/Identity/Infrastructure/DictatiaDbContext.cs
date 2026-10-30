@@ -30,6 +30,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
     public DbSet<ActivityContact> ActivityContacts => Set<ActivityContact>();
     public DbSet<Commitment> Commitments => Set<Commitment>();
     public DbSet<PrivateNote> PrivateNotes => Set<PrivateNote>();
+    public DbSet<PrivateNoteAudioClip> PrivateNoteAudioClips => Set<PrivateNoteAudioClip>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -475,15 +476,34 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.Property(note => note.CreatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(note => note.UpdatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(note => note.ConcurrencyToken).IsConcurrencyToken();
-            entity.Property(note => note.AudioContentType).HasMaxLength(100);
-            entity.Property(note => note.AudioByteLength);
-            entity.Property(note => note.AudioDurationSeconds);
-            entity.Property(note => note.AudioStorageKey).HasMaxLength(200);
             entity.HasIndex(note => new { note.OwnerUserId, note.CreatedAtUtc, note.Id })
                 .HasDatabaseName("IX_PrivateNotes_OwnerCreatedId");
             entity.HasIndex(note => note.CustomerId).HasDatabaseName("IX_PrivateNotes_CustomerId");
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(note => note.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<Customer>().WithMany().HasForeignKey(note => note.CustomerId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<PrivateNoteAudioClip>(entity =>
+        {
+            entity.ToTable("PrivateNoteAudioClips", table =>
+            {
+                table.HasCheckConstraint("CK_PrivateNoteAudioClips_ByteLength_Positive", "\"ByteLength\" > 0");
+                table.HasCheckConstraint("CK_PrivateNoteAudioClips_Duration_NonNegative", "\"DurationSeconds\" >= 0");
+            });
+            entity.HasKey(clip => clip.Id);
+            entity.Property(clip => clip.OriginalFileName).HasMaxLength(255).IsRequired();
+            entity.Property(clip => clip.ContentType).HasMaxLength(100).IsRequired();
+            entity.Property(clip => clip.ByteLength).IsRequired();
+            entity.Property(clip => clip.DurationSeconds).IsRequired();
+            entity.Property(clip => clip.StorageKey).HasMaxLength(200).IsRequired();
+            entity.Property(clip => clip.CreatedAtUtc).HasColumnType("timestamp with time zone").IsRequired();
+            entity.HasIndex(clip => clip.StorageKey).IsUnique().HasDatabaseName("UX_PrivateNoteAudioClips_StorageKey");
+            entity.HasIndex(clip => new { clip.PrivateNoteId, clip.CreatedAtUtc, clip.Id })
+                .HasDatabaseName("IX_PrivateNoteAudioClips_NoteCreatedId");
+            entity.HasOne<PrivateNote>()
+                .WithMany(note => note.AudioClips)
+                .HasForeignKey(clip => clip.PrivateNoteId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         builder.Entity<CustomerDeletionAudit>(entity =>

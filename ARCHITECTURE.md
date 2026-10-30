@@ -294,8 +294,8 @@ restores API-visible audio. Human review approved the implementation and PR #17
 merged it at `c0d52fc`; MVP-009 is `DONE`. Multiple independent audio clips are
 deferred to `READY` MVP-009.1 and are not part of this increment.
 
-MVP-009.1 is `READY` with an approved staged contract, but its runtime is not
-implemented. Recordings remains the owner of the `PrivateNote` aggregate and
+MVP-009.1 is `READY`; Slices 1-3 implement the approved persistence, API and
+frontend editor while release review remains pending. Recordings remains the owner of the `PrivateNote` aggregate and
 the `PrivateNoteAudioClip` child table. Parent-ETag multipart Save/Cancel
 semantics and the existing private-volume, validation, conversion and
 reconciliation boundaries remain authoritative. Clip metadata is embedded in
@@ -321,7 +321,7 @@ Contacts, Activities and Commercial Groups.
 **Source of truth:** `contracts/openapi/dictatia-v1.yaml`. Keep generated runtime OpenAPI aligned with it through automated checks.
 
 - Base path: `/api/v1`.
-- Resources: `/customers`, `/commercial-groups`, `/contacts`, `/activities`, `/commitments`, `/private-notes`, `/private-notes/{id}/audio`, staged `/private-notes/{id}/audio-clips/{clipId}/audio`, `/ai-jobs`, `/visit-drafts` (final paths defined by OpenAPI; the MVP-009.1 clip route is not runtime-available until implementation).
+- Resources: `/customers`, `/commercial-groups`, `/contacts`, `/activities`, `/commitments`, `/private-notes`, `/private-notes/{id}/audio`, `/private-notes/{id}/audio-clips/{clipId}/audio`, `/ai-jobs`, `/visit-drafts` (final paths defined by OpenAPI; MVP-009.1 Slice 3 consumes the approved clip API in the PWA editor).
 - Use stable opaque identifiers; never rely on sequential IDs for authorization.
 - UTC ISO 8601 timestamps on the wire; client displays user timezone. Relative AI dates use activity date + explicit locale/timezone.
 - List responses support documented pagination, stable ordering and allowlisted filters/sorts. Set bounded page sizes.

@@ -22,6 +22,19 @@ function noteForCustomer(id: string, customerId: string | null, text = 'Private 
   return { ...note(id, text), customerId }
 }
 
+function audioClip(id: string, name: string, contentType = 'audio/wav', byteLength = 100, durationSeconds = 1) {
+  return { id, originalFileName: name, contentType, byteLength, durationSeconds, createdAtUtc: '2026-10-23T10:00:00Z' }
+}
+
+function multiClipNote(id = firstNoteId, text = 'Multiple audio note') {
+  return { ...note(id, text), audioClips: [audioClip(`${id}-clip-1`, 'first.wav'), audioClip(`${id}-clip-2`, 'second.wav', 'audio/webm', 200, 2)] }
+}
+
+function threeClipNote(id = firstNoteId) {
+  const existing = multiClipNote(id, 'Three audio note')
+  return { ...existing, audioClips: [...existing.audioClips, audioClip(`${id}-clip-3`, 'third.wav', 'audio/mpeg', 300, 3)] }
+}
+
 function renderNotes() {
   return render(
     <PrivateNotesPage
@@ -122,6 +135,33 @@ describe('PrivateNotesPage', () => {
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Private note text' })).toHaveValue('Second detail text'))
   })
 
+  it('refreshes the note list after cancelling an edit loaded from a newer server version', async () => {
+    const initial = note(firstNoteId, 'Old list text')
+    const latest = note(firstNoteId, 'Latest persisted text')
+    let listReads = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.startsWith('/api/v1/private-notes?')) {
+        listReads += 1
+        return new Response(JSON.stringify({ items: [listReads === 1 ? initial : latest], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      }
+      if (path === `/api/v1/private-notes/${firstNoteId}`) return new Response(JSON.stringify(latest), { status: 200, headers: { ETag: '"latest"' } })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [], page: 1, pageSize: 25, total: 0 }), { status: 200 })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    renderNotes()
+    await screen.findByText('Old list text')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit note' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit private note' })
+    await waitFor(() => expect(within(dialog).getByRole('textbox', { name: 'Private note text' })).toHaveValue('Latest persisted text'))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(screen.getByText('Latest persisted text')).toBeInTheDocument())
+    expect(screen.queryByText('Old list text')).not.toBeInTheDocument()
+    expect(listReads).toBe(2)
+  })
+
   it('searches customers server-side and sends the selected association when editing', async () => {
     const customerA = '00000000-0000-0000-0000-000000000910'
     const customerB = '00000000-0000-0000-0000-000000000911'
@@ -162,6 +202,37 @@ describe('PrivateNotesPage', () => {
     fireEvent.click(await screen.findByRole('option', { name: 'Beta customer' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save note' }))
     await waitFor(() => expect(patchBody).toEqual({ text: 'Associated note', customerId: customerB }))
+  })
+
+  it('keeps the optional Customer input empty while clearing an edit search', async () => {
+    const existing = note(firstNoteId, 'Unassociated note')
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
+      if (path.startsWith('/api/v1/private-notes?')) return new Response(JSON.stringify({ items: [existing], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      if (path === `/api/v1/private-notes/${firstNoteId}` && method === 'GET') return new Response(JSON.stringify(existing), { status: 200, headers: { ETag: '"note-1"' } })
+      if (path.startsWith('/api/v1/customers?')) {
+        const url = new URL(path, 'http://localhost')
+        return new Response(JSON.stringify({ items: url.searchParams.get('q') ? [{ id: 'customer-1', legalName: 'Acme customer' }] : [], page: 1, pageSize: 25, total: url.searchParams.get('q') ? 1 : 0 }), { status: 200 })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    renderNotes()
+    await screen.findByText('Unassociated note')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit note' }))
+    const customerInput = await screen.findByRole('combobox', { name: 'Private note customer' })
+    expect(customerInput).toHaveValue('')
+
+    fireEvent.click(customerInput)
+    fireEvent.change(customerInput, { target: { value: 'Acme' } })
+    await waitFor(() => expect(fetchMock.mock.calls.some(([request]) => String(request).includes('q=Acme'))).toBe(true))
+    fireEvent.change(customerInput, { target: { value: '' } })
+    fireEvent.keyDown(customerInput, { key: 'Backspace' })
+    fireEvent.keyDown(customerInput, { key: 'Backspace' })
+
+    expect(customerInput).toHaveValue('')
+    expect(customerInput).not.toHaveValue('No customer')
   })
 
   it('uploads an approved audio file as multipart content without caching its bytes', async () => {
@@ -270,7 +341,7 @@ describe('PrivateNotesPage', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('does not replace a pending upload and restores both audio options after discard', async () => {
+  it('accumulates pending uploads and lets the user discard one clip independently', async () => {
     const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce('blob:first-audio').mockReturnValueOnce('blob:replacement')
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
@@ -282,24 +353,37 @@ describe('PrivateNotesPage', () => {
     renderNotes()
     await screen.findByText('No private notes found.')
     fireEvent.click(screen.getByRole('button', { name: 'New private note' }))
+    const formFields = document.querySelector('.private-note-form-fields')
+    expect(formFields).not.toBeNull()
+    expect(formFields?.querySelector('textarea[aria-label="Private note text"]')).toBeInTheDocument()
+    expect(formFields?.querySelector('.private-note-audio-controls')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Add audio clips' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: /Pending audio clips/ })).not.toBeInTheDocument()
     const upload = screen.getByLabelText('Upload private note audio')
     const first = new File([new Uint8Array([1, 2, 3])], 'first.wav', { type: 'audio/wav' })
     const replacement = new File([new Uint8Array([4, 5, 6])], 'replacement.wav', { type: 'audio/wav' })
 
     fireEvent.change(upload, { target: { files: [first] } })
-    expect(upload).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Start recording' })).toBeDisabled()
-    expect(screen.getByLabelText('Audio preview')).toHaveAttribute('src', 'blob:first-audio')
-
-    // A browser event or an unexpected handler invocation must not replace the draft.
-    fireEvent.change(upload, { target: { files: [replacement] } })
-    expect(screen.getByLabelText('Audio preview')).toHaveAttribute('src', 'blob:first-audio')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Discard audio' }))
-    expect(screen.queryByLabelText('Audio preview')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Pending audio clips (1)' })).toBeInTheDocument()
     expect(upload).not.toBeDisabled()
     expect(screen.getByRole('button', { name: 'Start recording' })).not.toBeDisabled()
-    expect(createObjectUrl).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('Audio preview')).toHaveAttribute('src', 'blob:first-audio')
+
+    // A second selection is appended to the same local draft.
+    fireEvent.change(upload, { target: { files: [replacement] } })
+    expect(screen.getByRole('heading', { name: 'Pending audio clips (2)' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Audio preview 1')).toHaveAttribute('src', 'blob:first-audio')
+    expect(screen.getByLabelText('Audio preview 2')).toHaveAttribute('src', 'blob:replacement')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard clip 1' }))
+    expect(screen.queryByLabelText('Audio preview 1')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Audio preview')).toHaveAttribute('src', 'blob:replacement')
+    expect(upload).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Start recording' })).not.toBeDisabled()
+    expect(screen.getByRole('heading', { name: 'Pending audio clips (1)' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard audio' }))
+    expect(screen.queryByRole('heading', { name: /Pending audio clips/ })).not.toBeInTheDocument()
+    expect(createObjectUrl).toHaveBeenCalledTimes(2)
   })
 
   it('keeps pending edit audio rules and preserves text and customer when discarding it', async () => {
@@ -324,8 +408,8 @@ describe('PrivateNotesPage', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Private note text' }), { target: { value: 'Edited note' } })
     fireEvent.change(screen.getByLabelText('Upload private note audio'), { target: { files: [new File([new Uint8Array([1])], 'pending.wav', { type: 'audio/wav' })] } })
 
-    expect(screen.getByLabelText('Upload private note audio')).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Start recording' })).toBeDisabled()
+    expect(screen.getByLabelText('Upload private note audio')).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Start recording' })).not.toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Discard audio' }))
 
     expect(screen.getByRole('textbox', { name: 'Private note text' })).toHaveValue('Edited note')
@@ -460,11 +544,117 @@ describe('PrivateNotesPage', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete audio' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save note' }))
 
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Request failed (412).'))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('This note has changed'))
+    expect(screen.getByRole('alert')).toHaveTextContent("This note was updated in another tab or session after you opened it. Your changes haven't been saved.")
+    expect(screen.getByRole('alert')).toHaveTextContent('Your draft is still open. Reloading the latest version will discard pending changes.')
     expect(within(dialog).getByLabelText('Saved private note audio')).toBeInTheDocument()
     expect(within(dialog).getByLabelText('Upload private note audio')).toBeDisabled()
     expect(within(dialog).getByRole('button', { name: 'Start recording' })).toBeDisabled()
     expect(within(dialog).getByRole('button', { name: 'Undo removal' })).toBeInTheDocument()
+  })
+
+  it('preserves the complete draft and blocks stale retries after a concurrency conflict', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000922'
+    const existing = { ...multiClipNote(), customerId }
+    const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL')
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:pending-conflict')
+    const pending = new File([new Uint8Array([1, 2])], 'pending.wav', { type: 'audio/wav' })
+    let patchCalls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
+      if (path.startsWith('/api/v1/private-notes?')) return new Response(JSON.stringify({ items: [existing], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      if (path === `/api/v1/private-notes/${firstNoteId}` && method === 'GET') return new Response(JSON.stringify(existing), { status: 200, headers: { ETag: '"note-1"' } })
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify({ id: customerId, legalName: 'Acme customer' }), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ id: customerId, legalName: 'Acme customer' }], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-token' }), { status: 200 })
+      if (path === `/api/v1/private-notes/${firstNoteId}` && method === 'PATCH') { patchCalls += 1; return new Response('{}', { status: 412 }) }
+      throw new Error(`Unexpected request: ${method} ${path}`)
+    })
+
+    renderNotes()
+    await screen.findByText('Multiple audio note')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit note' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit private note' })
+    await waitFor(() => expect(within(dialog).getByRole('combobox', { name: 'Private note customer' })).toHaveValue('Acme customer'))
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Private note text' }), { target: { value: 'Pending text' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete clip 2' }))
+    fireEvent.change(within(dialog).getByLabelText('Upload private note audio'), { target: { files: [pending] } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save note' }))
+
+    const alert = await within(dialog).findByRole('alert')
+    expect(alert).toHaveClass('private-note-concurrency-popup')
+    expect(alert.closest('form')).toBeNull()
+    expect(alert).toHaveTextContent('This note has changed')
+    expect(alert).toHaveTextContent("This note was updated in another tab or session after you opened it. Your changes haven't been saved.")
+    expect(within(dialog).getByRole('textbox', { name: 'Private note text' })).toHaveValue('Pending text')
+    expect(within(dialog).getByRole('combobox', { name: 'Private note customer' })).toHaveValue('Acme customer')
+    expect(within(dialog).getByText('pending.wav')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Undo clip 2 removal' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Save note' })).toBeDisabled()
+    expect(patchCalls).toBe(1)
+    expect(revokeObjectUrl).not.toHaveBeenCalled()
+
+    fireEvent.click(within(alert).getByRole('button', { name: 'Cancel' }))
+    const discardDialog = await screen.findByRole('dialog', { name: 'Discard unsaved private note changes?' })
+    fireEvent.click(within(discardDialog).getByRole('button', { name: 'Cancel' }))
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Save note' })).toBeDisabled()
+  })
+
+  it('reloads the latest version directly from the conflict popup and updates the ETag', async () => {
+    const existing = multiClipNote()
+    const latest = { ...existing, text: 'Latest server text', audioClips: [...existing.audioClips, audioClip(`${firstNoteId}-clip-3`, 'latest.wav')] }
+    const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL')
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:pending-reload')
+    const pending = new File([new Uint8Array([3, 4])], 'pending.wav', { type: 'audio/wav' })
+    let detailReads = 0
+    let patchCalls = 0
+    let saveHeaders: HeadersInit | undefined
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
+      if (path.startsWith('/api/v1/private-notes?')) return new Response(JSON.stringify({ items: [existing], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      if (path === `/api/v1/private-notes/${firstNoteId}` && method === 'GET') {
+        detailReads += 1
+        return new Response(JSON.stringify(detailReads === 1 ? existing : latest), { status: 200, headers: { ETag: detailReads === 1 ? '"note-1"' : '"note-2"' } })
+      }
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [], page: 1, pageSize: 25, total: 0 }), { status: 200 })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-token' }), { status: 200 })
+      if (path === `/api/v1/private-notes/${firstNoteId}` && method === 'PATCH') {
+        patchCalls += 1
+        saveHeaders = init?.headers
+        return patchCalls === 1 ? new Response('{}', { status: 412 }) : new Response(JSON.stringify(latest), { status: 200, headers: { ETag: '"note-3"' } })
+      }
+      throw new Error(`Unexpected request: ${method} ${path}`)
+    })
+
+    renderNotes()
+    await screen.findByText('Multiple audio note')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit note' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit private note' })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Private note text' }), { target: { value: 'Pending text' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete clip 1' }))
+    fireEvent.change(within(dialog).getByLabelText('Upload private note audio'), { target: { files: [pending] } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save note' }))
+    await within(dialog).findByRole('alert')
+
+    const alert = await within(dialog).findByRole('alert')
+    expect(within(alert).getByRole('button', { name: 'Reload latest version' })).toBeInTheDocument()
+    expect(within(alert).getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
+    fireEvent.click(within(alert).getByRole('button', { name: 'Reload latest version' }))
+    expect(screen.queryByRole('dialog', { name: 'Reload latest private note version?' })).not.toBeInTheDocument()
+    await waitFor(() => expect(within(dialog).getByRole('textbox', { name: 'Private note text' })).toHaveValue('Latest server text'))
+    expect(detailReads).toBe(2)
+    expect(within(dialog).queryByText('pending.wav')).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Delete clip 1' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Delete clip 3' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Save note' })).not.toBeDisabled()
+    expect(revokeObjectUrl).toHaveBeenCalledWith('blob:pending-reload')
+
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Private note text' }), { target: { value: 'Saved latest edit' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save note' }))
+    await waitFor(() => expect(saveHeaders).toMatchObject({ 'If-Match': '"note-2"' }))
   })
 
   it('prevents saving removal of the only persisted audio without text', async () => {
@@ -616,8 +806,8 @@ describe('PrivateNotesPage', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }))
       await act(async () => { await Promise.resolve() })
       expect(screen.queryByRole('status', { name: /Recording/ })).not.toBeInTheDocument()
-      expect(screen.getByLabelText('Upload private note audio')).toBeDisabled()
-      expect(screen.getByRole('button', { name: 'Start recording' })).toBeDisabled()
+      expect(screen.getByLabelText('Upload private note audio')).not.toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Start recording' })).not.toBeDisabled()
       expect(screen.getByRole('button', { name: 'Discard audio' })).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Discard audio' }))
       expect(screen.getByLabelText('Upload private note audio')).not.toBeDisabled()
@@ -629,5 +819,168 @@ describe('PrivateNotesPage', () => {
       Object.defineProperty(window, 'AudioContext', { configurable: true, value: originalAudioContext })
       Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: originalMediaDevices })
     }
+  })
+
+  it('renders every persisted clip and points playback at the nested clip endpoint', async () => {
+    const existing = multiClipNote()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.startsWith('/api/v1/private-notes?')) return new Response(JSON.stringify({ items: [existing], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    renderNotes()
+    await screen.findByText('Multiple audio note')
+    expect(screen.getByLabelText('Private note clip 1 audio')).toHaveAttribute('src', `/api/v1/private-notes/${firstNoteId}/audio-clips/${firstNoteId}-clip-1/audio`)
+    expect(screen.getByLabelText('Private note clip 2 audio')).toHaveAttribute('src', `/api/v1/private-notes/${firstNoteId}/audio-clips/${firstNoteId}-clip-2/audio`)
+    expect(screen.getByRole('button', { name: 'Download clip 1' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Download clip 2' })).toBeInTheDocument()
+  })
+
+  it('keeps all clip actions and the modal footer accessible with three persisted clips', async () => {
+    const existing = threeClipNote()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
+      if (path.startsWith('/api/v1/private-notes?')) return new Response(JSON.stringify({ items: [existing], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      if (path === `/api/v1/private-notes/${firstNoteId}` && method === 'GET') return new Response(JSON.stringify(existing), { status: 200, headers: { ETag: '"note-1"' } })
+      if (path === '/api/v1/customers?') return new Response(JSON.stringify({ items: [], page: 1, pageSize: 25, total: 0 }), { status: 200 })
+      throw new Error(`Unexpected request: ${method} ${path}`)
+    })
+
+    renderNotes()
+    await screen.findByText('Three audio note')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit note' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit private note' })
+    expect(within(dialog).getAllByRole('button', { name: /Download clip/ })).toHaveLength(3)
+    expect(within(dialog).getAllByRole('button', { name: /Delete clip/ })).toHaveLength(3)
+    expect(dialog.querySelectorAll('.private-note-clip-actions')).toHaveLength(3)
+    expect(dialog.querySelector('.entity-form-dialog-footer')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Save note' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
+  })
+
+  it('accumulates files and saves clip additions and removals in one multipart PATCH', async () => {
+    const existing = multiClipNote()
+    const saved = { ...existing, audioClips: [existing.audioClips[0], audioClip(`${firstNoteId}-clip-3`, 'third.wav')] }
+    let patchBody: FormData | undefined
+    let patchHeaders: HeadersInit | undefined
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
+      if (path.startsWith('/api/v1/private-notes?')) return new Response(JSON.stringify({ items: [existing], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      if (path === `/api/v1/private-notes/${firstNoteId}` && method === 'GET') return new Response(JSON.stringify(existing), { status: 200, headers: { ETag: '"note-1"' } })
+      if (path === '/api/v1/customers?') return new Response(JSON.stringify({ items: [], page: 1, pageSize: 25, total: 0 }), { status: 200 })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-token' }), { status: 200 })
+      if (path === `/api/v1/private-notes/${firstNoteId}` && method === 'PATCH') {
+        patchBody = init?.body as FormData
+        patchHeaders = init?.headers
+        return new Response(JSON.stringify(saved), { status: 200, headers: { ETag: '"note-2"' } })
+      }
+      throw new Error(`Unexpected request: ${method} ${path}`)
+    })
+
+    renderNotes()
+    await screen.findByText('Multiple audio note')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit note' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit private note' })
+    const formFields = dialog.querySelector('.private-note-form-fields')
+    expect(formFields).not.toBeNull()
+    expect(formFields?.querySelector('textarea[aria-label="Private note text"]')).toBeInTheDocument()
+    expect(formFields?.querySelector('.persisted-audio-clips')).toBeInTheDocument()
+    expect(dialog.querySelector('.private-note-form-actions')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete clip 2' }))
+    fireEvent.change(within(dialog).getByLabelText('Upload private note audio'), { target: { files: [new File([new Uint8Array([1, 2])], 'third.wav', { type: 'audio/wav' })] } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save note' }))
+
+    await waitFor(() => expect(patchBody).toBeInstanceOf(FormData))
+    expect(JSON.parse(String(patchBody?.get('operations')))).toEqual({ text: 'Multiple audio note', customerId: null, removeClipIds: [`${firstNoteId}-clip-2`] })
+    expect(patchBody?.getAll('audio')).toHaveLength(1)
+    expect(patchHeaders).toMatchObject({ 'X-CSRF-TOKEN': 'csrf-token', 'If-Match': '"note-1"' })
+    expect((patchHeaders as Record<string, string>)['Idempotency-Key']).toBeTruthy()
+  })
+
+  it('cancels a multi-clip draft without writing and restores deferred removals', async () => {
+    const existing = multiClipNote()
+    const writes: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
+      if (path.startsWith('/api/v1/private-notes?')) return new Response(JSON.stringify({ items: [existing], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      if (path === `/api/v1/private-notes/${firstNoteId}` && method === 'GET') return new Response(JSON.stringify(existing), { status: 200, headers: { ETag: '"note-1"' } })
+      if (path === '/api/v1/customers?') return new Response(JSON.stringify({ items: [], page: 1, pageSize: 25, total: 0 }), { status: 200 })
+      if (method !== 'GET') writes.push(`${method} ${path}`)
+      throw new Error(`Unexpected request: ${method} ${path}`)
+    })
+
+    renderNotes()
+    await screen.findByText('Multiple audio note')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit note' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit private note' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete clip 1' }))
+    fireEvent.change(within(dialog).getByLabelText('Upload private note audio'), { target: { files: [new File([new Uint8Array([1])], 'pending.wav', { type: 'audio/wav' })] } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    const discardDialog = await screen.findByRole('dialog', { name: 'Discard unsaved private note changes?' })
+    fireEvent.click(within(discardDialog).getByRole('button', { name: 'Discard changes' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit private note' })).not.toBeInTheDocument())
+    expect(writes).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit note' }))
+    const reopened = await screen.findByRole('dialog', { name: 'Edit private note' })
+    expect(within(reopened).getByRole('button', { name: 'Delete clip 1' })).toBeInTheDocument()
+    expect(within(reopened).queryByText('pending.wav')).not.toBeInTheDocument()
+  })
+
+  it('rejects a file selection that exceeds the twelve-clip limit before saving', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.startsWith('/api/v1/private-notes?')) return new Response(JSON.stringify({ items: [], page: 1, pageSize: 25, total: 0 }), { status: 200 })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    renderNotes()
+    await screen.findByText('No private notes found.')
+    fireEvent.click(screen.getByRole('button', { name: 'New private note' }))
+    const files = Array.from({ length: 13 }, (_, index) => new File([new Uint8Array([index])], `clip-${index}.wav`, { type: 'audio/wav' }))
+    fireEvent.change(screen.getByLabelText('Upload private note audio'), { target: { files } })
+    expect(screen.getByRole('alert')).toHaveTextContent('at most 12 audio clips')
+    expect(screen.queryByText('clip-0.wav')).not.toBeInTheDocument()
+  })
+
+  it('keeps a multipart retry key stable and changes it after the draft changes', async () => {
+    const existing = multiClipNote()
+    const keys: string[] = []
+    let attempts = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
+      if (path.startsWith('/api/v1/private-notes?')) return new Response(JSON.stringify({ items: [existing], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      if (path === `/api/v1/private-notes/${firstNoteId}` && method === 'GET') return new Response(JSON.stringify(existing), { status: 200, headers: { ETag: '"note-1"' } })
+      if (path === '/api/v1/customers?') return new Response(JSON.stringify({ items: [], page: 1, pageSize: 25, total: 0 }), { status: 200 })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-token' }), { status: 200 })
+      if (path === `/api/v1/private-notes/${firstNoteId}` && method === 'PATCH') {
+        keys.push(String((init?.headers as Record<string, string>)['Idempotency-Key']))
+        attempts += 1
+        return attempts <= 2 ? new Response('{}', { status: 422 }) : new Response(JSON.stringify(existing), { status: 200, headers: { ETag: '"note-2"' } })
+      }
+      throw new Error(`Unexpected request: ${method} ${path}`)
+    })
+
+    renderNotes()
+    await screen.findByText('Multiple audio note')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit note' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit private note' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete clip 2' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save note' }))
+    await waitFor(() => expect(keys).toHaveLength(1))
+    expect(screen.getByRole('alert')).toHaveTextContent('Request failed (422).')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save note' }))
+    await waitFor(() => expect(keys).toHaveLength(2))
+    expect(keys[0]).toBe(keys[1])
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Private note text' }), { target: { value: 'Changed draft' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save note' }))
+    await waitFor(() => expect(keys).toHaveLength(3))
+    expect(keys[2]).not.toBe(keys[0])
   })
 })

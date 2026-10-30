@@ -1201,20 +1201,6 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
-                    b.Property<long?>("AudioByteLength")
-                        .HasColumnType("bigint");
-
-                    b.Property<string>("AudioContentType")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<double?>("AudioDurationSeconds")
-                        .HasColumnType("double precision");
-
-                    b.Property<string>("AudioStorageKey")
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)");
-
                     b.Property<Guid>("ConcurrencyToken")
                         .IsConcurrencyToken()
                         .HasColumnType("uuid");
@@ -1244,6 +1230,56 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .HasDatabaseName("IX_PrivateNotes_OwnerCreatedId");
 
                     b.ToTable("PrivateNotes", "dictatia");
+                });
+
+            modelBuilder.Entity("Dictatia.Api.Recordings.Domain.PrivateNoteAudioClip", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("ByteLength")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double>("DurationSeconds")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("OriginalFileName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<Guid>("PrivateNoteId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("StorageKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StorageKey")
+                        .IsUnique()
+                        .HasDatabaseName("UX_PrivateNoteAudioClips_StorageKey");
+
+                    b.HasIndex("PrivateNoteId", "CreatedAtUtc", "Id")
+                        .HasDatabaseName("IX_PrivateNoteAudioClips_NoteCreatedId");
+
+                    b.ToTable("PrivateNoteAudioClips", "dictatia", t =>
+                        {
+                            t.HasCheckConstraint("CK_PrivateNoteAudioClips_ByteLength_Positive", "\"ByteLength\" > 0");
+
+                            t.HasCheckConstraint("CK_PrivateNoteAudioClips_Duration_NonNegative", "\"DurationSeconds\" >= 0");
+                        });
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityUserClaim<System.Guid>", b =>
@@ -1606,6 +1642,15 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Dictatia.Api.Recordings.Domain.PrivateNoteAudioClip", b =>
+                {
+                    b.HasOne("Dictatia.Api.Recordings.Domain.PrivateNote", null)
+                        .WithMany("AudioClips")
+                        .HasForeignKey("PrivateNoteId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityUserClaim<System.Guid>", b =>
                 {
                     b.HasOne("Dictatia.Api.Identity.Domain.ApplicationUser", null)
@@ -1641,6 +1686,11 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
             modelBuilder.Entity("Dictatia.Api.Customers.Domain.Customer", b =>
                 {
                     b.Navigation("Addresses");
+                });
+
+            modelBuilder.Entity("Dictatia.Api.Recordings.Domain.PrivateNote", b =>
+                {
+                    b.Navigation("AudioClips");
                 });
 #pragma warning restore 612, 618
         }

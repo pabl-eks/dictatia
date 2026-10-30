@@ -14,7 +14,8 @@ namespace Dictatia.Api.Recordings.Api;
 
 public static class PrivateNoteEndpoints
 {
-    private const long MaxBodyBytes = PrivateNoteAudioStorage.MaxBytes + 65_536;
+    private const long LegacyMaxBodyBytes = PrivateNoteAudioStorage.MaxBytes + 65_536;
+    private const long MultipartMaxBodyBytes = PrivateNoteAudioStorage.MaxAggregateBytes + 1_048_576;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = true,
@@ -40,7 +41,7 @@ public static class PrivateNoteEndpoints
             .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
         notes.MapPatch("/{noteId:guid}", Patch).WithName("updatePrivateNote")
-            .Accepts<PrivateNoteMergePatch>("application/merge-patch+json").Produces<PrivateNote>()
+            .Accepts<PrivateNoteMultipartSaveRequest>("application/merge-patch+json", "multipart/form-data").Produces<PrivateNote>()
             .ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict).ProducesProblem(StatusCodes.Status412PreconditionFailed)
@@ -61,6 +62,11 @@ public static class PrivateNoteEndpoints
             .ProducesProblem(StatusCodes.Status422UnprocessableEntity).ProducesProblem(StatusCodes.Status428PreconditionRequired)
             .ProducesProblem(StatusCodes.Status503ServiceUnavailable).ProducesProblem(StatusCodes.Status429TooManyRequests);
         notes.MapGet("/{noteId:guid}/audio", DownloadAudio).WithName("downloadPrivateNoteAudio")
+            .Produces<byte[]>(StatusCodes.Status200OK, "audio/mpeg", "audio/wav", "audio/mp4", "audio/webm")
+            .ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status422UnprocessableEntity)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable).ProducesProblem(StatusCodes.Status429TooManyRequests);
+        notes.MapGet("/{noteId:guid}/audio-clips/{clipId:guid}/audio", DownloadAudioClip).WithName("downloadPrivateNoteAudioClip")
             .Produces<byte[]>(StatusCodes.Status200OK, "audio/mpeg", "audio/wav", "audio/mp4", "audio/webm")
             .ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden)
             .ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status422UnprocessableEntity)
@@ -99,7 +105,7 @@ public static class PrivateNoteEndpoints
         IFormCollection form;
         try
         {
-            if (context.Request.ContentLength > MaxBodyBytes)
+            if (context.Request.ContentLength > MultipartMaxBodyBytes)
                 return await Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large");
             form = await context.Request.ReadFormAsync(cancellationToken);
         }
@@ -115,13 +121,13 @@ public static class PrivateNoteEndpoints
         else if (Guid.TryParse(customerText, out parsedCustomerId)) customerId = parsedCustomerId;
         if (form.Keys.Any(keyName => keyName is not ("text" or "customerId")))
             return await Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
-        if (form.Files.Count > 1 || (form.Files.Count == 1 && !string.Equals(form.Files[0].Name, "audio", StringComparison.Ordinal)))
-            return await Validation(context, new Dictionary<string, string[]>(StringComparer.Ordinal) { ["audio"] = ["Only one audio field is allowed."] });
+        if (form.Files.Any(file => !string.Equals(file.Name, "audio", StringComparison.Ordinal)))
+            return await Validation(context, new Dictionary<string, string[]>(StringComparer.Ordinal) { ["audio"] = ["Only audio fields are allowed."] });
         var fingerprintDocument = JsonSerializer.SerializeToDocument(new { customerId, text }, JsonOptions);
-        var upload = form.Files.Count == 1 ? new PrivateNoteAudioUpload(form.Files[0].OpenReadStream(), form.Files[0].ContentType, form.Files[0].FileName) : null;
+        var uploads = form.Files.Select(file => new PrivateNoteAudioUpload(file.OpenReadStream(), file.ContentType, file.FileName)).ToArray();
         try
         {
-            var result = await service.CreateAsync(owner.Value, text, customerId, key, CanonicalJson.Fingerprint(fingerprintDocument), upload, cancellationToken);
+            var result = await service.CreateAsync(owner.Value, text, customerId, key, CanonicalJson.Fingerprint(fingerprintDocument), uploads, cancellationToken);
             if (result.Errors.Count > 0) return await Validation(context, result.Errors);
             if (result.ConflictCode is not null) return await HandleConflict(context, result.ConflictCode);
             var note = result.Note!;
@@ -129,7 +135,7 @@ public static class PrivateNoteEndpoints
             context.Response.Headers.Location = $"/api/v1/private-notes/{note.Id:D}";
             return result.Replayed ? Results.Ok(ToResponse(note)) : Results.Created(context.Response.Headers.Location.ToString(), ToResponse(note));
         }
-        finally { upload?.Content.Dispose(); }
+        finally { foreach (var upload in uploads) upload.Content.Dispose(); }
     }
 
     private static async Task<IResult> Get(Guid noteId, HttpContext context, AuthenticationService authentication,
@@ -149,6 +155,8 @@ public static class PrivateNoteEndpoints
         var owner = await AuthorizeAsync(context, authentication, true, cancellationToken);
         if (owner is null) return Results.Empty;
         if (!await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
+        if (context.Request.ContentType?.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase) ?? false)
+            return await PatchMultipart(noteId, context, authentication, service, cancellationToken);
         if (!(context.Request.ContentType?.StartsWith("application/merge-patch+json", StringComparison.OrdinalIgnoreCase) ?? false))
             return await Problem(context, StatusCodes.Status415UnsupportedMediaType, "Unsupported Media Type", "unsupported_media_type");
         var body = await ReadBodyAsync(context, cancellationToken);
@@ -162,6 +170,43 @@ public static class PrivateNoteEndpoints
         if (result.ConflictCode is not null) return await HandleMutationConflict(context, result.ConflictCode);
         context.Response.Headers.ETag = ETagUtility.Format(result.Note!.ConcurrencyToken);
         return Results.Ok(ToResponse(result.Note));
+    }
+
+    private static async Task<IResult> PatchMultipart(Guid noteId, HttpContext context, AuthenticationService authentication, PrivateNoteService service, CancellationToken cancellationToken)
+    {
+        var key = context.Request.Headers["Idempotency-Key"].ToString();
+        if (string.IsNullOrWhiteSpace(key) || key.Length is < 16 or > 128)
+            return await Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
+        if (string.IsNullOrWhiteSpace(context.Request.Headers.IfMatch))
+            return await Problem(context, StatusCodes.Status428PreconditionRequired, "Precondition Required", "precondition_required");
+        IFormCollection form;
+        try
+        {
+            if (context.Request.ContentLength > MultipartMaxBodyBytes) return await Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large");
+            form = await context.Request.ReadFormAsync(cancellationToken);
+        }
+        catch (InvalidDataException) { return await Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large"); }
+        if (form.Keys.Any(name => name != "operations") || form.Files.Any(file => !string.Equals(file.Name, "audio", StringComparison.Ordinal)) || form["operations"].Count != 1)
+            return await Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
+        JsonNode? node;
+        var operationsJson = form["operations"].SingleOrDefault();
+        if (string.IsNullOrWhiteSpace(operationsJson)) return await Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
+        try { node = JsonNode.Parse(operationsJson); }
+        catch (JsonException) { return await Problem(context, StatusCodes.Status400BadRequest, "Bad Request", "invalid_json"); }
+        if (node is not JsonObject operations) return await Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
+        var fingerprintDocument = JsonDocument.Parse(operations.ToJsonString(JsonOptions));
+        var uploads = form.Files.Select(file => new PrivateNoteAudioUpload(file.OpenReadStream(), file.ContentType, file.FileName)).ToArray();
+        try
+        {
+            var owner = await AuthorizeAsync(context, authentication, true, cancellationToken);
+            if (owner is null) return Results.Empty;
+            var result = await service.SaveMultipartAsync(owner.Value, noteId, operations, uploads, context.Request.Headers.IfMatch.ToString(), key, CanonicalJson.Fingerprint(fingerprintDocument), cancellationToken);
+            if (result.Errors.Count > 0) return await Validation(context, result.Errors);
+            if (result.ConflictCode is not null) return await HandleMutationConflict(context, result.ConflictCode);
+            context.Response.Headers.ETag = ETagUtility.Format(result.Note!.ConcurrencyToken);
+            return Results.Ok(ToResponse(result.Note));
+        }
+        finally { foreach (var upload in uploads) upload.Content.Dispose(); }
     }
 
     private static async Task<IResult> Delete(Guid noteId, HttpContext context, IAntiforgery antiforgery,
@@ -186,7 +231,7 @@ public static class PrivateNoteEndpoints
         if (string.IsNullOrWhiteSpace(context.Request.Headers.IfMatch)) return await Problem(context, StatusCodes.Status428PreconditionRequired, "Precondition Required", "precondition_required");
         if (!(context.Request.ContentType?.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase) ?? false)) return await Problem(context, StatusCodes.Status415UnsupportedMediaType, "Unsupported Media Type", "unsupported_media_type");
         IFormCollection form;
-        try { if (context.Request.ContentLength > MaxBodyBytes) return await Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large"); form = await context.Request.ReadFormAsync(cancellationToken); }
+        try { if (context.Request.ContentLength > LegacyMaxBodyBytes) return await Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large"); form = await context.Request.ReadFormAsync(cancellationToken); }
         catch (InvalidDataException) { return await Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large"); }
         if (form.Keys.Any(keyName => keyName != "audio") || form.Files.Count != 1 || !string.Equals(form.Files[0].Name, "audio", StringComparison.Ordinal)) return await Validation(context, new() { ["audio"] = ["Exactly one audio field is required."] });
         using var stream = form.Files[0].OpenReadStream();
@@ -209,7 +254,7 @@ public static class PrivateNoteEndpoints
             });
         var result = await service.OpenAudioAsync(owner.Value, noteId, requestedFormat, cancellationToken);
         if (result.ConflictCode is not null) return await HandleConflict(context, result.ConflictCode);
-        var contentType = requestedFormat == "mp3" ? "audio/mpeg" : result.Note!.AudioContentType!;
+        var contentType = requestedFormat == "mp3" ? "audio/mpeg" : result.Note!.AudioClips.Single().ContentType;
         var extension = contentType switch
         {
             "audio/mpeg" => ".mp3",
@@ -219,6 +264,29 @@ public static class PrivateNoteEndpoints
             _ => ".audio"
         };
         var fileName = $"private-note-{noteId:D}{extension}";
+        context.Response.Headers.ContentDisposition = $"inline; filename=\"{fileName}\"";
+        return Results.Stream(result.Stream!, contentType, enableRangeProcessing: true);
+    }
+
+    private static async Task<IResult> DownloadAudioClip(Guid noteId, Guid clipId, string? format, HttpContext context, AuthenticationService authentication, PrivateNoteService service, CancellationToken cancellationToken)
+    {
+        var owner = await AuthorizeAsync(context, authentication, false, cancellationToken);
+        if (owner is null) return Results.Empty;
+        var requestedFormat = string.IsNullOrWhiteSpace(format) ? "original" : format.Trim().ToLowerInvariant();
+        if (requestedFormat is not ("original" or "mp3"))
+            return await Validation(context, new Dictionary<string, string[]>(StringComparer.Ordinal) { ["format"] = ["format must be original or mp3."] });
+        var result = await service.OpenAudioClipAsync(owner.Value, noteId, clipId, requestedFormat, cancellationToken);
+        if (result.ConflictCode is not null) return await HandleConflict(context, result.ConflictCode);
+        var contentType = requestedFormat == "mp3" ? "audio/mpeg" : result.Clip!.ContentType;
+        var extension = contentType switch
+        {
+            "audio/mpeg" => ".mp3",
+            "audio/wav" => ".wav",
+            "audio/mp4" => ".m4a",
+            "audio/webm" => ".webm",
+            _ => ".audio"
+        };
+        var fileName = SafeDownloadFileName(result.Clip!.OriginalFileName, extension, noteId, clipId);
         context.Response.Headers.ContentDisposition = $"inline; filename=\"{fileName}\"";
         return Results.Stream(result.Stream!, contentType, enableRangeProcessing: true);
     }
@@ -278,7 +346,7 @@ public static class PrivateNoteEndpoints
 
     private static async Task<byte[]?> ReadBodyAsync(HttpContext context, CancellationToken cancellationToken)
     {
-        if (context.Request.ContentLength > MaxBodyBytes)
+        if (context.Request.ContentLength > LegacyMaxBodyBytes)
         {
             await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large");
             return null;
@@ -290,7 +358,7 @@ public static class PrivateNoteEndpoints
         while ((read = await context.Request.Body.ReadAsync(buffer, cancellationToken)) > 0)
         {
             total += read;
-            if (total > MaxBodyBytes)
+            if (total > LegacyMaxBodyBytes)
             {
                 await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large");
                 return null;
@@ -330,7 +398,7 @@ public static class PrivateNoteEndpoints
         "payload_too_large" => Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", code),
         "unsupported_media_type" => Problem(context, StatusCodes.Status415UnsupportedMediaType, "Unsupported Media Type", code),
         "private_note_audio_conversion_failed" or "private_note_audio_conversion_unavailable" or "private_note_audio_conversion_timeout" => Problem(context, StatusCodes.Status503ServiceUnavailable, "Audio Conversion Unavailable", code),
-        "audio_duration_exceeded" or "audio_duration_unknown" or "invalid_audio" => Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", code),
+        "audio_duration_exceeded" or "audio_duration_unknown" or "invalid_audio" or "private_note_clip_limit_exceeded" or "private_note_audio_aggregate_limit_exceeded" => Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", code),
         "private_note_storage_failure" => Problem(context, StatusCodes.Status503ServiceUnavailable, "Storage Failure", code),
         _ => Problem(context, StatusCodes.Status409Conflict, "Private Note Conflict", code)
     };
@@ -342,7 +410,7 @@ public static class PrivateNoteEndpoints
         "precondition_failed" => Problem(context, StatusCodes.Status412PreconditionFailed, "Precondition Failed", code),
         "payload_too_large" => Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", code),
         "unsupported_media_type" => Problem(context, StatusCodes.Status415UnsupportedMediaType, "Unsupported Media Type", code),
-        "audio_duration_exceeded" or "audio_duration_unknown" or "invalid_audio" => Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", code),
+        "audio_duration_exceeded" or "audio_duration_unknown" or "invalid_audio" or "private_note_clip_limit_exceeded" or "private_note_audio_aggregate_limit_exceeded" => Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", code),
         "private_note_empty" => Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", code),
         "private_note_storage_failure" => Problem(context, StatusCodes.Status503ServiceUnavailable, "Storage Failure", code),
         _ => Problem(context, StatusCodes.Status409Conflict, "Private Note Conflict", code)
@@ -350,6 +418,21 @@ public static class PrivateNoteEndpoints
 
     private static PrivateNote ToResponse(Dictatia.Api.Recordings.Domain.PrivateNote note) =>
         new(note.Id, note.CustomerId, note.Text,
-            note.HasAudio ? new PrivateNoteAudio(note.AudioContentType!, note.AudioByteLength!.Value, note.AudioDurationSeconds!.Value) : null,
+            note.AudioClips.Count == 1
+                ? new PrivateNoteAudio(note.AudioClips.Single().ContentType, note.AudioClips.Single().ByteLength, note.AudioClips.Single().DurationSeconds)
+                : null,
+            note.AudioClips
+                .OrderBy(item => item.CreatedAtUtc)
+                .ThenBy(item => item.Id)
+                .Select(item => new PrivateNoteAudioClip(item.Id, item.OriginalFileName, item.ContentType, item.ByteLength, item.DurationSeconds, item.CreatedAtUtc))
+                .ToArray(),
             note.CreatedAtUtc, note.UpdatedAtUtc);
+
+    private static string SafeDownloadFileName(string original, string extension, Guid noteId, Guid clipId)
+    {
+        var candidate = Path.GetFileName(original).Replace('"', '_');
+        candidate = string.Concat(candidate.Where(character => !char.IsControl(character)));
+        if (string.IsNullOrWhiteSpace(candidate) || candidate is "." or "..") candidate = $"private-note-{noteId:D}-clip-{clipId:D}";
+        return Path.ChangeExtension(candidate, extension);
+    }
 }

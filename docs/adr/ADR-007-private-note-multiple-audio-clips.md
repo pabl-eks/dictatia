@@ -1,6 +1,6 @@
 # ADR-007: Multiple Audio Clips for Private Notes
 
-- **Status:** Accepted; approved for MVP-009.1 implementation; runtime not implemented
+- **Status:** Accepted; MVP-009.1 Slice 2 API implemented; frontend and release review remain
 - **Date:** 2026-10-25
 
 ## Context
@@ -118,7 +118,8 @@ application-level cleanup protocol. Legacy clients must handle an explicit
 conflict when a single-audio operation becomes ambiguous. Future transcription
 or per-clip collaboration can use stable clip UUIDs but is outside MVP-009.1.
 
-The staged contract is not runtime availability. Implementation must add the
-child migration, API, frontend and tests in one MVP-009.1 increment and compare
-generated OpenAPI with the authoritative contract before release.
+Slice 2 has added the child migration foundation, repeated-file API, multipart
+Save and nested clip download with the approved concurrency, idempotency and
+storage boundaries. The frontend editor and final generated-OpenAPI release
+comparison remain for the later slices; this ADR does not authorize Slice 3.
 
