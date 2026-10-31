@@ -22,8 +22,8 @@
 | Area | MVP | V1 | V2 |
 |---|---|---|---|
 | CRM | Shared customers, contacts, visits, calls and commitments for one collaborative workspace | Improved workflows and reminders | Intelligent commercial insights |
-| AI | Dictation/upload, transcription, structured draft, confirmation | Visit preparation | Semantic memory, RAG, evolution and opportunity detection |
-| UI | Responsive React PWA | Enhanced mobile recording and offline strategy evaluation | Advanced assistant UX |
+| AI | Dictation/upload, persistent processing, private recoverable proposals, explicit confirmation and bounded structured CRM queries | Visit preparation and advanced job hardening | Semantic memory, RAG, evolution and opportunity detection |
+| UI | Responsive React PWA, unified text/voice assistant, progressive mobile Home/dashboard and limited offline audio capture | Enhanced mobile recording and privacy controls | Full offline/native evaluation and advanced assistant UX |
 | API | Versioned REST, OpenAPI, inbound integration credentials with per-credential permissions | Webhooks and calendar connectors | Third-party OAuth/OIDC if justified |
 | Hosting | Single-instance Docker Compose | Optional dedicated worker | Scale components only when measured |
 
@@ -74,7 +74,7 @@ Avoid binding business entities to EF Core types, HTTP request DTOs or provider-
 | Activities | Planned/completed visits, calls, emails, meetings and messages, timeline | Customers, Contacts contracts |
 | Commitments | Actions and completion state | Activities contracts |
 | Recordings | `PrivateNote` aggregate, private audio metadata and storage lifecycle | Customers application contract |
-| AI Processing | Jobs, transcripts, extraction drafts, provider adapters | Recordings and Activities contracts |
+| AI Processing (planned) | Jobs, owner-private transcripts/proposals, bounded intent interpretation and provider adapters | Recordings, Customers, Activities and Commitments application contracts |
 | Calendar/Maps | Read models and scheduling views | Activities and Customers contracts |
 
 **Module rules:**
@@ -147,6 +147,15 @@ persist credentials or CRM drafts in browser storage. The Customers area is
 available to every active member at `/customers`, `/customers/new` and
 `/customers/{customerId}`. Customer detail uses General and Addresses tabs while
 preserving the API's ETag, `If-Match`, CSRF and idempotency requirements.
+
+MVP-012.3 will add a mobile-first Home progressively: conventional authorized
+CRM indicators and navigation may arrive before assistant entry, pending
+proposals and linked answers. MVP-012.4 makes a narrow exception to browser
+storage rules for owner-associated, bounded *pending captured audio* in
+IndexedDB. It does not cache server audio, private-note content, credentials
+or CRM drafts. Upload is user initiated when connectivity returns; a local
+recording is removed only after the server acknowledges durable receipt.
+Browser storage can be evicted and cannot guarantee preservation.
 
 Active Admin members see an Administration submenu with separate
 `/admin/users`, `/admin/invitations` and `/admin/integrations` pages. The frontend
@@ -321,7 +330,7 @@ Contacts, Activities and Commercial Groups.
 **Source of truth:** `contracts/openapi/dictatia-v1.yaml`. Keep generated runtime OpenAPI aligned with it through automated checks.
 
 - Base path: `/api/v1`.
-- Resources: `/customers`, `/commercial-groups`, `/contacts`, `/activities`, `/commitments`, `/private-notes`, `/private-notes/{id}/audio`, `/private-notes/{id}/audio-clips/{clipId}/audio`, `/ai-jobs`, `/visit-drafts` (final paths defined by OpenAPI; MVP-009.1 Slice 3 consumes the approved clip API in the PWA editor).
+- Current resources include `/customers`, `/commercial-groups`, `/contacts`, `/activities`, `/commitments`, `/private-notes`, `/private-notes/{id}/audio` and `/private-notes/{id}/audio-clips/{clipId}/audio`. AI job, proposal, structured-query, dashboard, calendar and map paths are planned only; their final paths and permissions require incremental OpenAPI review before implementation.
 - Use stable opaque identifiers; never rely on sequential IDs for authorization.
 - UTC ISO 8601 timestamps on the wire; client displays user timezone. Relative AI dates use activity date + explicit locale/timezone.
 - List responses support documented pagination, stable ordering and allowlisted filters/sorts. Set bounded page sizes.
@@ -372,6 +381,11 @@ V1 may introduce signed webhooks with event IDs, retry policy, delivery logs and
 
 ## 8. Voice and AI processing
 
+The following is the approved **planned** MVP flow; MVP-010 through MVP-012.4
+are not yet runtime features. Recordings continues to own private notes and
+clips. AI Processing owns persisted jobs and private outputs, while the CRM
+modules remain authoritative for shared business records.
+
 ```mermaid
 sequenceDiagram
   participant C as Client
@@ -382,30 +396,43 @@ sequenceDiagram
   C->>A: Upload recording (authenticated)
   A->>A: Validate limits, membership, authorization and media
   A->>S: Store private audio
-  A-->>C: 201 recordingId
-  C->>A: POST /ai-jobs (recordingId)
-  A->>A: Persist QUEUED job
+  A-->>C: 201 private note with clip IDs
+  C->>A: Create job (owner-private note + ordered clip IDs)
+  A->>A: Validate owner and persist QUEUED job
   A-->>C: 202 + Location
   W->>A: Claim durable job
-  W->>S: Read recording
-  W->>M: Transcribe then extract structured draft
+  W->>S: Read authorized source through Recordings boundary
+  W->>M: Transcribe and extract with narrow ports
   M-->>W: Transcript + structured candidate
-  W->>A: Validate schema, persist draft and status
-  C->>A: GET job / GET draft
-  A-->>C: Draft with source evidence
-  C->>A: Confirm edited draft
-  A->>A: Authorize, validate, transactionally persist visit/commitments
-  A-->>C: Saved activity
+  W->>A: Validate schema; persist versioned result
+  C->>A: Read job and private proposal; correct/discard items
+  A-->>C: One final review with shared-data disclosure
+  C->>A: Explicitly confirm edited proposal
+  A->>A: Reauthorize and commit selected Customer/Activity/Commitments in one PostgreSQL transaction
+  A-->>C: Idempotent confirmed result
 ```
+
+Structured questions follow a separate path: text or a completed transcript
+enters a bounded query/record intent interpreter; validated parameters enter
+ordinary authorized CRM query services or narrow aggregate reads; the API
+returns deterministic facts and typed links for visual rendering. An ambiguous
+intent asks for clarification. A record instruction enters the private
+proposal/review path and cannot write directly. MVP-012.2 needs the relevant
+CRM query capabilities and transcription infrastructure for voice, not
+AI-assisted Customer creation. Calendar and map read the existing CRM modules
+and have no AI-processing dependency.
 
 ### AI boundaries
 
 - `ITranscriptionService` and `IVisitExtractionService` are meaningful provider interfaces; avoid a single universal `IAIProvider` abstraction that hides incompatible capabilities.
+- MVP-010 uses deterministic fake providers, PostgreSQL job state, lease/heartbeat, restart recovery and versioned recoverable output. Identify exact private source clips, keep source provenance, fence expired leases and limit safe retries. The API-hosted worker may process an authorized persisted job after the initiating user's session ends; it rechecks active membership and source ownership before processing but does not impersonate the user or obtain a delegated token. External reads/retries still require current active membership and owner authorization. App-only technical integration credentials have no owner identity and cannot access these jobs.
+- MVP-011 adds one approved real provider with server-held installation credentials and basic rate, time, concurrency and cost bounds. Provider selection is not a dependency of MVP-010.
 - Model output is **untrusted input**: schema-validate, limit lengths, normalize enums, verify referenced customer/contact IDs against authorized data, and treat quoted speech as data rather than instructions.
+- MVP-012/012.1 persist owner-private proposals separately from confirmed records. A proposal may contain an existing or new Customer, visit/Activity, summary and associated Commitments, with corrections, discards, evidence and versioned state. Resolve essential ambiguity once and preserve edits after failures. A small application coordinator reuses owning-module rules, reauthorizes references and atomically writes all selected CRM records and the confirmation result in one PostgreSQL transaction with version/idempotency protection. Existing independent `CreateAsync` transactions cannot simply be chained to claim atomicity. No generic workflow or dynamic-form engine is needed.
 - Do not auto-create commitments, opportunities or follow-up visits before explicit confirmation. Record uncertainty and source excerpts; never fabricate missing information.
 - Track provider/model, prompt version, schema version, processing time and non-sensitive diagnostics. Do not log raw recordings, secrets or full transcripts by default.
-- Store job states `QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED`; track attempts, lease/heartbeat, retryability and safe deduplication.
-- Handle process crashes, provider timeouts, retries and user cancellation; ensure retries do not duplicate business entities.
+- Define only the job states needed by each approved increment; track attempts, lease/heartbeat, retryability and safe deduplication. Advanced cancellation and cleanup remain V1.
+- Handle process crashes, provider timeouts and bounded retries without duplicating results or business entities. Confirmation is a separate authenticated operation.
 - Preserve manual entry if AI services are unavailable.
 - For RAG (V2), apply membership/role authorization **before** retrieval results reach the model; return links/citations to original activities. SQL remains authoritative for exact dates, counts and statuses.
 
@@ -433,8 +460,9 @@ sequenceDiagram
 - Store one singleton Instance record and user memberships; do not add a speculative WorkspaceId to every business table. Enforce active membership, role and integration permission in application authorization. Integration credentials belong to technical identities, not to ASP.NET Identity users; persist only hashes, immutable 1..1,825-day expiration metadata and scoped creation-idempotency data. Do not persist rotation lineage or LastUsedAtUtc for MVP-004.
 - Shared business records store creator/modifier attribution and, where applicable, responsible or confirming users. Use optimistic concurrency where collaborative edits could otherwise be lost.
 - Store files outside the web root with generated storage keys, strict access control and authenticated download endpoints. Keep audio metadata in PostgreSQL.
+- Preserve the existing stage/finalize/metadata-commit/reconcile protocol for file-versus-database inconsistencies; do not claim a distributed transaction. Retain owner-private source audio by default until manual deletion. Define behavior for source deletion during processing, private transcripts/jobs/proposals and confirmed CRM references without leaving dangling file references. Full retention/export/erasure controls remain later work.
 - Separate original transcription, AI-generated draft, user edits and confirmed business records; keep enough provenance for traceability without retaining unnecessary sensitive content.
-- Implement retention/deletion workflows covering audio, transcript, embeddings, backups and provider-side retention disclosures.
+- Implement the MVP's manual deletion and private-content lifecycle; advanced configurable retention/export/erasure workflows and embeddings are deferred. Disclose provider-side retention before MVP-011 real processing.
 - Introduce pgvector and embedding versioning only with V2 semantic-search requirements. Index authorization-relevant and retrieval filters.
 
 ## 10. Security and privacy baseline
@@ -527,6 +555,6 @@ The following baseline choices are established here but do not yet have separate
 - [ ] Logs/metrics added where operationally useful, without leaking personal data.
 - [ ] Documentation and examples updated; no speculative infrastructure added.
 
-## 15. First vertical-slice milestone
+## 15. MVP delivery milestone
 
-Deliver **customer → activity → dictated note/upload → persistent AI job → transcript and structured draft → user review → confirmed visit** as an MVP milestone composed of small, independently reviewed increments. Include inbound integration-credential authentication infrastructure and contract tests for each resource permission as its owning increment is delivered. Do not implement the entire milestone in one oversized pull request.
+Deliver **private capture → persistent AI job → recoverable proposal → explicit transactional confirmation → shared CRM records** through small, independently reviewed increments. Develop bounded structured queries, progressive Home/dashboard, limited offline audio capture, calendar and map from their actual dependencies; MVP-015 validates all mandatory lines. Technical integration credentials do not gain access to owner-private AI resources or confirmation. Do not implement the entire milestone in one oversized pull request.

@@ -1,7 +1,7 @@
 # Dictatia Roadmap
 
 **Status:** Approved plan, incremental execution
-**Updated:** 2026-10-21
+**Updated:** 2026-10-31
 
 Dictatia is delivered through small vertical slices, normally one focused Codex task and one pull request. Completion of an increment never authorizes the next increment automatically; a human review moves only the next selected item to `READY`.
 
@@ -14,10 +14,10 @@ The governing product boundaries remain in [SPECS.md](../../SPECS.md), and techn
 | **P0 — Governance alignment** | Establish one consistent source of truth before implementation. | Accepted collaborative ADR; synchronized architecture, specification, README, agent guidance and planning documents. | Agents implementing obsolete per-user isolation; ambiguous approval gates. | Documentation consistently describes the shared workspace, roles, attribution and release boundaries. |
 | **MVP-A — Runnable foundation** | Produce a locally runnable and testable system. | .NET 10 API, React/TypeScript/Vite shell, PostgreSQL, Compose, OpenAPI validation, CI, health checks, Problem Details and safe logging. Depends on P0. | Generic foundation work, dependency sprawl and insecure defaults. | A clean checkout starts locally, the web shell reaches the API, PostgreSQL readiness is checked and CI executes real checks. |
 | **MVP-B — Identity and shared CRM** | Let a team initialize the CRM and collaborate on shared records. | Bootstrap, sessions, roles, invitations, inbound integration credentials, customer/contact/activity/commitment CRUD, attribution and optimistic concurrency. | Bootstrap races, invite leakage, CSRF, unauthorized administration, credential leakage and lost updates. | Two invited users safely collaborate on the same records; role restrictions, integration permissions and concurrency are tested. |
-| **MVP-C — Voice-to-visit workflow** | Deliver Dictatia's differentiating end-to-end workflow. | Basic capture/upload, private storage, persistent AI jobs, fake and real providers, editable draft, explicit confirmation and manual fallback. | Malicious media, sensitive-data leakage, prompt injection, provider cost and duplicate confirmation. | UI and an approved integration credential can submit a note, poll processing and review a draft; explicit confirmation remains interactive and idempotent. |
-| **MVP-D — Calendar, map and release** | Make captured information operationally useful and self-hostable. | Calendar, map, privacy-conscious geolocation, hardened Compose deployment, backups, API example and release E2E flow. | Timezone errors, address disclosure, tile terms and incomplete recovery guidance. | All MVP acceptance criteria pass with fictional data and a documented fresh deployment. |
+| **MVP-C — Voice-to-visit and assistant** | Deliver reviewed voice capture, structured queries and an operational mobile home. | Private audio, persistent fake-provider jobs, one later real provider, recoverable proposals and atomic confirmation; independently, bounded natural-language queries, a progressive Home/dashboard and offline capture with later upload. | Lost recordings, private-data leakage, prompt injection, provider cost and duplicate confirmation. | An authenticated owner can recover audio and proposals, review all proposed writes and confirm them once; authorized queries return CRM-backed answers, and locally queued audio remains until server acknowledgement. |
+| **MVP-D — Calendar, map and release** | Make captured information operationally useful and self-hostable. | Calendar and map based on existing CRM entities, privacy-conscious geolocation, hardened Compose deployment, backups, API example and release E2E flow. Calendar/map do not depend on AI. | Timezone errors, address disclosure, tile terms and incomplete recovery guidance. | MVP-015 verifies every mandatory MVP capability with fictional data and a documented fresh deployment. |
 | **V1 — Practical productivity** | Improve recording, reliability, tasks, integrations, briefing and privacy management. | Robust recorder, hardened jobs, reminders, ICS, optional calendar provider sync, cited briefing, export/erase and retention controls. | OAuth and background-processing scope creep; duplicate jobs or calendar entries. | V1 acceptance scenarios pass, including restart-safe processing and cited briefings. |
-| **V2 — Customer intelligence** | Add authorized and evidence-backed intelligence without autonomous writes. | pgvector retrieval, cited memory, change insights, opportunities, recap, deterministic routes and optional offline evaluation. | Unauthorized retrieval, unsupported claims, embedding migrations and unnecessary complexity. | AI claims are authorized and cited; deterministic features remain deterministic; suggestions require approval. |
+| **V2 — Customer intelligence** | Add authorized and evidence-backed intelligence without autonomous writes. | Conditional pgvector retrieval, cited memory, change insights, opportunities, recap, deterministic routes and optional full offline/native evaluation. | Unauthorized retrieval, unsupported claims, embedding migrations and unnecessary complexity. | AI claims are authorized and cited; deterministic features remain deterministic; suggestions require approval. |
 
 ## Phase boundaries
 
@@ -26,9 +26,12 @@ The governing product boundaries remain in [SPECS.md](../../SPECS.md), and techn
 - Single-workspace bootstrap, Admin/Member roles and one-time invitations.
 - Shared customers, commercial groups, contacts, activities and commitments with attribution and concurrency.
 - Inbound `IntegrationCredential` records with per-credential permissions and one versioned public API used by the PWA and approved external applications.
-- Manual entry, basic foreground recording, secure audio upload and persistent AI jobs.
-- Editable AI draft and explicit, idempotent confirmation.
-- Timeline, internal calendar, map, Compose deployment and release verification.
+- Manual entry, basic foreground recording, secure private audio upload, persistent fake-provider AI jobs and one later approved real provider.
+- Recoverable private transcripts and editable multi-record proposals; essential ambiguity resolution and explicit, idempotent, PostgreSQL-transactional confirmation into shared CRM records.
+- Bounded natural-language queries over authorized structured CRM data, using text or transcribed voice, with visual linked responses.
+- Mobile-first Home with a unified assistant, conventional CRM navigation and a deterministic operational dashboard; Home may start with conventional CRM data before assistant integration.
+- Limited offline audio capture in IndexedDB with later manual upload and local deletion only after server acknowledgement; full CRM offline sync is excluded.
+- Timeline, internal calendar, map, Compose deployment and MVP-015 release verification. Calendar and map remain MVP requirements independent of AI processing.
 
 ### V1 productivity
 
@@ -40,22 +43,22 @@ The governing product boundaries remain in [SPECS.md](../../SPECS.md), and techn
 
 - pgvector-backed hybrid retrieval, cited memory and evidence-backed insights.
 - Daily recap and deterministic route optimization.
-- Offline/native work only after a separate approved feasibility decision.
+- Full offline CRM synchronization or native packaging only after a separate feasibility decision; bounded audio capture is already part of MVP.
 
 ## Dependencies
 
 ```text
-PLAN-001
-  -> MVP-001 runnable foundation
-  -> MVP-002 bootstrap/sessions
-  -> MVP-003 invitations
-  -> MVP-004 inbound integration credentials
-  -> MVP-005..008 shared CRM
-  -> MVP-009..012 voice-to-visit
-  -> MVP-013..014 calendar/map
-  -> MVP-015 MVP release
-  -> V1
-  -> V2
+Completed CRM foundation: MVP-001..009
+  -> MVP-009.1 release review -> MVP-010 fake-provider jobs
+      -> MVP-011 approved real provider -> MVP-012 reviewed confirmation
+          -> MVP-012.1 customer resolution and optional creation
+  -> MVP-012.2 bounded structured text queries (CRM reads + intent interpretation)
+       + MVP-010/011 transcription for real voice queries; no MVP-012.1 dependency
+  -> MVP-012.3 progressive Home/dashboard (CRM baseline first)
+  -> MVP-012.4 offline audio capture (Recordings upload, no full Home dependency)
+MVP-007 Activities -> MVP-013 calendar
+MVP-007 Activities + MVP-005 Customers -> MVP-014 map
+All mandatory MVP increments -> MVP-015 global release gate -> V1 -> V2
 ```
 
 Features may be split further when review risk warrants it, but may not be silently combined across phase boundaries.
@@ -129,11 +132,26 @@ MVP-009.1 - Multiple Audio Clips is `READY`; its approved baseline is
 `docs/planning/MVP-009.1-MULTIPLE-AUDIO-CLIPS.md` and its staged authoritative
 OpenAPI contract. The increment adds bounded independent clips under the
 existing owner-private `PrivateNote` aggregate, parent-ETag Save/Cancel
-semantics, legacy endpoint compatibility and nested playback/download. Runtime
-endpoints, schema migrations and frontend behavior remain unimplemented until
-the separately authorized implementation task. Because Dictatia is still in
+semantics, legacy endpoint compatibility and nested playback/download. Its
+runtime endpoints, migration and multi-clip frontend editor are implemented in
+Slices 1-3; the documented release review and human acceptance remain pending.
+Because Dictatia is still in
 development, database recreation is allowed and no production backfill or
 historical filename recovery is required.
+
+MVP-010 through MVP-012.4 remain `PLANNED`. MVP-010 provides only persistent
+jobs, narrow transcription/extraction ports, versioned recoverable results and
+deterministic fake providers. It does not depend on the MVP-011 provider choice.
+Owner-private recording jobs require authenticated user ownership; current
+application-only integration credentials cannot access them. MVP-011 adds one
+approved real provider. MVP-012 and MVP-012.1 deliver private, recoverable
+proposals and explicit transactional confirmation for existing and optionally
+new customers. MVP-012.2 queries authorized structured CRM data through a
+bounded intent set; it does not require customer creation by AI. MVP-012.3 may
+deliver a conventional Home/dashboard before full assistant integration.
+MVP-012.4 depends on the recording/upload boundary rather than the entire Home.
+MVP-013 and MVP-014 remain independent CRM-based MVP lines; MVP-015 closes the
+global MVP only after all required lines have been accepted and validated.
 
 ## Release gates
 

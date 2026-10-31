@@ -26,8 +26,8 @@ and concurrency rules.
 - Identity targets: `/api/v1/auth/bootstrap/status`, `/api/v1/auth/csrf`, `/api/v1/auth/bootstrap`, `/api/v1/auth/login`, `/api/v1/auth/logout`, `/api/v1/auth/me`, `/api/v1/admin/invitations`, `/api/v1/admin/invitations/{invitationId}/revoke`, `/api/v1/auth/invitations/otp/request`, `/api/v1/auth/invitations/accept`, `/api/v1/admin/users` and `/api/v1/admin/users/{userId}`. MVP-004 integration-management and minimal technical-identity verification operations are implemented and documented by the integrated increment; resource-specific permissions remain owned by their later increments.
 - `MVP-003.1` adds the approved password lifecycle operations `/api/v1/auth/password-recovery/request`, `/api/v1/auth/password-recovery/confirm` and `/api/v1/auth/password/change`. They follow the same global API conventions and are implemented through the authoritative contract.
 - CRM targets: `/api/v1/customers`, customer contacts, `/activities`, timeline queries and `/commitments`.
-- Voice/AI targets: `/api/v1/recordings`, `/ai-jobs`, `/ai-drafts/{id}` and `/ai-drafts/{id}/confirm`.
-- Read-model targets: `/api/v1/calendar` and `/api/v1/map`.
+- Current voice capture uses `/api/v1/private-notes` and its approved nested clip/audio paths. AI jobs, private proposals/confirmation, structured queries and dashboard operations remain planned; define their final `/api/v1` paths in OpenAPI before each owning implementation increment.
+- Calendar and map read models remain planned MVP interfaces; define their final paths in OpenAPI before implementation.
 - Every operation documents membership, role and integration-permission requirements, bounds, status codes, RFC 9457 errors, pagination/order where relevant, idempotency and concurrency.
 - Core identity data is Instance, User, Membership, Invitation, OtpChallenge, PasswordRecoveryChallenge, Integration and IntegrationCredential. Shared business records carry creator/modifier/responsible/confirming-user attribution as appropriate, but no universal OwnerUserId or WorkspaceId.
 - Integration credentials represent technical applications rather than personal actors; they never bootstrap, invite, administer users, mint credentials or confirm AI changes.
@@ -338,21 +338,21 @@ and concurrency rules.
   private storage reconciliation.
 - **Dependencies:** MVP-009 (`DONE`).
 - **Acceptance:** The nine functional and architectural decisions are
-  approved. Runtime implementation and release review must still prove fresh
-  database migrations, generated OpenAPI parity, owner privacy, concurrency,
-  idempotency and storage reconciliation. Development databases may be
-  recreated; no production backfill or historical filename recovery is in
-  scope.
+  approved. Slices 1-3 provide the runtime, migration and frontend editor;
+  the recorded automated hardening is complete. Human review, a clean-host
+  Docker/FFmpeg smoke and manual browser MediaRecorder verification remain
+  before acceptance. Development databases may be recreated; no production
+  backfill or historical filename recovery is in scope.
 
 ### MVP-010 — Persistent AI jobs with fake providers
 
 - **Status:** PLANNED
 - **Value:** The asynchronous workflow works without paid services.
-- **Scope:** Job create/status/retry contract, PostgreSQL states, lease/heartbeat, restart recovery, in-process worker, narrow transcription/extraction ports and versioned output schema.
+- **Scope:** Job create/status/retry contract, PostgreSQL states and transitions, lease/heartbeat, restart recovery, in-process worker, narrow transcription/extraction ports, deterministic fake providers and versioned, recoverable output. Identify the exact owner-private note and ordered clip IDs used as source; preserve provenance without requiring clip concatenation.
 - **Excludes:** Real provider, advanced backoff/cancellation/cleanup and separate worker.
-- **Security/tests:** Add only the approved `ai.jobs.read`/`ai.jobs.create` permissions for supported AI-job operations; reauthorize recording access, bound concurrency and sanitize errors. Test recovery, idempotency, timeout/failure, adversarial transcripts and manual fallback.
-- **Acceptance/demo:** Interrupt and restart a fake-provider job without duplicate business records.
-- **Dependencies:** MVP-009.
+- **Security/tests:** Owner-private recording jobs require an authenticated user and owner/active-membership authorization at creation and on subsequent reads/retries; the internal worker rechecks active owner and source before processing persisted work without a live user session, impersonation or delegated token. Current app-only integration credentials cannot access private recording jobs, so `ai.jobs.read`/`ai.jobs.create` must not be exposed to them without a separately approved user-bound identity. Bound concurrency, sanitize errors and fence workers whose leases have expired. Test restart/recovery, deactivated owner, safe limited retries, idempotency, late-worker completion, timeout/failure, private-source deletion, adversarial transcripts and manual fallback.
+- **Acceptance/demo:** An owner can recover a versioned result after interruption and restart of a fake-provider job; a stale worker cannot overwrite its successor, a retry does not duplicate results, and no business record is written.
+- **Dependencies:** MVP-009 (`DONE`) and the implemented multi-clip source boundary in MVP-009.1; close MVP-009.1 release review first. Provider/model selection is not required.
 - **Commit:** `feat(ai): add persistent processing jobs`
 
 ### MVP-011 — First real AI adapter
@@ -362,7 +362,7 @@ and concurrency rules.
 - **Scope:** Exactly one approved transcription/extraction adapter and Admin-only configuration; keep fakes for CI.
 - **Excludes:** Multiple provider framework and live paid CI calls.
 - **Security/tests:** Write-only protected credentials, timeouts, quotas, cost bounds and provider-retention documentation. Mock provider contract; keep a real smoke test opt-in.
-- **Acceptance/demo:** External test credentials outside Git produce a schema-valid draft; failure remains visible and retryable.
+- **Acceptance/demo:** Approved external test credentials outside Git produce a schema-valid, owner-private processing result; failure remains visible and retryable.
 - **Dependencies:** MVP-010 and provider/model/budget/credential decisions.
 - **Commit:** `feat(ai): add configured provider adapter`
 
@@ -370,12 +370,52 @@ and concurrency rules.
 
 - **Status:** PLANNED
 - **Value:** AI suggestions help users without autonomous CRM writes.
-- **Scope:** Draft read/update/confirm API and UI; transcript, evidence, uncertainty and editable fields; transactional activity/commitment persistence; confirming-user attribution.
+- **Scope:** Persist an owner-private, versioned proposal with transcript, evidence, uncertainty, editable fields and individual discard controls. For an existing verified Customer, confirm a visit/Activity, summary and selected associated Commitments in one PostgreSQL transaction through application use cases that reuse owning-module rules; record the confirming user and idempotent result.
 - **Excludes:** Automatic confirmation or communication.
-- **Security/tests:** Add only separately approved draft-read/update permissions, keep draft access separately authorized and prohibit integration credentials from confirming AI changes. Reauthorize references; distrust model IDs; require Idempotency-Key and draft version. Test prompt injection, altered IDs, retry, stale draft and rollback.
-- **Acceptance/demo:** UI and an approved integration credential can complete the supported customer-to-draft workflow; final confirmation remains interactive and repeated confirmation creates no duplicates.
+- **Security/tests:** Restrict proposals and transcripts to their authenticated owner; current app-only integration credentials cannot read or edit them or confirm AI changes. Reauthorize all CRM references, distrust model IDs, require Idempotency-Key and proposal version, and retain corrections after failures. Test multiple extracted elements, edits/discards, prompt injection, altered IDs, concurrent/repeated confirmation, stale proposals and full rollback.
+- **Acceptance/demo:** An owner recovers and edits a proposal after interruption, sees what will become shared, then explicitly confirms all selected elements for an existing Customer once; any failure leaves the proposal recoverable and no partial CRM records.
 - **Dependencies:** MVP-010; MVP-011 is required only for a live-provider demo.
 - **Commit:** `feat(ai): add reviewed draft confirmation`
+
+### MVP-012.1 — Customer resolution and optional creation in proposals
+
+- **Status:** PLANNED
+- **Value:** A visit can be recorded when the named Customer is ambiguous or absent.
+- **Scope:** Reuse authorized Customer search and duplicate checks; ask only for essential clarification, allow a new Customer proposal with required data, and include Customer creation with Activity/Commitments in the MVP-012 confirmation transaction.
+- **Excludes:** AI-created Contacts, opportunities, speculative enrichment and extra confirmation steps for unambiguous matches.
+- **Security/tests:** Revalidate selected Customer IDs, duplicate/fiscal constraints, active membership, proposal owner, CSRF, idempotency and concurrency. Test ambiguous/unknown matches, omitted optional fields, duplicate races and complete rollback.
+- **Acceptance/demo:** An owner chooses among ambiguous matches or reviews a new Customer in one final proposal; repeated confirmation does not create duplicate Customers or partial related records.
+- **Dependencies:** MVP-012 and existing MVP-005 Customer rules.
+
+### MVP-012.2 — Bounded natural-language queries
+
+- **Status:** PLANNED
+- **Value:** Users can ask common personal and team questions about structured CRM data by text or transcribed voice.
+- **Scope:** Identify a bounded query/record intent, clarify ambiguity, validate parameters, call existing authorized Customer/Activity/Commitment queries or narrow aggregate read models, and return typed answers with CRM links. Query work may proceed independently of AI-based Customer creation.
+- **Excludes:** LLM-generated SQL, arbitrary tools, private-note search, RAG, vector storage, persisted chat and unreviewed writes.
+- **Security/tests:** Apply ordinary CRM authorization to rows and aggregates; validate dates/timezones/bounds and treat model output as untrusted. Test personal/team filters, inaccessible records, prompt injection, ambiguous intent, valid links and deterministic counts.
+- **Acceptance/demo:** Supported questions return authorized, reproducible answers; a record instruction enters the review flow when available and never writes directly. Voice uses the same intent boundary after transcription.
+- **Dependencies:** MVP-005, MVP-007 and MVP-008 query capabilities; the bounded intent interpretation is part of this increment, so text queries need no AI-job or Customer-creation increment. MVP-010's transcript/result boundary is required only for voice integration, and MVP-011 for a real-voice demonstration. MVP-012.1 is not a dependency.
+
+### MVP-012.3 — Progressive mobile Home and dashboard
+
+- **Status:** PLANNED
+- **Value:** An operational mobile landing page becomes useful before every assistant capability is complete.
+- **Scope:** Start with deterministic pending/overdue Commitments, recent Activities and CRM navigation; add bounded assistant text/voice entry, pending proposals and visual linked answers when the corresponding capabilities are available, within this same increment's reviewed scope.
+- **Excludes:** Configurable widgets, advanced analytics and a full application redesign.
+- **Security/tests:** Server-side authorized and bounded metrics, correct timezone boundaries, owner-only pending proposals, mobile viewport/accessibility and safe empty/error states.
+- **Acceptance/demo:** Initial Home works from CRM data alone; final MVP Home presents one assistant and navigable, authorized dashboard and answers without exposing private work to teammates.
+- **Dependencies:** MVP-007 and MVP-008 for the conventional baseline; MVP-012 and MVP-012.2 only for their respective assistant integrations. No dependency on MVP-012.1 for initial Home work.
+
+### MVP-012.4 — Offline audio capture and later upload
+
+- **Status:** PLANNED
+- **Value:** A user can capture a recording without connectivity and submit it later without silently losing the local copy.
+- **Scope:** Bounded, owner-associated temporary IndexedDB audio; visible local/pending/server-persisted states; user-initiated upload using Recordings idempotency and local deletion only after server acknowledgement. Document browser storage limits.
+- **Excludes:** Background Sync, full offline CRM operations, bidirectional synchronization and a native app.
+- **Security/tests:** Isolate pending audio by signed-in owner, never expose it through shared cache, handle storage eviction/quota, retries, failed upload and account changes. Test offline capture, browser reopen, reconnect, duplicate submit and acknowledgement-before-delete.
+- **Acceptance/demo:** A recording made offline is listed as device-only, can be uploaded on reconnect and remains local until the server confirms persistence; failure leaves a retryable local item.
+- **Dependencies:** MVP-009 recording and upload boundary plus the approved local-audio privacy decision. Maintain compatibility with MVP-009.1 multi-clip notes when applicable; neither the full Home nor AI processing is a functional prerequisite.
 
 ### MVP-013 — Shared calendar
 
@@ -385,7 +425,7 @@ and concurrency rules.
 - **Excludes:** External sync and privileged private endpoints.
 - **Security/tests:** Test timezone and DST boundaries, filters, range bounds, shared visibility and invalid requests.
 - **Acceptance/demo:** Activities appear on the correct local day around a DST transition and open from the calendar.
-- **Dependencies:** MVP-007 and calendar-component decision.
+- **Dependencies:** MVP-007 Activities and the calendar-component decision; no AI-processing dependency.
 - **Commit:** `feat(calendar): add shared activity calendar`
 
 ### MVP-014 — Map and location correction
@@ -396,18 +436,18 @@ and concurrency rules.
 - **Excludes:** Route optimization; geocoding unless separately approved.
 - **Security/tests:** Do not disclose addresses without an approved provider policy; test invalid/missing coordinates, authorization and bounded viewport queries.
 - **Acceptance/demo:** Valid locations render and missing coordinates do not block customer creation.
-- **Dependencies:** MVP-007 and map-provider/privacy decision.
+- **Dependencies:** MVP-005 Customers, MVP-007 Activities and the map-provider/privacy decision; no AI-processing dependency.
 - **Commit:** `feat(maps): add customer and visit map`
 
 ### MVP-015 — MVP release hardening
 
 - **Status:** PLANNED
 - **Value:** A new operator can install, protect, back up and demonstrate Dictatia.
-- **Scope:** Production-oriented Compose, reverse-proxy guidance, persistent volumes, migrations, backup/restore drill, controlled Swagger, integration-credential walkthrough, fictional E2E and mobile/accessibility review.
+- **Scope:** Production-oriented Compose, reverse-proxy guidance, persistent volumes, migrations, backup/restore drill, controlled Swagger, integration-credential walkthrough, fictional E2E and mobile/accessibility review across voice registration, structured queries, Home/dashboard, offline capture, calendar and map.
 - **Excludes:** Kubernetes and mandatory external observability.
 - **Security/tests:** HTTPS/headers guidance, no public DB/storage, secret/dependency scans, request limits and safe health. Verify fresh install, migration, restore, full UI/integration-credential flows and AI-outage fallback.
 - **Acceptance/demo:** MVP acceptance criteria pass and exact commands/results are recorded.
-- **Dependencies:** MVP-012, MVP-013 and MVP-014.
+- **Dependencies:** Accepted MVP-009.1, MVP-010, MVP-011, MVP-012, MVP-012.1, MVP-012.2, MVP-012.3, MVP-012.4, MVP-013 and MVP-014. MVP-015 is the global MVP closure gate, not a dependency of those parallel lines.
 - **Commit:** `chore(release): harden MVP deployment and verification`
 
 ## V1
