@@ -36,6 +36,7 @@ pnpm-debug.log*
 .env.*
 !.env.example
 !.env.*.example
+deploy/certs/
 **/appsettings.Development.local.json
 **/appsettings.Local.json
 **/appsettings.*.local.json

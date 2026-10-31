@@ -1,0 +1,17 @@
+# Optional overlay for environments whose HTTPS proxy re-signs outbound TLS.
+# The certificate path is supplied outside the repository through
+# DICTATIA_CORPORATE_CA_FILE.
+services:
+  api:
+    build:
+      secrets:
+        - corporate_ca
+
+  frontend:
+    build:
+      secrets:
+        - corporate_ca
+
+secrets:
+  corporate_ca:
+    file: ${DICTATIA_CORPORATE_CA_FILE:?Set DICTATIA_CORPORATE_CA_FILE to a PEM-encoded corporate root CA file}

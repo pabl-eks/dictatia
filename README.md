@@ -59,6 +59,22 @@ For a local stack, copy `.env.example` to `.env`, replace the development databa
 docker compose --env-file .env -f deploy/compose.yaml up --build
 ```
 
+The default Compose build trusts the public CA bundle and does not require any
+machine-specific certificate. If Docker runs behind a corporate HTTPS proxy
+that re-signs outbound TLS, export only the proxy's public root CA as a single
+PEM certificate outside the repository and use the optional overlay:
+
+```powershell
+$env:DICTATIA_CORPORATE_CA_FILE = 'C:\path\to\corporate-root-ca.crt'
+docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.corporate.yaml up --build
+```
+
+The overlay passes the CA as a BuildKit secret to the API and frontend builds;
+the base Compose file remains portable for deployments outside the corporate
+network. Do not export or commit a private key, `.pfx` file or a server
+certificate. Keep the CA as one PEM/Base-64 X.509 certificate and validate it
+through the organization's certificate-management process.
+
 The frontend is available at `http://localhost:5173`; API liveness, readiness and the generated development contract are available at `/health/live`, `/health/ready` and `/openapi/v1.json`. On a fresh database the frontend exposes the one-time administrator bootstrap; after initialization it exposes browser login, administrative invitations and public email-OTP registration from the normal sign-in page. State-changing browser requests obtain a token from `/api/v1/auth/csrf` and send it in `X-CSRF-TOKEN`. Bootstrap is permanently closed after the singleton instance is initialized.
 
 Invitations and password recovery require SMTP configuration in the deployment environment. The default Compose values keep email delivery disabled; set `DICTATIA_SMTP_ENABLED=true`, `DICTATIA_SMTP_HOST`, `DICTATIA_SMTP_PORT`, `DICTATIA_SMTP_SECURITY_MODE`, `DICTATIA_SMTP_USERNAME`, `DICTATIA_SMTP_PASSWORD` and `DICTATIA_EMAIL_FROM_ADDRESS` in `.env` or a secret mount before using email OTP flows. Invitation, registration OTP and password-recovery lifetime, attempt, interval and bounded rate-limit values are deployment-configurable through the `DICTATIA_INVITATION_*`, `DICTATIA_OTP_*` and `DICTATIA_PASSWORD_RECOVERY_*` variables documented in `.env.example`. Do not commit `.env` or real credentials.
