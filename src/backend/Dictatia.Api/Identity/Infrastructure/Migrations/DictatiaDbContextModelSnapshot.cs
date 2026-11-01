@@ -1282,6 +1282,72 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Dictatia.Api.AIProcessing.Domain.AiJob", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("CreationIdempotencyExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreationIdempotencyKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("CreationRequestFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("OwnerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PrivateNoteId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid[]>("SourceClipIds")
+                        .IsRequired()
+                        .HasColumnType("uuid[]");
+
+                    b.Property<string>("SourceFingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OwnerUserId", "CreatedAtUtc", "Id")
+                        .HasDatabaseName("IX_AIJobs_OwnerCreatedId");
+
+                    b.HasIndex("PrivateNoteId")
+                        .HasDatabaseName("IX_AIJobs_PrivateNoteId");
+
+                    b.HasIndex("OwnerUserId", "CreationIdempotencyKey")
+                        .IsUnique()
+                        .HasDatabaseName("UX_AIJobs_OwnerCreationIdempotency")
+                        .HasFilter("\"CreationIdempotencyKey\" IS NOT NULL");
+
+                    b.ToTable("AIJobs", "dictatia", t =>
+                        {
+                            t.HasCheckConstraint("CK_AIJobs_Status", "\"Status\" IN ('PENDING', 'PROCESSING', 'COMPLETED', 'FAILED')");
+
+                            t.HasCheckConstraint("CK_AIJobs_SourceClipIds_Count", "cardinality(\"SourceClipIds\") BETWEEN 1 AND 12");
+
+                            t.HasCheckConstraint("CK_AIJobs_IdempotencyMetadata", "((\"CreationIdempotencyKey\" IS NULL AND \"CreationRequestFingerprint\" IS NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NULL) OR (\"CreationIdempotencyKey\" IS NOT NULL AND \"CreationRequestFingerprint\" IS NOT NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NOT NULL))");
+                        });
+                });
+
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityUserClaim<System.Guid>", b =>
                 {
                     b.Property<int>("Id")
@@ -1646,6 +1712,21 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                 {
                     b.HasOne("Dictatia.Api.Recordings.Domain.PrivateNote", null)
                         .WithMany("AudioClips")
+                        .HasForeignKey("PrivateNoteId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Dictatia.Api.AIProcessing.Domain.AiJob", b =>
+                {
+                    b.HasOne("Dictatia.Api.Identity.Domain.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Dictatia.Api.Recordings.Domain.PrivateNote", null)
+                        .WithMany()
                         .HasForeignKey("PrivateNoteId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();

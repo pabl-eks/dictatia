@@ -6,6 +6,7 @@ using Dictatia.Api.Contacts.Api;
 using Dictatia.Api.Activities.Api;
 using Dictatia.Api.Commitments.Api;
 using Dictatia.Api.Recordings.Api;
+using Dictatia.Api.AIProcessing.Api;
 using Microsoft.OpenApi;
 using Microsoft.AspNetCore.HttpOverrides;
 using System.Globalization;
@@ -112,6 +113,7 @@ builder.Services.AddOpenApi("v1", options =>
 
             foreach (var operation in operations.Values)
             {
+                var aiJobOperation = path.StartsWith("/api/v1/ai-jobs", StringComparison.Ordinal);
                 var customerOrReference = path.StartsWith("/api/v1/customers", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/activities", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/commercial-groups", StringComparison.Ordinal) ||
@@ -121,7 +123,9 @@ builder.Services.AddOpenApi("v1", options =>
                                            path == "/api/v1/users/active" ||
                                            path == "/api/v1/reference/countries";
                 var customerDelete = path == "/api/v1/customers/{customerId}" && operation.OperationId == "deleteCustomer";
-                var scheme = customerDelete
+                var scheme = aiJobOperation
+                    ? "cookieAuth"
+                    : customerDelete
                     ? "cookieAuth"
                     : customerOrReference
                     ? null
@@ -179,6 +183,14 @@ builder.Services.AddOpenApi("v1", options =>
             AddResponseHeader(operation, "200", "Location", "uri-reference");
             AddResponseHeader(operation, "201", "Location", "uri-reference");
             AddEtag(operation, "200", "201");
+        }
+
+        if (FindOperation(document, "createAiJob") is { } createAiJobOperation)
+        {
+            AddParameter(createAiJobOperation, "X-CSRF-TOKEN", ParameterLocation.Header, true, JsonSchemaType.String, minLength: 1);
+            AddParameter(createAiJobOperation, "Idempotency-Key", ParameterLocation.Header, true, JsonSchemaType.String, minLength: 16, maxLength: 128);
+            AddResponseHeader(createAiJobOperation, "200", "Location", "uri-reference");
+            AddResponseHeader(createAiJobOperation, "202", "Location", "uri-reference");
         }
 
         if (FindOperation(document, "generateActivitySummary") is { } activitySummaryOperation)
@@ -447,7 +459,7 @@ builder.Services.AddOpenApi("v1", options =>
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
         }
 
-        foreach (var operationId in new[] { "listPrivateNotes", "createPrivateNote", "getPrivateNote", "updatePrivateNote", "deletePrivateNote", "uploadPrivateNoteAudio", "downloadPrivateNoteAudio", "deletePrivateNoteAudio" })
+        foreach (var operationId in new[] { "listPrivateNotes", "createPrivateNote", "getPrivateNote", "updatePrivateNote", "deletePrivateNote", "uploadPrivateNoteAudio", "downloadPrivateNoteAudio", "deletePrivateNoteAudio", "listAiJobs", "createAiJob", "getAiJob" })
         {
             if (FindOperation(document, operationId) is { } operation)
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
@@ -655,6 +667,41 @@ builder.Services.AddOpenApi("v1", options =>
             }
         }
 
+        if (document.Components is { Schemas: { } aiJobSchemas })
+        {
+            if (aiJobSchemas.TryGetValue("AiJobCreateRequest", out var requestComponent) &&
+                requestComponent is OpenApiSchema requestSchema && requestSchema.Properties is { } requestProperties)
+            {
+                requestSchema.AdditionalPropertiesAllowed = false;
+                requestSchema.Required = new HashSet<string>(["privateNoteId", "clipIds"], StringComparer.Ordinal);
+                if (requestProperties.TryGetValue("clipIds", out var clipIdsComponent) && clipIdsComponent is OpenApiSchema clipIdsSchema)
+                {
+                    clipIdsSchema.MinItems = 1;
+                    clipIdsSchema.MaxItems = 12;
+                    clipIdsSchema.UniqueItems = true;
+                }
+            }
+
+            if (aiJobSchemas.TryGetValue("AiJobResponse", out var responseComponent) &&
+                responseComponent is OpenApiSchema responseSchema && responseSchema.Properties is { } responseProperties)
+            {
+                responseSchema.AdditionalPropertiesAllowed = false;
+                responseSchema.Required = new HashSet<string>(
+                    ["id", "privateNoteId", "sourceClipIds", "status", "createdAtUtc", "updatedAtUtc"], StringComparer.Ordinal);
+                if (responseProperties.TryGetValue("status", out var statusComponent) && statusComponent is OpenApiSchema statusSchema)
+                {
+                    statusSchema.Type = JsonSchemaType.String;
+                    statusSchema.Enum = [JsonValue.Create("PENDING")!];
+                }
+                if (responseProperties.TryGetValue("sourceClipIds", out var sourceClipIdsComponent) && sourceClipIdsComponent is OpenApiSchema sourceClipIdsSchema)
+                {
+                    sourceClipIdsSchema.MinItems = 1;
+                    sourceClipIdsSchema.MaxItems = 12;
+                    sourceClipIdsSchema.UniqueItems = true;
+                }
+            }
+        }
+
         if (document.Components is { Schemas: { } problemSchemas } &&
             problemSchemas.TryGetValue("ProblemDetails", out var problemComponent) && problemComponent is OpenApiSchema problemDetails)
         {
@@ -801,6 +848,7 @@ app.MapActivityEndpoints();
 app.MapActivitySummaryEndpoints();
 app.MapCommitmentEndpoints();
 app.MapPrivateNoteEndpoints();
+app.MapAiJobEndpoints();
 
 if (app.Environment.IsEnvironment("Testing"))
 {

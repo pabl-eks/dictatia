@@ -1,0 +1,79 @@
+using Dictatia.Api.Identity.Infrastructure;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore.Migrations.Operations;
+using Xunit;
+
+namespace Dictatia.UnitTests;
+
+public sealed class AiJobMigrationModelTests
+{
+    private const string AiJobsMigrationId = "20261101121500_AiJobs";
+
+    [Fact]
+    public void Migration_is_discovered_and_its_target_matches_the_snapshot_and_current_model()
+    {
+        var options = new DbContextOptionsBuilder<DictatiaDbContext>()
+            .UseNpgsql(
+                "Host=localhost;Database=none;Username=x;Password=x",
+                postgres => postgres.MigrationsHistoryTable("__EFMigrationsHistory", "dictatia"))
+            .Options;
+        using var db = new DictatiaDbContext(options);
+
+        Assert.Contains(AiJobsMigrationId, db.Database.GetMigrations());
+
+        var migrationsAssembly = db.GetService<IMigrationsAssembly>();
+        var migrationType = migrationsAssembly.Migrations[AiJobsMigrationId];
+        var migration = (Migration)Activator.CreateInstance(migrationType)!;
+        var initializer = db.GetService<IModelRuntimeInitializer>();
+        var snapshotModel = initializer.Initialize(migrationsAssembly.ModelSnapshot!.Model, designTime: true).GetRelationalModel();
+        var migrationTargetModel = initializer.Initialize(migration.TargetModel, designTime: true).GetRelationalModel();
+        var currentModel = db.GetService<IDesignTimeModel>().Model.GetRelationalModel();
+        var differ = db.GetService<IMigrationsModelDiffer>();
+
+        Assert.Empty(differ.GetDifferences(snapshotModel, migrationTargetModel));
+        Assert.Empty(differ.GetDifferences(snapshotModel, currentModel));
+        Assert.Contains(migrationTargetModel.Tables, table => table.Name == "AIJobs" && table.Schema == "dictatia");
+    }
+
+    [Fact]
+    public void Migration_up_operations_only_create_the_ai_jobs_table_and_indexes()
+    {
+        var options = new DbContextOptionsBuilder<DictatiaDbContext>()
+            .UseNpgsql("Host=localhost;Database=none;Username=x;Password=x")
+            .Options;
+        using var db = new DictatiaDbContext(options);
+        var migrationType = db.GetService<IMigrationsAssembly>().Migrations[AiJobsMigrationId];
+        var migration = (Migration)Activator.CreateInstance(migrationType)!;
+
+        Assert.Contains(migration.UpOperations, operation => operation is CreateTableOperation
+        {
+            Name: "AIJobs",
+            Schema: "dictatia"
+        });
+        Assert.Equal(3, migration.UpOperations.Count(operation => operation is CreateIndexOperation
+        {
+            Table: "AIJobs",
+            Schema: "dictatia"
+        }));
+        Assert.All(migration.UpOperations, operation =>
+        {
+            if (operation is CreateTableOperation createTable)
+            {
+                Assert.Equal("AIJobs", createTable.Name);
+                Assert.Equal("dictatia", createTable.Schema);
+            }
+            else if (operation is CreateIndexOperation createIndex)
+            {
+                Assert.Equal("AIJobs", createIndex.Table);
+                Assert.Equal("dictatia", createIndex.Schema);
+            }
+            else
+            {
+                Assert.Fail($"Unexpected migration operation {operation.GetType().Name}.");
+            }
+        });
+    }
+}

@@ -74,7 +74,7 @@ Avoid binding business entities to EF Core types, HTTP request DTOs or provider-
 | Activities | Planned/completed visits, calls, emails, meetings and messages, timeline | Customers, Contacts contracts |
 | Commitments | Actions and completion state | Activities contracts |
 | Recordings | `PrivateNote` aggregate, private audio metadata and storage lifecycle | Customers application contract |
-| AI Processing (planned) | Jobs, owner-private transcripts/proposals, bounded intent interpretation and provider adapters | Recordings, Customers, Activities and Commitments application contracts |
+| AI Processing (MVP-010 Slice 1) | Owner-private job persistence and create/read/list API; later slices add workers and derived results | Recordings application contract for source ownership and clip selection |
 | Calendar/Maps | Read models and scheduling views | Activities and Customers contracts |
 
 **Module rules:**
@@ -382,10 +382,12 @@ V1 may introduce signed webhooks with event IDs, retry policy, delivery logs and
 
 ## 8. Voice and AI processing
 
-The following is the approved **planned** MVP flow; MVP-010 through MVP-012.4
-are not yet runtime features. Recordings continues to own private notes and
-clips. AI Processing owns persisted jobs and private outputs, while the CRM
-modules remain authoritative for shared business records.
+The following is the approved MVP flow, delivered incrementally. MVP-009 owns
+private notes and clips. MVP-010 Slice 1 now persists owner-private jobs and
+implements their create/read/list API; worker processing, providers and
+results remain planned for later slices. AI Processing owns jobs and private
+outputs, while the CRM modules remain authoritative for shared business
+records.
 
 ```mermaid
 sequenceDiagram
@@ -399,7 +401,7 @@ sequenceDiagram
   A->>S: Store private audio
   A-->>C: 201 private note with clip IDs
   C->>A: Create job (owner-private note + ordered clip IDs)
-  A->>A: Validate owner and persist QUEUED job
+  A->>A: Validate owner and persist PENDING job
   A-->>C: 202 + Location
   W->>A: Claim durable job
   W->>S: Read authorized source through Recordings boundary
@@ -426,7 +428,7 @@ and have no AI-processing dependency.
 ### AI boundaries
 
 - `ITranscriptionService` and `IVisitExtractionService` are meaningful provider interfaces; avoid a single universal `IAIProvider` abstraction that hides incompatible capabilities.
-- MVP-010 uses deterministic fake providers, PostgreSQL job state, lease/heartbeat, restart recovery and versioned recoverable output. Identify exact private source clips, keep source provenance, fence expired leases and limit safe retries. The API-hosted worker may process an authorized persisted job after the initiating user's session ends; it rechecks active membership and source ownership before processing but does not impersonate the user or obtain a delegated token. External reads/retries still require current active membership and owner authorization. App-only technical integration credentials have no owner identity and cannot access these jobs.
+- MVP-010 Slice 1 persists exact owner-private source clip UUIDs and a source fingerprint, validates the active owner through Recordings, and exposes only create/read/list operations. Later MVP-010 slices add deterministic fake providers, PostgreSQL leases, heartbeat, restart recovery and versioned partial results. The API-hosted worker may process an authorized persisted job after the initiating user's session ends; it rechecks active membership and source ownership before processing but does not impersonate the user or obtain a delegated token. External reads/retries still require current active membership and owner authorization. App-only technical integration credentials have no owner identity and cannot access these jobs.
 - MVP-011 adds one approved real provider with server-held installation credentials and basic rate, time, concurrency and cost bounds. Provider selection is not a dependency of MVP-010.
 - Model output is **untrusted input**: schema-validate, limit lengths, normalize enums, verify referenced customer/contact IDs against authorized data, and treat quoted speech as data rather than instructions.
 - MVP-012/012.1 persist owner-private proposals separately from confirmed records. A proposal may contain an existing or new Customer, visit/Activity, summary and associated Commitments, with corrections, discards, evidence and versioned state. Resolve essential ambiguity once and preserve edits after failures. A small application coordinator reuses owning-module rules, reauthorizes references and atomically writes all selected CRM records and the confirmation result in one PostgreSQL transaction with version/idempotency protection. Existing independent `CreateAsync` transactions cannot simply be chained to claim atomicity. No generic workflow or dynamic-form engine is needed.

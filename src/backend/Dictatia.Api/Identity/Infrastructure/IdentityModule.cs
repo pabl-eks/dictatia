@@ -143,6 +143,9 @@ public static class IdentityModule
         services.AddScoped<Dictatia.Api.Customers.Application.ICustomerCommitmentReferenceChecker, Dictatia.Api.Commitments.Application.CommitmentReferenceChecker>();
         services.AddScoped<Dictatia.Api.Customers.Application.ICustomerPrivateNoteReferenceChecker, Dictatia.Api.Recordings.Application.PrivateNoteReferenceChecker>();
         services.AddScoped<Dictatia.Api.Recordings.Application.PrivateNoteService>();
+        services.AddScoped<Dictatia.Api.Recordings.Application.IPrivateNoteJobSource>(serviceProvider =>
+            serviceProvider.GetRequiredService<Dictatia.Api.Recordings.Application.PrivateNoteService>());
+        services.AddScoped<Dictatia.Api.AIProcessing.Application.AiJobService>();
         services.AddSingleton<Dictatia.Api.Recordings.Application.IPrivateNoteAudioStorage, Dictatia.Api.Recordings.Application.PrivateNoteAudioStorage>();
         services.Configure<Dictatia.Api.Recordings.Application.PrivateNoteAudioConversionOptions>(configuration.GetSection(Dictatia.Api.Recordings.Application.PrivateNoteAudioConversionOptions.SectionName));
         services.AddSingleton<Dictatia.Api.Recordings.Application.IPrivateNoteAudioConverter, Dictatia.Api.Recordings.Application.FfmpegPrivateNoteAudioConverter>();

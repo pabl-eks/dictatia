@@ -1,0 +1,177 @@
+# MVP-010 - Persistent AI Jobs with Fake Providers
+
+**Status:** MVP-010 `IN_PROGRESS`; Slice 1 `DONE`; Slices 2–4 `PENDING`  
+**Scope:** MVP-010 only  
+**Depends on:** MVP-009 and MVP-009.1 (`DONE`)  
+**Owner module:** AI Processing; private audio ownership and source access remain in Recordings  
+**Date:** 2026-11-01
+
+## Objective and approved scope
+
+Add durable owner-private jobs for processing selected audio clips from a
+`PrivateNote`. MVP-010 uses PostgreSQL, an API-hosted worker, lease recovery,
+small transcription and extraction ports, deterministic fake providers,
+versioned private results, bounded retries and owner authorization. All
+processing uses the exact source clip identifiers selected when the job was
+created. The first slice implements only job persistence and the private API;
+it does not process audio.
+
+## Architectural and security decisions
+
+- `AIJob` owns job state, source references, idempotency metadata and derived
+  results. Recordings remains authoritative for notes, clip ownership and
+  storage. AI Processing obtains source metadata or streams only through a
+  narrow Recordings application contract; it never receives storage keys or
+  copies audio files.
+- A job records its authenticated owner, private note, ordered clip UUIDs and
+  a deterministic source fingerprint. The server derives the owner from the
+  active authenticated session and validates the note and every requested
+  clip before inserting the job. A note deletion cascades to its jobs and
+  private results. A deleted clip is never silently replaced.
+- External job operations require an active user session and owner match.
+  App-only integration Bearer credentials have no owner identity and cannot
+  access jobs. Cookie-authenticated writes require CSRF protection.
+- Creation uses an owner-scoped `Idempotency-Key` and order-sensitive request
+  fingerprint. Identical concurrent requests converge on one job; reuse with
+  a different note or clip sequence conflicts. Idempotency metadata expires after
+  seven days and does not contain audio or transcript content.
+- Status values are `PENDING`, `PROCESSING`, `COMPLETED` and `FAILED`.
+  Slice 1 can return only `PENDING`. API contracts expose only operations
+  implemented by the current slice; retry is added in Slice 4.
+- Worker claims use a PostgreSQL lease and fencing generation. Automatic
+  processing is bounded to three attempts per cycle. Manual retries are for
+  recoverable failures only, are idempotent and subject to abuse controls; an
+  arbitrary one-retry limit is not imposed. Missing source clips are
+  non-retryable.
+- Partial outputs are versioned JSONB on the job row, with completed clip IDs
+  and incremental writes guarded by the current fencing generation. No
+  separate transcript table, message broker, worker service or generic plugin
+  framework is introduced.
+
+## Slices and acceptance criteria
+
+### Slice 1 - Persistence and private API (`DONE`)
+
+**Scope:** AIJob model, additive EF Core migration, OpenAPI contract for the
+implemented operations, idempotent creation, owner-private detail and list,
+active membership, note and clip validation, and authorization tests.
+
+**API:** `POST /api/v1/ai-jobs`, `GET /api/v1/ai-jobs/{jobId}` and
+`GET /api/v1/ai-jobs`. The collection accepts bounded pagination; list order is
+`CreatedAtUtc` descending then job UUID descending. Creation accepts a note ID
+and a nonempty unique selection of its audio clip UUIDs; the server validates
+that every clip belongs to the note and preserves the exact submitted order in
+the job and both fingerprints. Reordering the same clips changes the request
+fingerprint. Creation returns `202 Accepted`; an identical idempotent replay
+returns the existing job. Missing or foreign notes/clips use generic not-found
+behavior.
+
+**Acceptance:** an active owner can create and retrieve a `PENDING` job; no
+audio bytes or storage keys are stored in the job; identical retries produce
+one row; a changed payload with the same key conflicts; foreign owners,
+inactive sessions and app-only Bearer callers cannot access another user's
+job; list pagination is bounded and stable; the OpenAPI contract matches the
+three runtime operations.
+
+**Tests:** domain validation and order-sensitive fingerprints; OpenAPI contract
+operation/security/schema checks; PostgreSQL integration tests for creation,
+idempotency, invalid source selection, owner isolation, inactive membership,
+app-only Bearer denial, CSRF and pagination.
+
+**Risks:** source selection can race with a note edit or clip deletion. Resolve
+it while holding the parent note lock in the same PostgreSQL transaction as job
+creation. The note foreign key cascades job deletion. A single deleted clip is
+reported unavailable by the future worker and is never substituted.
+
+**Exclusions:** worker, providers, processing, transcript/result payload,
+retry endpoint, proposals, CRM writes and UI.
+
+**Review and verification:** Human approval recorded on 2026-11-01. Release
+build passed with zero warnings; 120 unit tests, 17 contract tests and five
+AI Jobs PostgreSQL/Testcontainers integration tests passed. Format verification,
+OpenAPI contract/runtime checks and `git diff --check` passed. Final review
+corrections preserve submitted clip order in persisted IDs and both fingerprints,
+and add migration target metadata matching the EF model and snapshot with no
+pending differences.
+
+### Slice 2 - Worker and basic fake processing (`PENDING`)
+
+**Scope:** API-hosted `BackgroundService`, PostgreSQL claim/lease and fencing,
+restart recovery, narrow transcription/extraction interfaces, deterministic
+fake providers and a basic persisted result.
+
+**Acceptance:** a job completes without a paid service; a process restart
+recovers an expired lease; concurrent workers claim distinct jobs; an expired
+worker cannot overwrite a successor; fake output is deterministic and private.
+
+**Tests:** worker unit tests, Testcontainers lease/concurrency tests and
+integration tests that recreate the API host while retaining PostgreSQL.
+
+**Risks:** multiple API replicas run the worker. PostgreSQL locking and a
+small per-instance concurrency bound prevent duplicate claims and unbounded
+work. Provider exceptions must be mapped to safe codes and must not log
+private content.
+
+**Exclusions:** real providers, external queues and partial multi-clip
+recovery.
+
+### Slice 3 - Ordered multi-clip processing and partial results (`PENDING`)
+
+**Scope:** process exact clips in the order selected by the user, persist provenance and each
+completed transcript incrementally, validate versioned structured output,
+resume valid progress after restart and enforce output-size limits.
+
+**Acceptance:** each result identifies its source clip; submitted ordering is preserved;
+completed clip output survives a later clip failure and restart; invalid or
+oversized extraction output cannot be marked complete; no clip is duplicated
+or substituted.
+
+**Tests:** multi-clip unit and integration cases for order, partial failure,
+restart, schema validation, maximum result size, deleted clips and stale
+fencing generations.
+
+**Risks:** JSONB output can grow beyond reasonable database limits. Enforce
+bounded transcript and extraction sizes before persistence.
+
+**Exclusions:** proposals, confirmation and any CRM mutation.
+
+### Slice 4 - Automatic/manual retries and security closure (`PENDING`)
+
+**Scope:** classify recoverable and terminal failures, cap automatic attempts
+at three per cycle, add owner-authorized idempotent retry, handle source and
+membership deletion, apply abuse controls and complete security/concurrency
+validation.
+
+**Acceptance:** transient errors retry only within the limit; manual retry
+works only for recoverable failed jobs and does not enqueue duplicates;
+deleted clips fail without substitution; deleting a note removes its jobs and
+private results; inactive owners are not processed; stale workers cannot write
+after deletion or lease loss; no job path mutates CRM data.
+
+**Tests:** failure classification, retry/idempotency, abuse limits, source
+deletion races, membership deactivation, parallel API/worker execution,
+cross-owner access and safe-log assertions.
+
+**Risks:** repeated user-triggered retries can amplify work. Scope retries to
+the owner and job, require distinct idempotency keys per retry operation,
+enforce existing API rate controls and never exceed three automatic attempts
+per cycle.
+
+**Exclusions:** advanced backoff, cancellation, separate worker deployment,
+real providers, editable proposals, CRM confirmation, conversational UI and
+new recording features.
+
+## Global acceptance and release checks
+
+- OpenAPI is reviewed before endpoint implementation and contains no
+  unimplemented paths.
+- Active membership, owner authorization, CSRF, idempotency and safe error
+  behavior are tested at every applicable boundary.
+- PostgreSQL/Testcontainers tests cover migrations, concurrency and restart
+  recovery; no test uses real audio, personal data or a paid provider.
+- No raw audio, transcripts, storage keys, credentials or provider exception
+  messages appear in logs.
+- No business record is created or changed by AI Processing.
+- The implementation remains in the existing API project and modular monolith.
+- Slice 1 stops for human review. Slice 2 requires separate approval after
+  that review.

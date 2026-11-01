@@ -645,6 +645,53 @@ public sealed class OpenApiContractTests
         Assert.DoesNotContain("null", SequenceType(Mapping(mergePatchProperties, "assignedUserId")));
     }
 
+    [Fact]
+    public void Mvp010_slice_one_contract_exposes_only_owner_private_job_create_read_and_list()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var schemas = Mapping(Mapping(document, "components"), "schemas");
+        var collection = Mapping(paths, "/api/v1/ai-jobs");
+        var detail = Mapping(paths, "/api/v1/ai-jobs/{jobId}");
+        var list = Mapping(collection, "get");
+        var create = Mapping(collection, "post");
+        var get = Mapping(detail, "get");
+
+        Assert.Equal("listAiJobs", Scalar(list, "operationId"));
+        Assert.Equal("createAiJob", Scalar(create, "operationId"));
+        Assert.Equal("getAiJob", Scalar(get, "operationId"));
+        Assert.DoesNotContain(paths.Children.Keys, key => key.ToString().Contains("/api/v1/ai-jobs/{jobId}/retry", StringComparison.Ordinal));
+
+        foreach (var operation in new[] { list, create, get })
+        {
+            var security = Sequence(operation, "security");
+            Assert.Single(security.Children);
+            var requirement = Assert.IsType<YamlMappingNode>(security.Children.Single());
+            Assert.Contains(requirement.Children.Keys, key => key.ToString() == "cookieAuth");
+            Assert.DoesNotContain(requirement.Children.Keys, key => key.ToString() == "bearerAuth");
+        }
+
+        var createParameters = Sequence(create, "parameters");
+        Assert.Contains(createParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CsrfHeader");
+        Assert.Contains(createParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/AiJobIdempotencyKey");
+        Assert.Contains("exactly the order supplied in clipIds", Scalar(create, "description"), StringComparison.Ordinal);
+        Assert.Contains("Reordering the clips with the same key conflicts", Scalar(create, "description"), StringComparison.Ordinal);
+        var createResponses = Mapping(create, "responses");
+        Assert.Contains(createResponses.Children.Keys, key => key.ToString() == "202");
+        Assert.Contains(createResponses.Children.Keys, key => key.ToString() == "200");
+
+        var request = Mapping(schemas, "AiJobCreateRequest");
+        Assert.Contains("privateNoteId", Sequence(request, "required").Children.Select(node => node.ToString()));
+        Assert.Contains("clipIds", Sequence(request, "required").Children.Select(node => node.ToString()));
+        var clipIds = Mapping(Mapping(request, "properties"), "clipIds");
+        Assert.Equal("1", Scalar(clipIds, "minItems"));
+        Assert.Equal("12", Scalar(clipIds, "maxItems"));
+        Assert.Equal("true", Scalar(clipIds, "uniqueItems"));
+        Assert.Contains("preserves this exact order", Scalar(clipIds, "description"), StringComparison.Ordinal);
+        Assert.Equal(["PENDING"], Sequence(Mapping(schemas, "AiJobStatus"), "enum").Children.Select(node => node.ToString()));
+        Assert.DoesNotContain("ownerUserId", Mapping(Mapping(schemas, "AiJobResponse"), "properties").Children.Keys.Select(key => key.ToString()), StringComparer.Ordinal);
+    }
+
     private static YamlMappingNode LoadContract()
     {
         var root = FindRepositoryRoot();

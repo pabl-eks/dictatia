@@ -57,6 +57,8 @@ tags:
     description: Shared commitments and follow-ups
   - name: PrivateNotes
     description: Owner-private notes and associated validated audio clips
+  - name: AIJobs
+    description: Owner-private asynchronous processing jobs
   - name: Reference
     description: Authenticated reference data used by the application
 paths:
@@ -2086,6 +2088,135 @@ paths:
         '503':
           $ref: '#/components/responses/PrivateNoteStorageFailure'
 
+  /api/v1/ai-jobs:
+    get:
+      operationId: listAiJobs
+      tags: [AIJobs]
+      summary: List the authenticated owner's AI jobs
+      description: >-
+        Implemented MVP-010 Slice 1 operation. Returns a bounded page of jobs
+        owned by the active authenticated user, ordered by createdAtUtc
+        descending and job UUID descending. App-only integration Bearer
+        credentials cannot access private jobs.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: A deterministic owner-scoped page of AI jobs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiJobListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    post:
+      operationId: createAiJob
+      tags: [AIJobs]
+      summary: Create an owner-private AI job for selected note clips
+      description: >-
+        Implemented MVP-010 Slice 1 operation. The active user's owner-private
+        note and every selected clip are validated by Recordings. Clip IDs are
+        unique and the server stores them in exactly the order supplied in
+        clipIds. Reordering the same clips changes the idempotency fingerprint.
+        The request stores only source references;
+        it does not copy audio or start processing in this slice. Creation is
+        idempotent for seven days, scoped to the owner and order-sensitive
+        request. Reordering the clips with the same key conflicts, as does a
+        different note or clip selection.
+        Cookie authentication and X-CSRF-TOKEN are required. App-only
+        integration credentials are not supported.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/AiJobIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiJobCreateRequest'
+      responses:
+        '202':
+          description: The owner-private job was created in PENDING state.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiJobResponse'
+        '200':
+          description: The existing job was replayed for an identical idempotent request.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiJobResponse'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/AiJobConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/ai-jobs/{jobId}:
+    get:
+      operationId: getAiJob
+      tags: [AIJobs]
+      summary: Get an owner-private AI job
+      description: >-
+        Implemented MVP-010 Slice 1 operation. Returns the job only to its
+        active authenticated owner. Missing and cross-owner IDs have the same
+        not-found behavior. App-only integration Bearer credentials cannot
+        access private jobs.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AiJobId'
+      responses:
+        '200':
+          description: The owner-private AI job.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiJobResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /api/v1/ai/activity-summary:
     post:
       operationId: generateActivitySummary
@@ -3016,6 +3147,15 @@ components:
         type: string
         minLength: 16
         maxLength: 128
+    AiJobIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated key scoped to the authenticated owner and explicitly ordered AI job source selection. Reordering the clips with the same key conflicts. Retained for seven days; no audio or transcript content is stored in idempotency metadata.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
     CommercialGroupIdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -3099,6 +3239,13 @@ components:
       in: path
       required: true
       description: Stable identifier of a clip belonging to the owner-authorized note.
+      schema:
+        type: string
+        format: uuid
+    AiJobId:
+      name: jobId
+      in: path
+      required: true
       schema:
         type: string
         format: uuid
@@ -3486,6 +3633,12 @@ components:
             $ref: '#/components/schemas/ProblemDetails'
     PrivateNoteConflict:
       description: Private-note conflict. Stable codes include idempotency_conflict, private_note_empty, private_note_audio_exists, private_note_multiple_audio_clips, private_note_clip_limit_exceeded, private_note_audio_aggregate_limit_exceeded and customer_has_private_notes; no owner or storage details are disclosed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    AiJobConflict:
+      description: AI job creation conflicts with an unexpired idempotency key used for a different ordered source selection.
       content:
         application/problem+json:
           schema:
@@ -3912,6 +4065,77 @@ components:
             format: binary
             maxLength: 26214400
           description: Repeated audio parts; each is limited to 25 MiB and 10 minutes, and the final note is limited to 60 aggregate minutes and 200 MiB. Actual container and duration metadata are validated server-side. WebM/Opus accepts .webm and .weba filenames and audio/webm MIME parameters such as codecs=opus.
+    AiJobCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [privateNoteId, clipIds]
+      properties:
+        privateNoteId:
+          type: string
+          format: uuid
+        clipIds:
+          type: array
+          minItems: 1
+          maxItems: 12
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+          description: Selected clip IDs belonging to privateNoteId. The server preserves this exact order in the job and both source and request fingerprints.
+    AiJobStatus:
+      type: string
+      enum: [PENDING]
+      description: Slice 1 creates jobs in PENDING state. Later slices add only states implemented by their runtime.
+    AiJobResponse:
+      type: object
+      additionalProperties: false
+      required: [id, privateNoteId, sourceClipIds, status, createdAtUtc, updatedAtUtc]
+      properties:
+        id:
+          type: string
+          format: uuid
+        privateNoteId:
+          type: string
+          format: uuid
+        sourceClipIds:
+          type: array
+          minItems: 1
+          maxItems: 12
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+          description: Exact source clips in the order supplied during creation. No storage key or audio bytes are returned.
+        status:
+          $ref: '#/components/schemas/AiJobStatus'
+        createdAtUtc:
+          type: string
+          format: date-time
+        updatedAtUtc:
+          type: string
+          format: date-time
+    AiJobListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AiJobResponse'
+        page:
+          type: integer
+          format: int32
+          minimum: 1
+        pageSize:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          format: int32
+          minimum: 0
     PrivateNoteAudioUploadRequest:
       type: object
       additionalProperties: false

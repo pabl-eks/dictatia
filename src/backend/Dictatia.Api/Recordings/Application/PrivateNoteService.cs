@@ -34,7 +34,7 @@ public sealed class PrivateNoteService(
     IPrivateNoteAudioStorage audioStorage,
     IPrivateNoteAudioConverter audioConverter,
     IOptions<PrivateNoteAudioOptions> audioOptions,
-    ILogger<PrivateNoteService> logger)
+    ILogger<PrivateNoteService> logger) : IPrivateNoteJobSource
 {
     private const int MaxTextLength = 20_000;
     private const string CreateOperation = "private-note.create";
@@ -280,6 +280,32 @@ public sealed class PrivateNoteService(
     }
 
     public Task<PrivateNote?> GetAsync(Guid ownerUserId, Guid noteId, CancellationToken cancellationToken) => NotesForOwner(ownerUserId).SingleOrDefaultAsync(note => note.Id == noteId, cancellationToken);
+
+    public async Task<PrivateNoteJobSource?> ResolveJobSourceAsync(
+        Guid ownerUserId,
+        Guid privateNoteId,
+        IReadOnlyCollection<Guid> selectedClipIds,
+        CancellationToken cancellationToken)
+    {
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Resolving an AI job source requires the caller's database transaction.");
+
+        var note = await db.PrivateNotes.FromSqlInterpolated(
+                $"SELECT * FROM \"dictatia\".\"PrivateNotes\" WHERE \"Id\" = {privateNoteId} AND \"OwnerUserId\" = {ownerUserId} FOR UPDATE")
+            .SingleOrDefaultAsync(cancellationToken);
+        if (note is null) return null;
+
+        await LoadAudioClipsAsync(note, cancellationToken);
+        var requestedClipIds = selectedClipIds.ToArray();
+        if (requestedClipIds.Length is < 1 or > 12 ||
+            requestedClipIds.Distinct().Count() != requestedClipIds.Length)
+            return null;
+
+        var availableClipIds = note.AudioClips.Select(clip => clip.Id).ToHashSet();
+        if (requestedClipIds.Any(clipId => !availableClipIds.Contains(clipId))) return null;
+
+        return new PrivateNoteJobSource(note.Id, requestedClipIds);
+    }
 
     public async Task<PrivateNoteMutationResult> UpdateAsync(Guid ownerUserId, Guid noteId, JsonObject patch, string? ifMatch, CancellationToken cancellationToken)
     {
