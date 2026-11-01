@@ -343,10 +343,10 @@ human approval and GitHub merge completed PR #17 at `c0d52fc`. Multiple
 independent audio clips remain outside this increment and are planned as
 MVP-009.1.
 
-#### MVP-009.1 Multiple Audio Clips (READY; Slice 3 implemented)
+#### MVP-009.1 Multiple Audio Clips (DONE)
 
-MVP-009.1 is `READY`; Slices 1-3 implement the approved persistence, API and
-frontend editor while release review remains pending. It keeps `PrivateNote` owner-private and introduces a bounded
+MVP-009.1 is `DONE`: Slices 1-3 implement the approved persistence, API and
+frontend editor, and Slice 4 release acceptance is complete. It keeps `PrivateNote` owner-private and introduces a bounded
 `PrivateNoteAudioClip` collection with stable UUIDs. The approved defaults are
 12 clips per note, 60 aggregate minutes and 200 MiB aggregate audio, while
 retaining the MVP-009 10-minute/25-MiB per-clip limits. New clips and explicit
@@ -356,9 +356,9 @@ must never choose a clip implicitly; ambiguous legacy operations return the
 documented `private_note_multiple_audio_clips` conflict.
 
 Dictatia remains in development with no production installations or historical
-customer data. Implementation therefore plans an additive EF Core schema
-evolution and may recreate development databases; it does not require a
-production backfill, compatibility window or historical filename recovery.
+customer data. MVP-009.1 used an additive EF Core schema evolution; development
+databases may be recreated and no production backfill, compatibility window or
+historical filename recovery was required.
 
 ### M5. Map and calendar
 - Map customers with valid coordinates, cluster if necessary; allow filtering visits by date and opening the activity/customer card.

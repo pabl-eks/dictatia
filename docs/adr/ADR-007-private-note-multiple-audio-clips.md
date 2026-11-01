@@ -1,6 +1,6 @@
 # ADR-007: Multiple Audio Clips for Private Notes
 
-- **Status:** Accepted; MVP-009.1 Slices 1-3 implemented; release review remains
+- **Status:** Accepted and implemented; MVP-009.1 is `DONE` as of 2026-11-01
 - **Date:** 2026-10-25
 
 ## Context
@@ -118,10 +118,9 @@ application-level cleanup protocol. Legacy clients must handle an explicit
 conflict when a single-audio operation becomes ambiguous. Future transcription
 or per-clip collaboration can use stable clip UUIDs but is outside MVP-009.1.
 
-Slices 1-3 have added the child migration, repeated-file API, multipart Save,
-nested clip download and multi-clip frontend editor with the approved
-concurrency, idempotency and storage boundaries. The documented automated
-hardening is complete; human review, clean-host Docker/FFmpeg smoke and manual
-browser MediaRecorder verification remain. This ADR does not mark MVP-009.1
-`DONE` or authorize the next increment.
+Slices 1-3 added the child migration, repeated-file API, multipart Save, nested
+clip download and multi-clip frontend editor with the approved concurrency,
+idempotency and storage boundaries. Automated hardening, the Docker/FFmpeg
+smoke and the user-confirmed manual browser review were accepted on 2026-11-01.
+MVP-009.1 is `DONE`; this closure does not authorize the next increment.
 

@@ -321,7 +321,7 @@ and concurrency rules.
 
 ### MVP-009.1 — Multiple Audio Clips
 
-- **Status:** READY — Slices 1-3 implemented; release review remains
+- **Status:** DONE — Slices 1-4 accepted; human review recorded 2026-11-01
 - **Plan:** [MVP-009.1 - Multiple Audio Clips](MVP-009.1-MULTIPLE-AUDIO-CLIPS.md).
 - **Value:** Let one private note retain a bounded set of independently
   playable visit recordings without weakening owner privacy or Save/Cancel.
@@ -339,10 +339,10 @@ and concurrency rules.
 - **Dependencies:** MVP-009 (`DONE`).
 - **Acceptance:** The nine functional and architectural decisions are
   approved. Slices 1-3 provide the runtime, migration and frontend editor;
-  the recorded automated hardening is complete. Human review, a clean-host
-  Docker/FFmpeg smoke and manual browser MediaRecorder verification remain
-  before acceptance. Development databases may be recreated; no production
-  backfill or historical filename recovery is in scope.
+  automated hardening, Docker/FFmpeg smoke and manual browser MediaRecorder
+  verification passed. Human acceptance was recorded 2026-11-01. Development
+  databases may be recreated; no production backfill or historical filename
+  recovery is in scope.
 
 ### MVP-010 — Persistent AI jobs with fake providers
 
@@ -352,7 +352,7 @@ and concurrency rules.
 - **Excludes:** Real provider, advanced backoff/cancellation/cleanup and separate worker.
 - **Security/tests:** Owner-private recording jobs require an authenticated user and owner/active-membership authorization at creation and on subsequent reads/retries; the internal worker rechecks active owner and source before processing persisted work without a live user session, impersonation or delegated token. Current app-only integration credentials cannot access private recording jobs, so `ai.jobs.read`/`ai.jobs.create` must not be exposed to them without a separately approved user-bound identity. Bound concurrency, sanitize errors and fence workers whose leases have expired. Test restart/recovery, deactivated owner, safe limited retries, idempotency, late-worker completion, timeout/failure, private-source deletion, adversarial transcripts and manual fallback.
 - **Acceptance/demo:** An owner can recover a versioned result after interruption and restart of a fake-provider job; a stale worker cannot overwrite its successor, a retry does not duplicate results, and no business record is written.
-- **Dependencies:** MVP-009 (`DONE`) and the implemented multi-clip source boundary in MVP-009.1; close MVP-009.1 release review first. Provider/model selection is not required.
+- **Dependencies:** MVP-009 and MVP-009.1 (`DONE`), including the implemented multi-clip source boundary. Provider/model selection is not required.
 - **Commit:** `feat(ai): add persistent processing jobs`
 
 ### MVP-011 — First real AI adapter
@@ -528,3 +528,4 @@ and concurrency rules.
 | 2026-10-25 | Human approval finalized MVP-009.1 architecture and the staged OpenAPI contract. The increment moved to `READY`; development-stage schema evolution may recreate databases, and no production backfill or historical filename recovery is required. |
 | 2026-10-25 | Implemented MVP-009.1 Slice 2 API: repeated-file create, parent-ETag multipart Save, bounded aggregate validation, actor/resource-scoped idempotency, nested owner-authorized clip downloads and legacy ambiguity conflicts. The multi-clip frontend and release review remain pending; MVP-009.1 stays `READY`. |
 | 2026-10-25 | Implemented MVP-009.1 Slice 3 PWA editor: multiple local uploads and sequential recordings, per-clip playback/download, deferred deletion with Undo, multipart Save/Cancel, bounded limit feedback, retry-safe ETag/idempotency handling and navigation/cache regressions. Slice 4 release review remains pending; MVP-009.1 stays `READY`. |
+| 2026-11-01 | Docker/FFmpeg smoke passed with two WebM clips, original-byte verification, MP3 conversion/probe, private-storage denial, temporary-file cleanup and persistence after API restart/recreation. Human review confirmed the browser MediaRecorder, multi-clip editing, persistence, privacy and recovery checks. MVP-009.1 moved to `DONE`; no subsequent increment is authorized automatically. |

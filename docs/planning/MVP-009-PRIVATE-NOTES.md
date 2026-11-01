@@ -383,7 +383,7 @@ product decisions:
   safe across restart/restore without becoming a new worker subsystem.
 
 Slice 1 and Slice 2 runtime endpoints, migrations, storage and frontend surface
-plus Slice 3 hardening are implemented. MVP-009.1 is a separate `READY`
+plus Slice 3 hardening are implemented. MVP-009.1 is a separate `DONE`
 follow-up for multiple independent audio clips and is not part of this release.
 MVP-010 durable AI jobs,
 MVP-011 provider integration and MVP-012 draft confirmation remain future

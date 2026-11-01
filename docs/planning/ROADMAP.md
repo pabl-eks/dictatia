@@ -49,7 +49,7 @@ The governing product boundaries remain in [SPECS.md](../../SPECS.md), and techn
 
 ```text
 Completed CRM foundation: MVP-001..009
-  -> MVP-009.1 release review -> MVP-010 fake-provider jobs
+  -> MVP-009.1 DONE -> MVP-010 fake-provider jobs
       -> MVP-011 approved real provider -> MVP-012 reviewed confirmation
           -> MVP-012.1 customer resolution and optional creation
   -> MVP-012.2 bounded structured text queries (CRM reads + intent interpretation)
@@ -123,18 +123,19 @@ authorized automatically. Final decisions set 10-minute/25-MiB actual-media vali
 MP3/WAV/M4A/WebM-Opus support, owner-editable Customer association, owner-scoped
 idempotency and restrictive Customer deletion. App-only technical Bearer
 credentials remain denied; a future Bearer request must carry a verifiable user
-identity. Multiple independent audio clips remain outside MVP-009 and are
-recorded as `READY` MVP-009.1. MVP-010 persistent AI jobs, MVP-011 provider
-integration and MVP-012 draft confirmation remain sequenced after MVP-009 and
-are not implicitly authorized.
+identity. Multiple independent audio clips were delivered in MVP-009.1 and
+accepted as `DONE` on 2026-11-01. MVP-010 persistent AI jobs, MVP-011 provider
+integration and MVP-012 draft confirmation remain sequenced after MVP-009.1;
+their implementation still requires separate authorization.
 
-MVP-009.1 - Multiple Audio Clips is `READY`; its approved baseline is
+MVP-009.1 - Multiple Audio Clips is `DONE`; its approved baseline is
 `docs/planning/MVP-009.1-MULTIPLE-AUDIO-CLIPS.md` and its staged authoritative
 OpenAPI contract. The increment adds bounded independent clips under the
 existing owner-private `PrivateNote` aggregate, parent-ETag Save/Cancel
 semantics, legacy endpoint compatibility and nested playback/download. Its
 runtime endpoints, migration and multi-clip frontend editor are implemented in
-Slices 1-3; the documented release review and human acceptance remain pending.
+Slices 1-3; automated release checks, Docker/FFmpeg smoke and user-confirmed
+manual browser review completed on 2026-11-01.
 Because Dictatia is still in
 development, database recreation is allowed and no production backfill or
 historical filename recovery is required.

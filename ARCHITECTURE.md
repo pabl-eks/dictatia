@@ -300,11 +300,12 @@ persisted-audio deletion into the owner ETag-protected PATCH (`removeAudio: true
 committing PostgreSQL metadata before best-effort physical cleanup; failed
 cleanup is handled by the existing bounded reconciliation path and never
 restores API-visible audio. Human review approved the implementation and PR #17
-merged it at `c0d52fc`; MVP-009 is `DONE`. Multiple independent audio clips are
-deferred to `READY` MVP-009.1 and are not part of this increment.
+merged it at `c0d52fc`; MVP-009 is `DONE`. Multiple independent audio clips
+were delivered by MVP-009.1, which is now `DONE`, and are not part of this
+increment.
 
-MVP-009.1 is `READY`; Slices 1-3 implement the approved persistence, API and
-frontend editor while release review remains pending. Recordings remains the owner of the `PrivateNote` aggregate and
+MVP-009.1 is `DONE`; Slices 1-3 implement the approved persistence, API and
+frontend editor, and Slice 4 release acceptance is complete. Recordings remains the owner of the `PrivateNote` aggregate and
 the `PrivateNoteAudioClip` child table. Parent-ETag multipart Save/Cancel
 semantics and the existing private-volume, validation, conversion and
 reconciliation boundaries remain authoritative. Clip metadata is embedded in
