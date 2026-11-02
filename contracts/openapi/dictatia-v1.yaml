@@ -4112,8 +4112,11 @@ components:
         result:
           oneOf:
             - $ref: '#/components/schemas/AiJobResult'
+            - $ref: '#/components/schemas/AiJobMultiClipResult'
             - type: 'null'
-          description: Versioned private output, present after successful processing.
+          description: >-
+            Owner-private versioned output. A multi-clip result may contain
+            validated partial transcriptions while the job is processing.
         createdAtUtc:
           type: string
           format: date-time
@@ -4123,6 +4126,7 @@ components:
     AiJobResult:
       type: object
       additionalProperties: false
+      description: Version 1 single-result payload retained for existing jobs.
       required: [schemaVersion, source, status, transcript, extraction, providers]
       properties:
         schemaVersion:
@@ -4173,6 +4177,102 @@ components:
               type: string
             extractionModel:
               type: string
+    AiJobMultiClipResult:
+      type: object
+      additionalProperties: false
+      description: >-
+        Version 2 ordered, incrementally persisted multi-clip result. Configurable
+        UTF-8 defaults are 65536 bytes per transcript, 524288 bytes total
+        transcripts, 65536 bytes for extraction and 1048576 bytes for the full
+        persisted JSON document.
+      required: [schemaVersion, source, status, transcriptions, extraction]
+      properties:
+        schemaVersion:
+          type: integer
+          enum: [2]
+        source:
+          $ref: '#/components/schemas/AiJobMultiClipSource'
+        status:
+          type: string
+          enum: [PARTIAL, COMPLETED]
+        transcriptions:
+          type: array
+          minItems: 1
+          maxItems: 12
+          description: Completed clip transcriptions in source order; this is a prefix until all clips are complete. Each transcript and the aggregate are bounded by configured UTF-8 byte limits.
+          items:
+            $ref: '#/components/schemas/AiJobClipTranscript'
+        extraction:
+          oneOf:
+            - $ref: '#/components/schemas/AiJobStructuredExtraction'
+            - type: 'null'
+          description: Present only after all source clips have valid transcriptions.
+    AiJobMultiClipSource:
+      type: object
+      additionalProperties: false
+      required: [privateNoteId, clipIds, sourceFingerprint]
+      properties:
+        privateNoteId:
+          type: string
+          format: uuid
+        clipIds:
+          type: array
+          minItems: 1
+          maxItems: 12
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+          description: Exact source clip order selected by the owner.
+        sourceFingerprint:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: Order-sensitive SHA-256 fingerprint of the original source selection.
+    AiJobClipTranscript:
+      type: object
+      additionalProperties: false
+      required: [clipId, transcript, transcriptionProvider, transcriptionModel]
+      properties:
+        clipId:
+          type: string
+          format: uuid
+        transcript:
+          type: string
+          description: UTF-8 encoded size is bounded by the configured per-clip limit.
+        transcriptionProvider:
+          type: string
+          minLength: 1
+          maxLength: 128
+        transcriptionModel:
+          type: string
+          minLength: 1
+          maxLength: 128
+    AiJobStructuredExtraction:
+      type: object
+      additionalProperties: false
+      description: Strict version 1 simulated extraction schema; the encoded extraction size is bounded by configuration.
+      required: [schemaVersion, summary, keyPoints, provider, model]
+      properties:
+        schemaVersion:
+          type: integer
+          enum: [1]
+        summary:
+          type: string
+          minLength: 1
+        keyPoints:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            minLength: 1
+        provider:
+          type: string
+          minLength: 1
+          maxLength: 128
+        model:
+          type: string
+          minLength: 1
+          maxLength: 128
     AiJobListResponse:
       type: object
       additionalProperties: false

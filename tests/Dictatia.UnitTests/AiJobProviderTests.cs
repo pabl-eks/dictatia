@@ -10,7 +10,7 @@ public sealed class AiJobProviderTests
     {
         var transcriptionProvider = new FakeAiTranscriptionProvider();
         var extractionProvider = new FakeAiExtractionProvider();
-        var source = new AiTranscriptionRequest(Guid.NewGuid(), [Guid.NewGuid(), Guid.NewGuid()]);
+        var source = new AiTranscriptionRequest(Guid.NewGuid(), Guid.NewGuid());
 
         var firstTranscription = await transcriptionProvider.TranscribeAsync(source, CancellationToken.None);
         var secondTranscription = await transcriptionProvider.TranscribeAsync(source, CancellationToken.None);
@@ -21,7 +21,7 @@ public sealed class AiJobProviderTests
 
         Assert.Equal(firstTranscription, secondTranscription);
         Assert.Equal(firstExtraction, secondExtraction);
-        Assert.Equal("Deterministic simulated transcription.", firstTranscription.Transcript);
+        Assert.Contains(source.ClipId.ToString("D"), firstTranscription.Transcript, StringComparison.Ordinal);
         Assert.Equal("Deterministic simulated extraction.", firstExtraction.Summary);
         Assert.Equal("fake", firstTranscription.Provider);
         Assert.Equal("deterministic-v1", firstTranscription.Model);

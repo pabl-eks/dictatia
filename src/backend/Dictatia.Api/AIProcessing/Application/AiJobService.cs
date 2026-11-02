@@ -59,7 +59,8 @@ public sealed class AiJobService(
             if (existing?.ReleaseExpiredIdempotencyKey(now) == true)
                 await db.SaveChangesAsync(cancellationToken);
 
-            var sourceFingerprint = Fingerprint(source.PrivateNoteId, source.OrderedClipIds);
+            var sourceFingerprint = AiJobSourceFingerprint.ToCanonicalHex(
+                Fingerprint(source.PrivateNoteId, source.OrderedClipIds));
             var job = new AiJob(
                 ownerUserId,
                 source.PrivateNoteId,

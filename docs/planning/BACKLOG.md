@@ -346,7 +346,7 @@ and concurrency rules.
 
 ### MVP-010 — Persistent AI jobs with fake providers
 
-- **Status:** PLANNED
+- **Status:** IN_PROGRESS
 - **Value:** The asynchronous workflow works without paid services.
 - **Scope:** Job create/status/retry contract, PostgreSQL states and transitions, lease/heartbeat, restart recovery, in-process worker, narrow transcription/extraction ports, deterministic fake providers and versioned, recoverable output. Identify the exact owner-private note and ordered clip IDs used as source; preserve provenance without requiring clip concatenation.
 - **Excludes:** Real provider, advanced backoff/cancellation/cleanup and separate worker.

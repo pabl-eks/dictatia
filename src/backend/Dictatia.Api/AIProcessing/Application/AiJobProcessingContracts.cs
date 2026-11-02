@@ -1,6 +1,6 @@
 namespace Dictatia.Api.AIProcessing.Application;
 
-public sealed record AiTranscriptionRequest(Guid PrivateNoteId, IReadOnlyList<Guid> OrderedClipIds);
+public sealed record AiTranscriptionRequest(Guid PrivateNoteId, Guid ClipId);
 public sealed record AiTranscriptionOutput(string Transcript, string Provider, string Model);
 
 public interface IAiTranscriptionProvider
@@ -20,6 +20,21 @@ public sealed record AiJobResultSource(Guid PrivateNoteId, IReadOnlyList<Guid> C
 public sealed record AiJobResultExtraction(string Summary, IReadOnlyList<string> KeyPoints);
 public sealed record AiJobResultProviders(string TranscriptionProvider, string TranscriptionModel, string ExtractionProvider, string ExtractionModel);
 
+public sealed record AiJobMultiClipSource(Guid PrivateNoteId, IReadOnlyList<Guid> ClipIds, string SourceFingerprint);
+public sealed record AiJobClipTranscript(Guid ClipId, string Transcript, string TranscriptionProvider, string TranscriptionModel);
+public sealed record AiJobStructuredExtraction(
+    int SchemaVersion,
+    string Summary,
+    IReadOnlyList<string> KeyPoints,
+    string Provider,
+    string Model);
+public sealed record AiJobMultiClipResult(
+    int SchemaVersion,
+    AiJobMultiClipSource Source,
+    string Status,
+    IReadOnlyList<AiJobClipTranscript> Transcriptions,
+    AiJobStructuredExtraction? Extraction);
+
 public sealed record AiJobResult(
     int SchemaVersion,
     AiJobResultSource Source,
@@ -33,6 +48,7 @@ public sealed record AiJobLease(
     Guid OwnerUserId,
     Guid PrivateNoteId,
     IReadOnlyList<Guid> OrderedClipIds,
+    string SourceFingerprint,
     Guid WorkerId,
     long Generation,
     DateTime ExpiresAtUtc);

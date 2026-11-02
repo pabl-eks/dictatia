@@ -6,7 +6,7 @@ public sealed class FakeAiTranscriptionProvider : IAiTranscriptionProvider
     {
         cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult(new AiTranscriptionOutput(
-            "Deterministic simulated transcription.",
+            $"Deterministic simulated transcription for clip {request.ClipId:D}.",
             "fake",
             "deterministic-v1"));
     }

@@ -1,6 +1,6 @@
 # MVP-010 - Persistent AI Jobs with Fake Providers
 
-**Status:** MVP-010 `IN_PROGRESS`; Slices 1–2 `DONE`; Slices 3–4 `PENDING`
+**Status:** MVP-010 `IN_PROGRESS`; Slices 1–3 `DONE`; Slice 4 `PENDING`
 **Scope:** MVP-010 only  
 **Depends on:** MVP-009 and MVP-009.1 (`DONE`)  
 **Owner module:** AI Processing; private audio ownership and source access remain in Recordings  
@@ -131,7 +131,7 @@ being reclaimed. Slice 4 owns retry and backoff policy and should test provider
 exceptions, host cancellation and transient PostgreSQL failures where they can
 be reproduced deterministically. Result-size limits belong to Slice 3.
 
-### Slice 3 - Ordered multi-clip processing and partial results (`PENDING`)
+### Slice 3 - Ordered multi-clip processing and partial results (`DONE`)
 
 **Scope:** process exact clips in the order selected by the user, persist provenance and each
 completed transcript incrementally, validate versioned structured output,
@@ -149,6 +149,21 @@ fencing generations.
 **Risks:** JSONB output can grow beyond reasonable database limits. Enforce
 bounded transcript and extraction sizes before persistence.
 
+**Configurable defaults:** 65,536 UTF-8 bytes per clip transcript, 524,288
+bytes across transcripts, 65,536 bytes for extraction and 1,048,576 bytes for
+the complete persisted JSON document. Configure these under
+`AIProcessing:ResultLimits` or through the corresponding `DICTATIA_AI_JOB_*`
+Compose variables.
+
+**Implementation and verification:** Human approval recorded on 2026-11-02.
+The Release build passed with zero warnings; 128 unit tests, 17 contract tests
+and 15 AI Jobs PostgreSQL/Testcontainers integration tests passed. Format
+verification, OpenAPI contract/runtime checks and `git diff --check` passed.
+New source SHA-256 fingerprints are canonical lowercase hexadecimal; the final
+compatibility correction preserves the existing idempotency fingerprint
+format and safely reads, recovers and returns historical uppercase source
+fingerprints without a data migration. No migration was needed.
+
 **Exclusions:** proposals, confirmation and any CRM mutation.
 
 ### Slice 4 - Automatic/manual retries and security closure (`PENDING`)
@@ -158,6 +173,15 @@ policy, cap automatic attempts at three per cycle, add owner-authorized
 idempotent retry, handle source and membership deletion, apply abuse controls,
 complete security/concurrency validation and add either simple lease renewal
 or an effective execution limit before MVP-010 closes.
+
+**Approved pending follow-ups:**
+
+- Add lease renewal or an effective execution limit so legitimate work does
+  not outlive its lease.
+- Define and test the retry and backoff policy.
+- Add deterministic recovery tests for transient PostgreSQL failures.
+- Complete the security and content-lifecycle closure, including source
+  deletion, membership deactivation, owner isolation and stale-worker fencing.
 
 **Acceptance:** transient errors retry only within the limit; manual retry
 works only for recoverable failed jobs and does not enqueue duplicates;

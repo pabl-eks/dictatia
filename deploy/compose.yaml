@@ -54,6 +54,10 @@ services:
       AI__ActivitySummaries__BaseUrl: ${DICTATIA_AI_ACTIVITY_SUMMARIES_BASE_URL:-https://api.openai.com/v1}
       AI__ActivitySummaries__Model: ${DICTATIA_AI_ACTIVITY_SUMMARIES_MODEL:-gpt-4.1-mini}
       AI__ActivitySummaries__ApiKey: ${DICTATIA_AI_ACTIVITY_SUMMARIES_API_KEY:-}
+      AIProcessing__ResultLimits__MaxTranscriptBytesPerClip: ${DICTATIA_AI_JOB_MAX_TRANSCRIPT_BYTES_PER_CLIP:-65536}
+      AIProcessing__ResultLimits__MaxTotalTranscriptBytes: ${DICTATIA_AI_JOB_MAX_TOTAL_TRANSCRIPT_BYTES:-524288}
+      AIProcessing__ResultLimits__MaxExtractionBytes: ${DICTATIA_AI_JOB_MAX_EXTRACTION_BYTES:-65536}
+      AIProcessing__ResultLimits__MaxPersistedResultBytes: ${DICTATIA_AI_JOB_MAX_RESULT_JSON_BYTES:-1048576}
       AI__ActivitySummaries__TimeoutSeconds: ${DICTATIA_AI_ACTIVITY_SUMMARIES_TIMEOUT_SECONDS:-30}
       AI__ActivitySummaries__MaxOutputTokens: ${DICTATIA_AI_ACTIVITY_SUMMARIES_MAX_OUTPUT_TOKENS:-600}
       AI__ActivitySummaries__MaxConcurrentRequests: ${DICTATIA_AI_ACTIVITY_SUMMARIES_MAX_CONCURRENT_REQUESTS:-2}

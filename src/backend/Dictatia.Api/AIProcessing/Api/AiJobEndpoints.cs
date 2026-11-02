@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Dictatia.Api.AIProcessing.Application;
 using Dictatia.Api.AIProcessing.Domain;
@@ -17,7 +18,7 @@ public sealed record AiJobResponse(
     string Status,
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc,
-    AiJobResult? Result);
+    JsonElement? Result);
 public sealed record AiJobListResponse(AiJobResponse[] Items, int Page, int PageSize, int Total);
 
 public static class AiJobEndpoints
@@ -148,7 +149,29 @@ public static class AiJobEndpoints
         job.Status,
         job.CreatedAtUtc,
         job.UpdatedAtUtc,
-        job.ResultJson is null ? null : JsonSerializer.Deserialize<AiJobResult>(job.ResultJson, JsonOptions));
+        ParseResult(job.ResultJson));
+
+    private static JsonElement? ParseResult(string? resultJson)
+    {
+        if (resultJson is null) return null;
+        using var document = JsonDocument.Parse(resultJson);
+        var result = document.RootElement;
+        if (result.ValueKind == JsonValueKind.Object &&
+            result.TryGetProperty("schemaVersion", out var schemaVersion) &&
+            schemaVersion.TryGetInt32(out var version) && version == 2 &&
+            JsonNode.Parse(resultJson) is JsonObject resultObject &&
+            resultObject["source"] is JsonObject sourceObject &&
+            sourceObject["sourceFingerprint"] is JsonValue fingerprintNode &&
+            fingerprintNode.TryGetValue<string>(out var fingerprint) &&
+            AiJobSourceFingerprint.IsValid(fingerprint))
+        {
+            sourceObject["sourceFingerprint"] = AiJobSourceFingerprint.ToCanonicalHex(fingerprint);
+            using var normalizedDocument = JsonDocument.Parse(resultObject.ToJsonString());
+            return normalizedDocument.RootElement.Clone();
+        }
+
+        return result.Clone();
+    }
 
     private static async Task<Guid?> AuthorizeAsync(
         HttpContext context,

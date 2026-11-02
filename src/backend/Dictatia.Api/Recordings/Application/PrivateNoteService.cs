@@ -346,12 +346,13 @@ public sealed class PrivateNoteService(
 
         var note = await db.PrivateNotes.FromSqlInterpolated(
                 $"SELECT * FROM \"dictatia\".\"PrivateNotes\" WHERE \"Id\" = {privateNoteId} AND \"OwnerUserId\" = {ownerUserId} FOR SHARE")
+            .AsNoTracking()
             .SingleOrDefaultAsync(cancellationToken);
         if (note is null) return false;
 
-        await LoadAudioClipsAsync(note, cancellationToken);
-        var availableClipIds = note.AudioClips.Select(clip => clip.Id).ToHashSet();
-        return requestedClipIds.All(availableClipIds.Contains);
+        var availableClipCount = await db.PrivateNoteAudioClips.AsNoTracking()
+            .CountAsync(clip => clip.PrivateNoteId == privateNoteId && requestedClipIds.Contains(clip.Id), cancellationToken);
+        return availableClipCount == requestedClipIds.Length;
     }
 
     public async Task<PrivateNoteMutationResult> UpdateAsync(Guid ownerUserId, Guid noteId, JsonObject patch, string? ifMatch, CancellationToken cancellationToken)

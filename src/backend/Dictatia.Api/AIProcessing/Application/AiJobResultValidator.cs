@@ -1,0 +1,177 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Dictatia.Api.AIProcessing.Infrastructure;
+using Microsoft.Extensions.Options;
+
+namespace Dictatia.Api.AIProcessing.Application;
+
+public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> options)
+{
+    private static readonly JsonSerializerOptions ResultJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+
+    private readonly AiJobResultLimitsOptions limits = options.Value;
+
+    public AiJobMultiClipResult CreateEmptyPartial(AiJobLease lease) => new(
+        2,
+        new AiJobMultiClipSource(
+            lease.PrivateNoteId,
+            lease.OrderedClipIds.ToArray(),
+            AiJobSourceFingerprint.ToCanonicalHex(lease.SourceFingerprint)),
+        "PARTIAL",
+        Array.Empty<AiJobClipTranscript>(),
+        null);
+
+    public bool TryReadPartial(string json, AiJobLease lease, out AiJobMultiClipResult? result)
+    {
+        result = null;
+        if (!FitsPersistedResult(json)) return false;
+
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<AiJobMultiClipResult>(json, ResultJsonOptions);
+            if (parsed is null || !IsValidPartial(parsed, lease, requireTranscription: true))
+                return false;
+
+            result = parsed with
+            {
+                Source = parsed.Source! with
+                {
+                    SourceFingerprint = AiJobSourceFingerprint.ToCanonicalHex(parsed.Source!.SourceFingerprint)
+                }
+            };
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    public bool TryAppendTranscription(
+        AiJobMultiClipResult current,
+        AiJobLease lease,
+        Guid clipId,
+        AiTranscriptionOutput? output,
+        out AiJobMultiClipResult? updated,
+        out string? serialized)
+    {
+        updated = null;
+        serialized = null;
+        if (!IsValidPartial(current, lease, requireTranscription: false) ||
+            current.Transcriptions.Count >= lease.OrderedClipIds.Count ||
+            lease.OrderedClipIds[current.Transcriptions.Count] != clipId ||
+            output is null || output.Transcript is null ||
+            !IsValidProviderMetadata(output.Provider) || !IsValidProviderMetadata(output.Model))
+            return false;
+
+        var transcriptBytes = Encoding.UTF8.GetByteCount(output.Transcript);
+        if (transcriptBytes > limits.MaxTranscriptBytesPerClip)
+            return false;
+
+        var totalTranscriptBytes = current.Transcriptions.Sum(item => Encoding.UTF8.GetByteCount(item.Transcript));
+        if (totalTranscriptBytes + transcriptBytes > limits.MaxTotalTranscriptBytes)
+            return false;
+
+        var candidate = current with
+        {
+            Status = "PARTIAL",
+            Transcriptions = current.Transcriptions
+                .Append(new AiJobClipTranscript(clipId, output.Transcript, output.Provider, output.Model))
+                .ToArray(),
+            Extraction = null
+        };
+        if (!TrySerializeWithinLimit(candidate, out serialized)) return false;
+
+        updated = candidate;
+        return true;
+    }
+
+    public bool TryComplete(
+        AiJobMultiClipResult current,
+        AiJobLease lease,
+        AiExtractionOutput? output,
+        out AiJobMultiClipResult? completed,
+        out string? serialized)
+    {
+        completed = null;
+        serialized = null;
+        if (!IsValidPartial(current, lease, requireTranscription: true) ||
+            current.Transcriptions.Count != lease.OrderedClipIds.Count ||
+            output is null || string.IsNullOrWhiteSpace(output.Summary) ||
+            output.KeyPoints is null || output.KeyPoints.Count > 50 ||
+            output.KeyPoints.Any(string.IsNullOrWhiteSpace) ||
+            !IsValidProviderMetadata(output.Provider) || !IsValidProviderMetadata(output.Model))
+            return false;
+
+        long extractionTextBytes = Encoding.UTF8.GetByteCount(output.Summary) +
+                                   Encoding.UTF8.GetByteCount(output.Provider) +
+                                   Encoding.UTF8.GetByteCount(output.Model) +
+                                   output.KeyPoints.Sum(point => Encoding.UTF8.GetByteCount(point));
+        if (extractionTextBytes > limits.MaxExtractionBytes) return false;
+
+        var extraction = new AiJobStructuredExtraction(
+            1,
+            output.Summary,
+            output.KeyPoints.ToArray(),
+            output.Provider,
+            output.Model);
+        if (Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(extraction, ResultJsonOptions)) > limits.MaxExtractionBytes)
+            return false;
+
+        var candidate = current with { Status = "COMPLETED", Extraction = extraction };
+        if (!TrySerializeWithinLimit(candidate, out serialized)) return false;
+
+        completed = candidate;
+        return true;
+    }
+
+    private bool IsValidPartial(AiJobMultiClipResult result, AiJobLease lease, bool requireTranscription)
+    {
+        if (result.SchemaVersion != 2 || result.Status != "PARTIAL" || result.Extraction is not null ||
+            result.Source is null || result.Source.PrivateNoteId != lease.PrivateNoteId ||
+            !AiJobSourceFingerprint.Matches(result.Source.SourceFingerprint, lease.SourceFingerprint) ||
+            result.Source.ClipIds is null ||
+            !result.Source.ClipIds.SequenceEqual(lease.OrderedClipIds) ||
+            result.Transcriptions is null || result.Transcriptions.Count > lease.OrderedClipIds.Count ||
+            (requireTranscription && result.Transcriptions.Count == 0))
+            return false;
+
+        if (result.Transcriptions.Any(item => item is null) ||
+            !lease.OrderedClipIds.Take(result.Transcriptions.Count)
+                .SequenceEqual(result.Transcriptions.Select(item => item.ClipId)))
+            return false;
+
+        long totalTranscriptBytes = 0;
+        foreach (var transcription in result.Transcriptions)
+        {
+            if (transcription.Transcript is null ||
+                !IsValidProviderMetadata(transcription.TranscriptionProvider) ||
+                !IsValidProviderMetadata(transcription.TranscriptionModel))
+                return false;
+
+            var transcriptBytes = Encoding.UTF8.GetByteCount(transcription.Transcript);
+            if (transcriptBytes > limits.MaxTranscriptBytesPerClip) return false;
+            totalTranscriptBytes += transcriptBytes;
+        }
+
+        return totalTranscriptBytes <= limits.MaxTotalTranscriptBytes;
+    }
+
+    private bool TrySerializeWithinLimit(AiJobMultiClipResult result, out string? serialized)
+    {
+        serialized = JsonSerializer.Serialize(result, ResultJsonOptions);
+        if (FitsPersistedResult(serialized)) return true;
+        serialized = null;
+        return false;
+    }
+
+    private bool FitsPersistedResult(string json) =>
+        Encoding.UTF8.GetByteCount(json) <= limits.MaxPersistedResultBytes;
+
+    private static bool IsValidProviderMetadata(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && value.Length <= 128 && Encoding.UTF8.GetByteCount(value) <= 512;
+}

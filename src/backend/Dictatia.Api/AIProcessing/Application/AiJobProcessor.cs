@@ -1,12 +1,11 @@
-using System.Text.Json;
 using Dictatia.Api.AIProcessing.Domain;
+using Dictatia.Api.AIProcessing.Infrastructure;
 using Dictatia.Api.Identity.Application;
 using Dictatia.Api.Identity.Infrastructure;
 using Dictatia.Api.Recordings.Application;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Options;
-using Dictatia.Api.AIProcessing.Infrastructure;
 
 namespace Dictatia.Api.AIProcessing.Application;
 
@@ -16,11 +15,10 @@ public sealed class AiJobProcessor(
     IPrivateNoteJobSource privateNoteJobSource,
     IAiTranscriptionProvider transcriptionProvider,
     IAiExtractionProvider extractionProvider,
+    AiJobResultValidator resultValidator,
     IOptions<AiJobWorkerOptions> options,
     ILogger<AiJobProcessor> logger)
 {
-    private static readonly JsonSerializerOptions ResultJsonOptions = new(JsonSerializerDefaults.Web);
-
     public async Task<bool> ProcessNextAsync(Guid workerId, CancellationToken cancellationToken)
     {
         var lease = await ClaimNextAsync(workerId, cancellationToken);
@@ -34,51 +32,91 @@ public sealed class AiJobProcessor(
             return true;
         }
 
-        AiTranscriptionOutput transcription;
+        var currentJob = await LoadCurrentJobAsync(lease, cancellationToken);
+        if (currentJob is null) return true;
+
+        var expectedJson = currentJob.ResultJson;
+        var progress = ReadProgress(expectedJson, lease);
+        if (progress is null)
+        {
+            await FailAsync(lease, cancellationToken);
+            return true;
+        }
+
+        while (progress.Transcriptions.Count < lease.OrderedClipIds.Count)
+        {
+            // Refresh progress and verify the lease with PostgreSQL time before each provider call.
+            currentJob = await LoadCurrentJobAsync(lease, cancellationToken);
+            if (currentJob is null) return true;
+            expectedJson = currentJob.ResultJson;
+            progress = ReadProgress(expectedJson, lease);
+            if (progress is null)
+            {
+                await FailAsync(lease, cancellationToken);
+                return true;
+            }
+
+            if (progress.Transcriptions.Count == lease.OrderedClipIds.Count) break;
+            var clipId = lease.OrderedClipIds[progress.Transcriptions.Count];
+
+            AiTranscriptionOutput transcription;
+            try
+            {
+                transcription = await transcriptionProvider.TranscribeAsync(
+                    new AiTranscriptionRequest(lease.PrivateNoteId, clipId), cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Leave the lease and the last committed prefix for recovery after expiry.
+                throw;
+            }
+            catch (Exception exception)
+            {
+                logger.LogWarning("AI job transcription failed. FailureType={FailureType}", exception.GetType().Name);
+                await FailAsync(lease, cancellationToken);
+                return true;
+            }
+
+            if (!resultValidator.TryAppendTranscription(
+                    progress, lease, clipId, transcription, out var updatedProgress, out var updatedJson))
+            {
+                logger.LogWarning("AI job transcription output rejected. FailureType=Validation");
+                await FailAsync(lease, cancellationToken);
+                return true;
+            }
+
+            if (!await PersistPartialAsync(lease, expectedJson, updatedJson!, cancellationToken)) return true;
+            progress = updatedProgress!;
+            expectedJson = updatedJson;
+        }
+
         AiExtractionOutput extraction;
         try
         {
-            transcription = await transcriptionProvider.TranscribeAsync(
-                new AiTranscriptionRequest(lease.PrivateNoteId, lease.OrderedClipIds), cancellationToken);
-            extraction = await extractionProvider.ExtractAsync(
-                new AiExtractionRequest(transcription.Transcript), cancellationToken);
+            var orderedTranscript = string.Join(
+                "\n\n",
+                progress.Transcriptions.Select(item => $"Clip {item.ClipId:D}\n{item.Transcript}"));
+            extraction = await extractionProvider.ExtractAsync(new AiExtractionRequest(orderedTranscript), cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // Leave the lease in PostgreSQL; another instance can recover it after expiration.
             throw;
         }
         catch (Exception exception)
         {
-            logger.LogWarning("AI job provider failed. FailureType={FailureType}", exception.GetType().Name);
+            logger.LogWarning("AI job extraction failed. FailureType={FailureType}", exception.GetType().Name);
             await FailAsync(lease, cancellationToken);
             return true;
         }
 
-        await using var resultTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        if (await memberships.GetForUserAsync(lease.OwnerUserId, cancellationToken) is null ||
-            !await privateNoteJobSource.LockJobSourceForResultAsync(
-                lease.OwnerUserId, lease.PrivateNoteId, lease.OrderedClipIds, cancellationToken))
+        if (!resultValidator.TryComplete(progress, lease, extraction, out var completed, out var completedJson))
         {
+            logger.LogWarning("AI job extraction output rejected. FailureType=Validation");
             await FailAsync(lease, cancellationToken);
-            await resultTransaction.CommitAsync(cancellationToken);
             return true;
         }
 
-        var result = new AiJobResult(
-            1,
-            new AiJobResultSource(lease.PrivateNoteId, lease.OrderedClipIds.ToArray()),
-            AiJobStatuses.Completed,
-            transcription.Transcript,
-            new AiJobResultExtraction(extraction.Summary, extraction.KeyPoints.ToArray()),
-            new AiJobResultProviders(
-                transcription.Provider,
-                transcription.Model,
-                extraction.Provider,
-                extraction.Model));
-
-        await CompleteAsync(lease, result, cancellationToken);
-        await resultTransaction.CommitAsync(cancellationToken);
+        await CompleteAsync(lease, expectedJson, completedJson!, cancellationToken);
         return true;
     }
 
@@ -108,7 +146,8 @@ public sealed class AiJobProcessor(
                     "UpdatedAtUtc" = clock_timestamp()
                 FROM candidate
                 WHERE job."Id" = candidate."Id"
-                RETURNING job."Id", job."OwnerUserId", job."PrivateNoteId", job."SourceClipIds", job."LeaseGeneration", job."LeaseExpiresAtUtc"
+                RETURNING job."Id", job."OwnerUserId", job."PrivateNoteId", job."SourceClipIds",
+                          job."SourceFingerprint", job."LeaseGeneration", job."LeaseExpiresAtUtc"
             )
             SELECT * FROM claimed
             """;
@@ -128,28 +167,88 @@ public sealed class AiJobProcessor(
                     reader.GetGuid(1),
                     reader.GetGuid(2),
                     reader.GetFieldValue<Guid[]>(3),
+                    reader.GetString(4),
                     workerId,
-                    reader.GetInt64(4),
-                    reader.GetDateTime(5));
+                    reader.GetInt64(5),
+                    reader.GetDateTime(6));
             }
         }
+
         await transaction.CommitAsync(cancellationToken);
         return lease;
     }
 
-    public async Task<bool> CompleteAsync(AiJobLease lease, AiJobResult result, CancellationToken cancellationToken)
+    private AiJobMultiClipResult? ReadProgress(string? json, AiJobLease lease)
     {
-        if (result.SchemaVersion != 1 ||
-            result.Status != AiJobStatuses.Completed ||
-            result.Source.PrivateNoteId != lease.PrivateNoteId ||
-            !result.Source.ClipIds.SequenceEqual(lease.OrderedClipIds))
-            throw new ArgumentException("The result does not match the claimed source.", nameof(result));
+        if (json is null) return resultValidator.CreateEmptyPartial(lease);
+        return resultValidator.TryReadPartial(json, lease, out var progress) ? progress : null;
+    }
 
-        var resultJson = JsonSerializer.Serialize(result, ResultJsonOptions);
+    private Task<AiJob?> LoadCurrentJobAsync(AiJobLease lease, CancellationToken cancellationToken) =>
+        db.AiJobs.FromSqlInterpolated($"""
+                SELECT * FROM "dictatia"."AIJobs"
+                WHERE "Id" = {lease.JobId}
+                  AND "OwnerUserId" = {lease.OwnerUserId}
+                  AND "Status" = {AiJobStatuses.Processing}
+                  AND "LeaseOwnerId" = {lease.WorkerId}
+                  AND "LeaseGeneration" = {lease.Generation}
+                  AND "LeaseExpiresAtUtc" > clock_timestamp()
+                """)
+            .AsNoTracking()
+            .SingleOrDefaultAsync(cancellationToken);
+
+    private async Task<bool> PersistPartialAsync(
+        AiJobLease lease,
+        string? expectedJson,
+        string updatedJson,
+        CancellationToken cancellationToken)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (await memberships.GetForUserAsync(lease.OwnerUserId, cancellationToken) is null ||
+            !await privateNoteJobSource.LockJobSourceForResultAsync(
+                lease.OwnerUserId, lease.PrivateNoteId, lease.OrderedClipIds, cancellationToken))
+        {
+            await FailAsync(lease, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return false;
+        }
+
         var updated = await db.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE "dictatia"."AIJobs"
+            SET "ResultJson" = {updatedJson}::jsonb,
+                "UpdatedAtUtc" = clock_timestamp()
+            WHERE "Id" = {lease.JobId}
+              AND "OwnerUserId" = {lease.OwnerUserId}
+              AND "Status" = {AiJobStatuses.Processing}
+              AND "LeaseOwnerId" = {lease.WorkerId}
+              AND "LeaseGeneration" = {lease.Generation}
+              AND "LeaseExpiresAtUtc" > clock_timestamp()
+              AND "ResultJson" IS NOT DISTINCT FROM {expectedJson}::jsonb
+            """, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return updated == 1;
+    }
+
+    private async Task CompleteAsync(
+        AiJobLease lease,
+        string? expectedJson,
+        string completedJson,
+        CancellationToken cancellationToken)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (await memberships.GetForUserAsync(lease.OwnerUserId, cancellationToken) is null ||
+            !await privateNoteJobSource.LockJobSourceForResultAsync(
+                lease.OwnerUserId, lease.PrivateNoteId, lease.OrderedClipIds, cancellationToken))
+        {
+            await FailAsync(lease, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
+
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE "dictatia"."AIJobs"
             SET "Status" = {AiJobStatuses.Completed},
-                "ResultJson" = {resultJson}::jsonb,
+                "ResultJson" = {completedJson}::jsonb,
                 "LeaseOwnerId" = NULL,
                 "LeaseExpiresAtUtc" = NULL,
                 "UpdatedAtUtc" = clock_timestamp()
@@ -159,13 +258,13 @@ public sealed class AiJobProcessor(
               AND "LeaseOwnerId" = {lease.WorkerId}
               AND "LeaseGeneration" = {lease.Generation}
               AND "LeaseExpiresAtUtc" > clock_timestamp()
+              AND "ResultJson" IS NOT DISTINCT FROM {expectedJson}::jsonb
             """, cancellationToken);
-        return updated == 1;
+        await transaction.CommitAsync(cancellationToken);
     }
 
-    public async Task<bool> FailAsync(AiJobLease lease, CancellationToken cancellationToken)
-    {
-        var updated = await db.Database.ExecuteSqlInterpolatedAsync($"""
+    private Task<int> FailAsync(AiJobLease lease, CancellationToken cancellationToken) =>
+        db.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE "dictatia"."AIJobs"
             SET "Status" = {AiJobStatuses.Failed},
                 "LeaseOwnerId" = NULL,
@@ -178,8 +277,6 @@ public sealed class AiJobProcessor(
               AND "LeaseGeneration" = {lease.Generation}
               AND "LeaseExpiresAtUtc" > clock_timestamp()
             """, cancellationToken);
-        return updated == 1;
-    }
 
     private static void AddParameter(System.Data.Common.DbCommand command, string name, object value)
     {

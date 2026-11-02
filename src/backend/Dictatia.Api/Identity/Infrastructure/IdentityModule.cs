@@ -147,6 +147,7 @@ public static class IdentityModule
             serviceProvider.GetRequiredService<Dictatia.Api.Recordings.Application.PrivateNoteService>());
         services.AddScoped<Dictatia.Api.AIProcessing.Application.AiJobService>();
         services.AddScoped<Dictatia.Api.AIProcessing.Application.AiJobProcessor>();
+        services.AddScoped<Dictatia.Api.AIProcessing.Application.AiJobResultValidator>();
         services.AddSingleton<Dictatia.Api.AIProcessing.Application.IAiTranscriptionProvider, Dictatia.Api.AIProcessing.Application.FakeAiTranscriptionProvider>();
         services.AddSingleton<Dictatia.Api.AIProcessing.Application.IAiExtractionProvider, Dictatia.Api.AIProcessing.Application.FakeAiExtractionProvider>();
         services.AddOptions<Dictatia.Api.AIProcessing.Infrastructure.AiJobWorkerOptions>()
@@ -155,6 +156,17 @@ public static class IdentityModule
                 "AI job worker polling must be between 10 and 60000 milliseconds.")
             .Validate(options => options.LeaseDurationSeconds is >= 1 and <= 86_400,
                 "AI job worker leases must be between 1 and 86400 seconds.")
+            .ValidateOnStart();
+        services.AddOptions<Dictatia.Api.AIProcessing.Infrastructure.AiJobResultLimitsOptions>()
+            .Bind(configuration.GetSection(Dictatia.Api.AIProcessing.Infrastructure.AiJobResultLimitsOptions.SectionName))
+            .Validate(options =>
+                    options.MaxTranscriptBytesPerClip is >= 1 and <= 1_048_576 &&
+                    options.MaxTotalTranscriptBytes >= options.MaxTranscriptBytesPerClip &&
+                    options.MaxTotalTranscriptBytes <= 4_194_304 &&
+                    options.MaxExtractionBytes is >= 1 and <= 1_048_576 &&
+                    options.MaxPersistedResultBytes is >= 1 and <= 8_388_608 &&
+                    options.MaxPersistedResultBytes >= options.MaxTotalTranscriptBytes + options.MaxExtractionBytes + 4_096,
+                "AI job result byte limits must be positive, bounded, and leave room for the configured transcript and extraction limits.")
             .ValidateOnStart();
         services.AddHostedService<Dictatia.Api.AIProcessing.Infrastructure.AiJobBackgroundService>();
         services.AddSingleton<Dictatia.Api.Recordings.Application.IPrivateNoteAudioStorage, Dictatia.Api.Recordings.Application.PrivateNoteAudioStorage>();

@@ -692,10 +692,24 @@ public sealed class OpenApiContractTests
         var responseProperties = Mapping(Mapping(schemas, "AiJobResponse"), "properties");
         Assert.DoesNotContain("ownerUserId", responseProperties.Children.Keys.Select(key => key.ToString()), StringComparer.Ordinal);
         Assert.Contains(responseProperties.Children.Keys, key => key.ToString() == "result");
+        var resultUnion = Sequence(Mapping(responseProperties, "result"), "oneOf");
+        Assert.Contains(resultUnion.Children, variant =>
+            Scalar(Assert.IsType<YamlMappingNode>(variant), "$ref") == "#/components/schemas/AiJobMultiClipResult");
         var resultProperties = Mapping(Mapping(schemas, "AiJobResult"), "properties");
         Assert.Contains("schemaVersion", resultProperties.Children.Keys.Select(key => key.ToString()));
         Assert.Contains("source", resultProperties.Children.Keys.Select(key => key.ToString()));
         Assert.DoesNotContain("storageKey", resultProperties.Children.Keys.Select(key => key.ToString()), StringComparer.OrdinalIgnoreCase);
+
+        var multiClipResult = Mapping(schemas, "AiJobMultiClipResult");
+        Assert.Equal("2", Sequence(Mapping(Mapping(multiClipResult, "properties"), "schemaVersion"), "enum")
+            .Children.Single().ToString());
+        var multiClipProperties = Mapping(multiClipResult, "properties");
+        Assert.Contains("transcriptions", multiClipProperties.Children.Keys.Select(key => key.ToString()));
+        var multiClipSourceProperties = Mapping(Mapping(schemas, "AiJobMultiClipSource"), "properties");
+        Assert.Contains("sourceFingerprint", multiClipSourceProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.Equal("^[a-f0-9]{64}$", Scalar(Mapping(multiClipSourceProperties, "sourceFingerprint"), "pattern"));
+        var extractionProperties = Mapping(Mapping(schemas, "AiJobStructuredExtraction"), "properties");
+        Assert.Contains("schemaVersion", extractionProperties.Children.Keys.Select(key => key.ToString()));
     }
 
     private static YamlMappingNode LoadContract()
