@@ -146,6 +146,17 @@ public static class IdentityModule
         services.AddScoped<Dictatia.Api.Recordings.Application.IPrivateNoteJobSource>(serviceProvider =>
             serviceProvider.GetRequiredService<Dictatia.Api.Recordings.Application.PrivateNoteService>());
         services.AddScoped<Dictatia.Api.AIProcessing.Application.AiJobService>();
+        services.AddScoped<Dictatia.Api.AIProcessing.Application.AiJobProcessor>();
+        services.AddSingleton<Dictatia.Api.AIProcessing.Application.IAiTranscriptionProvider, Dictatia.Api.AIProcessing.Application.FakeAiTranscriptionProvider>();
+        services.AddSingleton<Dictatia.Api.AIProcessing.Application.IAiExtractionProvider, Dictatia.Api.AIProcessing.Application.FakeAiExtractionProvider>();
+        services.AddOptions<Dictatia.Api.AIProcessing.Infrastructure.AiJobWorkerOptions>()
+            .Bind(configuration.GetSection(Dictatia.Api.AIProcessing.Infrastructure.AiJobWorkerOptions.SectionName))
+            .Validate(options => options.PollIntervalMilliseconds is >= 10 and <= 60_000,
+                "AI job worker polling must be between 10 and 60000 milliseconds.")
+            .Validate(options => options.LeaseDurationSeconds is >= 1 and <= 86_400,
+                "AI job worker leases must be between 1 and 86400 seconds.")
+            .ValidateOnStart();
+        services.AddHostedService<Dictatia.Api.AIProcessing.Infrastructure.AiJobBackgroundService>();
         services.AddSingleton<Dictatia.Api.Recordings.Application.IPrivateNoteAudioStorage, Dictatia.Api.Recordings.Application.PrivateNoteAudioStorage>();
         services.Configure<Dictatia.Api.Recordings.Application.PrivateNoteAudioConversionOptions>(configuration.GetSection(Dictatia.Api.Recordings.Application.PrivateNoteAudioConversionOptions.SectionName));
         services.AddSingleton<Dictatia.Api.Recordings.Application.IPrivateNoteAudioConverter, Dictatia.Api.Recordings.Application.FfmpegPrivateNoteAudioConverter>();

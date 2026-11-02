@@ -2,15 +2,18 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Dictatia.Api.AIProcessing.Application;
 using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Identity.Infrastructure;
 using Dictatia.Api.Recordings.Domain;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Xunit;
 
 namespace Dictatia.IntegrationTests;
@@ -178,7 +181,7 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
     }
 
     [Fact]
-    public async Task Creation_validates_csrf_sources_and_payload_and_runtime_openapi_exposes_only_slice_one_routes()
+    public async Task Creation_validates_csrf_sources_and_runtime_openapi_exposes_only_implemented_routes()
     {
         await postgres.ResetAsync();
         using var factory = CreateFactory();
@@ -212,17 +215,306 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         AssertCookieOnly(collection.GetProperty("get"));
         AssertCookieOnly(collection.GetProperty("post"));
         AssertCookieOnly(detail.GetProperty("get"));
+        var schemas = openApi.RootElement.GetProperty("components").GetProperty("schemas");
+        var responseSchema = schemas.GetProperty("AiJobResponse");
+        var statuses = responseSchema.GetProperty("properties").GetProperty("status").GetProperty("enum").EnumerateArray()
+            .Select(value => value.GetString()).ToArray();
+        Assert.Equal(["PENDING", "PROCESSING", "COMPLETED", "FAILED"], statuses.Select(status => status!));
+        Assert.True(schemas.GetProperty("AiJobResult").GetProperty("properties").TryGetProperty("source", out _));
     }
 
-    private WebApplicationFactory<Program> CreateFactory() => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+    [Fact]
+    public async Task Hosted_worker_completes_and_persists_a_private_result_without_crm_writes()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory(workerEnabled: true);
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 2);
+        var requestedOrder = new[] { clipIds[1], clipIds[0] };
+        var created = await CreateJobAsync(
+            owner, noteId, requestedOrder, await GetCsrfAsync(owner), "ai-job-worker-complete-key-01");
+        Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
+        var pending = (await created.Content.ReadFromJsonAsync<AiJobBody>())!;
+
+        var completed = await WaitForStatusAsync(owner, pending.Id, "COMPLETED");
+        Assert.NotNull(completed.Result);
+        Assert.Equal(1, completed.Result!.SchemaVersion);
+        Assert.Equal("COMPLETED", completed.Result.Status);
+        Assert.Equal(noteId, completed.Result.Source.PrivateNoteId);
+        Assert.Equal(requestedOrder, completed.Result.Source.ClipIds);
+        Assert.Equal("Deterministic simulated transcription.", completed.Result.Transcript);
+        Assert.Equal("Deterministic simulated extraction.", completed.Result.Extraction.Summary);
+        Assert.Equal("fake", completed.Result.Providers.TranscriptionProvider);
+        Assert.Equal("deterministic-v1", completed.Result.Providers.ExtractionModel);
+
+        var memberId = await CreateMemberAsync(factory, "ai-job-result-member@example.com");
+        using var member = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.NoContent, await LoginAsync(member, "ai-job-result-member@example.com"));
+        Assert.Equal(HttpStatusCode.NotFound, (await member.GetAsync($"/api/v1/ai-jobs/{pending.Id:D}")).StatusCode);
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        var persisted = await db.AiJobs.SingleAsync(job => job.Id == pending.Id);
+        Assert.Equal("COMPLETED", persisted.Status);
+        Assert.NotNull(persisted.ResultJson);
+        Assert.Null(persisted.LeaseOwnerId);
+        Assert.Null(persisted.LeaseExpiresAtUtc);
+        Assert.Equal(1, persisted.LeaseGeneration);
+        Assert.Equal(0, await db.Customers.CountAsync());
+        Assert.Equal(0, await db.Activities.CountAsync());
+        Assert.Equal(0, await db.Commitments.CountAsync());
+        Assert.NotEqual(ownerId, memberId);
+    }
+
+    [Fact]
+    public async Task Completed_result_survives_API_host_restart()
+    {
+        await postgres.ResetAsync();
+        Guid jobId;
+        using (var factory = CreateFactory(workerEnabled: true))
+        {
+            using var owner = factory.CreateClient();
+            var ownerId = await BootstrapAsync(factory, owner);
+            var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 1);
+            var created = await CreateJobAsync(
+                owner, noteId, clipIds, await GetCsrfAsync(owner), "ai-job-worker-restart-key-01");
+            Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
+            var pending = (await created.Content.ReadFromJsonAsync<AiJobBody>())!;
+            var completed = await WaitForStatusAsync(owner, pending.Id, "COMPLETED");
+            Assert.NotNull(completed.Result);
+            jobId = pending.Id;
+        }
+
+        using var restartedFactory = CreateFactory();
+        using var restartedOwner = restartedFactory.CreateClient();
+        Assert.Equal(HttpStatusCode.NoContent, await LoginAsync(restartedOwner, "ai-job-owner@example.com"));
+        var afterRestart = await restartedOwner.GetFromJsonAsync<AiJobBody>($"/api/v1/ai-jobs/{jobId:D}");
+        Assert.NotNull(afterRestart);
+        Assert.Equal("COMPLETED", afterRestart!.Status);
+        Assert.Equal("Deterministic simulated transcription.", afterRestart.Result!.Transcript);
+    }
+
+    [Fact]
+    public async Task New_API_host_recovers_a_lease_abandoned_during_shutdown()
+    {
+        await postgres.ResetAsync();
+        var blockingProvider = new BlockingTranscriptionProvider();
+        Guid jobId;
+        using (var firstFactory = CreateFactory(workerEnabled: true, configureServices: services =>
+               {
+                   services.RemoveAll<IAiTranscriptionProvider>();
+                   services.AddSingleton<IAiTranscriptionProvider>(blockingProvider);
+               }))
+        {
+            using var owner = firstFactory.CreateClient();
+            var ownerId = await BootstrapAsync(firstFactory, owner);
+            var (noteId, clipIds) = await SeedNoteAsync(firstFactory, ownerId, 1);
+            var created = await CreateJobAsync(
+                owner, noteId, clipIds, await GetCsrfAsync(owner), "ai-job-worker-abandoned-key-01");
+            Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
+            jobId = (await created.Content.ReadFromJsonAsync<AiJobBody>())!.Id;
+            await blockingProvider.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        using var restartedFactory = CreateFactory(workerEnabled: true);
+        using var restartedOwner = restartedFactory.CreateClient();
+        Assert.Equal(HttpStatusCode.NoContent, await LoginAsync(restartedOwner, "ai-job-owner@example.com"));
+        var recovered = await WaitForStatusAsync(restartedOwner, jobId, "COMPLETED");
+        Assert.NotNull(recovered.Result);
+
+        using var scope = restartedFactory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        var persisted = await db.AiJobs.SingleAsync(job => job.Id == jobId);
+        Assert.Equal(2, persisted.LeaseGeneration);
+    }
+
+    [Fact]
+    public async Task Concurrent_workers_do_not_claim_the_same_job()
+    {
+        await postgres.ResetAsync();
+        var blockingProvider = new BlockingTranscriptionProvider();
+        using var factory = CreateFactory(configureServices: services =>
+        {
+            services.RemoveAll<IAiTranscriptionProvider>();
+            services.AddSingleton<IAiTranscriptionProvider>(blockingProvider);
+        });
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 1);
+        var created = await CreateJobAsync(
+            owner, noteId, clipIds, await GetCsrfAsync(owner), "ai-job-worker-concurrency-key-01");
+        Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
+
+        await using var firstScope = factory.Services.CreateAsyncScope();
+        await using var secondScope = factory.Services.CreateAsyncScope();
+        var firstProcessor = firstScope.ServiceProvider.GetRequiredService<AiJobProcessor>();
+        var secondProcessor = secondScope.ServiceProvider.GetRequiredService<AiJobProcessor>();
+        var firstWorker = firstProcessor.ProcessNextAsync(Guid.NewGuid(), CancellationToken.None);
+        await blockingProvider.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var secondClaimed = await secondProcessor.ProcessNextAsync(Guid.NewGuid(), CancellationToken.None);
+        Assert.False(secondClaimed);
+        blockingProvider.Release.TrySetResult(true);
+        Assert.True(await firstWorker);
+        Assert.Equal(1, blockingProvider.CallCount);
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        Assert.Equal("COMPLETED", await db.AiJobs.Select(job => job.Status).SingleAsync());
+        Assert.Equal(1, await db.AiJobs.Select(job => job.LeaseGeneration).SingleAsync());
+    }
+
+    [Fact]
+    public async Task Expired_lease_is_reclaimed_and_obsolete_worker_cannot_write_result()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 1);
+        var created = await CreateJobAsync(
+            owner, noteId, clipIds, await GetCsrfAsync(owner), "ai-job-worker-fencing-key-01");
+        Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
+        var jobId = (await created.Content.ReadFromJsonAsync<AiJobBody>())!.Id;
+
+        await using var firstScope = factory.Services.CreateAsyncScope();
+        await using var recoveryScope = factory.Services.CreateAsyncScope();
+        var firstProcessor = firstScope.ServiceProvider.GetRequiredService<AiJobProcessor>();
+        var recoveryProcessor = recoveryScope.ServiceProvider.GetRequiredService<AiJobProcessor>();
+        var staleWorkerId = Guid.NewGuid();
+        var currentWorkerId = Guid.NewGuid();
+        var staleLease = await firstProcessor.ClaimNextAsync(staleWorkerId, CancellationToken.None);
+        Assert.NotNull(staleLease);
+
+        using (var dbScope = factory.Services.CreateScope())
+        {
+            var db = dbScope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "dictatia"."AIJobs"
+                SET "LeaseExpiresAtUtc" = clock_timestamp() - interval '1 second'
+                WHERE "Id" = {jobId}
+                """);
+        }
+
+        var recoveredLease = await recoveryProcessor.ClaimNextAsync(currentWorkerId, CancellationToken.None);
+        Assert.NotNull(recoveredLease);
+        Assert.Equal(staleLease!.Generation + 1, recoveredLease!.Generation);
+        Assert.Equal(jobId, recoveredLease.JobId);
+
+        var staleWrite = await firstProcessor.CompleteAsync(staleLease, CreateResult(staleLease), CancellationToken.None);
+        Assert.False(staleWrite);
+        var currentWrite = await recoveryProcessor.CompleteAsync(
+            recoveredLease, CreateResult(recoveredLease), CancellationToken.None);
+        Assert.True(currentWrite);
+
+        using var resultScope = factory.Services.CreateScope();
+        var resultDb = resultScope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        var persisted = await resultDb.AiJobs.SingleAsync(job => job.Id == jobId);
+        Assert.Equal("COMPLETED", persisted.Status);
+        Assert.Equal(recoveredLease.Generation, persisted.LeaseGeneration);
+        Assert.NotNull(persisted.ResultJson);
+    }
+
+    [Fact]
+    public async Task Worker_fails_a_job_when_its_owner_no_longer_has_active_membership()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 1);
+        var created = await CreateJobAsync(
+            owner, noteId, clipIds, await GetCsrfAsync(owner), "ai-job-worker-inactive-key-01");
+        Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
+        var jobId = (await created.Content.ReadFromJsonAsync<AiJobBody>())!.Id;
+        await DeactivateMembershipAsync(factory, ownerId);
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var processor = scope.ServiceProvider.GetRequiredService<AiJobProcessor>();
+        Assert.True(await processor.ProcessNextAsync(Guid.NewGuid(), CancellationToken.None));
+
+        var job = await scope.ServiceProvider.GetRequiredService<DictatiaDbContext>().AiJobs
+            .AsNoTracking().SingleAsync(item => item.Id == jobId);
+        Assert.Equal("FAILED", job.Status);
+        Assert.Null(job.ResultJson);
+        Assert.Null(job.LeaseOwnerId);
+    }
+
+    [Fact]
+    public async Task Worker_does_not_commit_a_result_after_its_selected_audio_source_is_deleted()
+    {
+        await postgres.ResetAsync();
+        var blockingProvider = new BlockingTranscriptionProvider();
+        using var factory = CreateFactory(configureServices: services =>
+        {
+            services.RemoveAll<IAiTranscriptionProvider>();
+            services.AddSingleton<IAiTranscriptionProvider>(blockingProvider);
+        });
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 1);
+        var created = await CreateJobAsync(
+            owner, noteId, clipIds, await GetCsrfAsync(owner), "ai-job-worker-source-delete-key-01");
+        Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
+        var jobId = (await created.Content.ReadFromJsonAsync<AiJobBody>())!.Id;
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var processor = scope.ServiceProvider.GetRequiredService<AiJobProcessor>();
+        var processing = processor.ProcessNextAsync(Guid.NewGuid(), CancellationToken.None);
+        await blockingProvider.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var noteResponse = await owner.GetAsync($"/api/v1/private-notes/{noteId:D}");
+        var etag = noteResponse.Headers.GetValues("ETag").Single();
+        using var deleteAudio = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/private-notes/{noteId:D}/audio");
+        deleteAudio.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(owner));
+        deleteAudio.Headers.Add("If-Match", etag);
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.SendAsync(deleteAudio)).StatusCode);
+
+        blockingProvider.Release.TrySetResult(true);
+        Assert.True(await processing);
+        var job = await scope.ServiceProvider.GetRequiredService<DictatiaDbContext>().AiJobs
+            .AsNoTracking().SingleAsync(item => item.Id == jobId);
+        Assert.Equal("FAILED", job.Status);
+        Assert.Null(job.ResultJson);
+    }
+
+    private WebApplicationFactory<Program> CreateFactory(
+        bool workerEnabled = false,
+        Action<IServiceCollection>? configureServices = null) => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
     {
         builder.UseEnvironment("Testing");
         builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:Postgres"] = postgres.Container.GetConnectionString(),
-            ["Database:ApplyMigrations"] = "true"
+            ["Database:ApplyMigrations"] = "true",
+            ["AIProcessing:Worker:Enabled"] = workerEnabled.ToString(),
+            ["AIProcessing:Worker:PollIntervalMilliseconds"] = "25",
+            ["AIProcessing:Worker:LeaseDurationSeconds"] = "2"
         }));
+        if (configureServices is not null) builder.ConfigureTestServices(configureServices);
     });
+
+    private static async Task<AiJobBody> WaitForStatusAsync(HttpClient client, Guid jobId, string expectedStatus)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            var job = await client.GetFromJsonAsync<AiJobBody>($"/api/v1/ai-jobs/{jobId:D}");
+            if (job?.Status == expectedStatus) return job;
+            await Task.Delay(50);
+        }
+
+        throw new TimeoutException($"AI job did not reach {expectedStatus} within the test timeout.");
+    }
+
+    private static AiJobResult CreateResult(AiJobLease lease) => new(
+        1,
+        new AiJobResultSource(lease.PrivateNoteId, lease.OrderedClipIds),
+        "COMPLETED",
+        "Deterministic simulated transcription.",
+        new AiJobResultExtraction("Deterministic simulated extraction.", Array.Empty<string>()),
+        new AiJobResultProviders("fake", "deterministic-v1", "fake", "deterministic-v1"));
 
     private static async Task<Guid> BootstrapAsync(WebApplicationFactory<Program> factory, HttpClient client)
     {
@@ -326,7 +618,24 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
     }
 
     private sealed record CsrfToken(string Token);
-    private sealed record AiJobBody(Guid Id, Guid PrivateNoteId, Guid[] SourceClipIds, string Status, DateTime CreatedAtUtc, DateTime UpdatedAtUtc);
+    private sealed record AiJobBody(Guid Id, Guid PrivateNoteId, Guid[] SourceClipIds, string Status, DateTime CreatedAtUtc, DateTime UpdatedAtUtc, AiJobResult? Result);
     private sealed record AiJobListBody(AiJobBody[] Items, int Page, int PageSize, int Total);
     private sealed record IntegrationCredentialSecret(string Secret);
+
+    private sealed class BlockingTranscriptionProvider : IAiTranscriptionProvider
+    {
+        private int callCount;
+
+        public TaskCompletionSource<bool> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int CallCount => Volatile.Read(ref callCount);
+
+        public async Task<AiTranscriptionOutput> TranscribeAsync(AiTranscriptionRequest request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref callCount);
+            Started.TrySetResult(true);
+            await Release.Task.WaitAsync(cancellationToken);
+            return new AiTranscriptionOutput("Deterministic simulated transcription.", "test", "blocking-v1");
+        }
+    }
 }

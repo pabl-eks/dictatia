@@ -16,7 +16,8 @@ public sealed record AiJobResponse(
     Guid[] SourceClipIds,
     string Status,
     DateTime CreatedAtUtc,
-    DateTime UpdatedAtUtc);
+    DateTime UpdatedAtUtc,
+    AiJobResult? Result);
 public sealed record AiJobListResponse(AiJobResponse[] Items, int Page, int PageSize, int Total);
 
 public static class AiJobEndpoints
@@ -146,7 +147,8 @@ public static class AiJobEndpoints
         job.SourceClipIds,
         job.Status,
         job.CreatedAtUtc,
-        job.UpdatedAtUtc);
+        job.UpdatedAtUtc,
+        job.ResultJson is null ? null : JsonSerializer.Deserialize<AiJobResult>(job.ResultJson, JsonOptions));
 
     private static async Task<Guid?> AuthorizeAsync(
         HttpContext context,

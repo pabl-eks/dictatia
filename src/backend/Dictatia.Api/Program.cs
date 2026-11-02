@@ -691,13 +691,60 @@ builder.Services.AddOpenApi("v1", options =>
                 if (responseProperties.TryGetValue("status", out var statusComponent) && statusComponent is OpenApiSchema statusSchema)
                 {
                     statusSchema.Type = JsonSchemaType.String;
-                    statusSchema.Enum = [JsonValue.Create("PENDING")!];
+                    statusSchema.Enum =
+                    [
+                        JsonValue.Create("PENDING")!,
+                        JsonValue.Create("PROCESSING")!,
+                        JsonValue.Create("COMPLETED")!,
+                        JsonValue.Create("FAILED")!
+                    ];
                 }
                 if (responseProperties.TryGetValue("sourceClipIds", out var sourceClipIdsComponent) && sourceClipIdsComponent is OpenApiSchema sourceClipIdsSchema)
                 {
                     sourceClipIdsSchema.MinItems = 1;
                     sourceClipIdsSchema.MaxItems = 12;
                     sourceClipIdsSchema.UniqueItems = true;
+                }
+            }
+
+            if (aiJobSchemas.TryGetValue("AiJobResult", out var resultComponent) &&
+                resultComponent is OpenApiSchema resultSchema && resultSchema.Properties is { } resultProperties)
+            {
+                resultSchema.AdditionalPropertiesAllowed = false;
+                resultSchema.Required = new HashSet<string>(
+                    ["schemaVersion", "source", "status", "transcript", "extraction", "providers"], StringComparer.Ordinal);
+                if (resultProperties.TryGetValue("schemaVersion", out var versionComponent) && versionComponent is OpenApiSchema versionSchema)
+                {
+                    versionSchema.Type = JsonSchemaType.Integer;
+                    versionSchema.Enum = [JsonValue.Create(1)!];
+                }
+                if (resultProperties.TryGetValue("status", out var resultStatusComponent) && resultStatusComponent is OpenApiSchema resultStatusSchema)
+                {
+                    resultStatusSchema.Type = JsonSchemaType.String;
+                    resultStatusSchema.Enum = [JsonValue.Create("COMPLETED")!];
+                }
+            }
+
+            foreach (var schemaShape in new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["AiJobResultSource"] = ["privateNoteId", "clipIds"],
+                ["AiJobResultExtraction"] = ["summary", "keyPoints"],
+                ["AiJobResultProviders"] = ["transcriptionProvider", "transcriptionModel", "extractionProvider", "extractionModel"]
+            })
+            {
+                if (aiJobSchemas.TryGetValue(schemaShape.Key, out var component) &&
+                    component is OpenApiSchema schema)
+                {
+                    schema.AdditionalPropertiesAllowed = false;
+                    schema.Required = new HashSet<string>(schemaShape.Value, StringComparer.Ordinal);
+                    if (schemaShape.Key == "AiJobResultSource" && schema.Properties is { } sourceProperties &&
+                        sourceProperties.TryGetValue("clipIds", out var resultClipIdsComponent) &&
+                        resultClipIdsComponent is OpenApiSchema resultClipIdsSchema)
+                    {
+                        resultClipIdsSchema.MinItems = 1;
+                        resultClipIdsSchema.MaxItems = 12;
+                        resultClipIdsSchema.UniqueItems = true;
+                    }
                 }
             }
         }

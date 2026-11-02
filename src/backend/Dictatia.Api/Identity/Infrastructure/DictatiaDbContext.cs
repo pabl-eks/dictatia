@@ -515,6 +515,8 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 table.HasCheckConstraint("CK_AIJobs_Status", "\"Status\" IN ('PENDING', 'PROCESSING', 'COMPLETED', 'FAILED')");
                 table.HasCheckConstraint("CK_AIJobs_SourceClipIds_Count", "cardinality(\"SourceClipIds\") BETWEEN 1 AND 12");
                 table.HasCheckConstraint("CK_AIJobs_IdempotencyMetadata", "((\"CreationIdempotencyKey\" IS NULL AND \"CreationRequestFingerprint\" IS NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NULL) OR (\"CreationIdempotencyKey\" IS NOT NULL AND \"CreationRequestFingerprint\" IS NOT NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NOT NULL))");
+                table.HasCheckConstraint("CK_AIJobs_LeaseState", "((\"Status\" = 'PROCESSING' AND \"LeaseOwnerId\" IS NOT NULL AND \"LeaseExpiresAtUtc\" IS NOT NULL) OR (\"Status\" <> 'PROCESSING' AND \"LeaseOwnerId\" IS NULL AND \"LeaseExpiresAtUtc\" IS NULL))");
+                table.HasCheckConstraint("CK_AIJobs_LeaseGeneration", "\"LeaseGeneration\" >= 0");
             });
             entity.HasKey(job => job.Id);
             entity.Property(job => job.OwnerUserId).IsRequired();
@@ -525,6 +527,10 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.Property(job => job.CreationIdempotencyKey).HasMaxLength(128);
             entity.Property(job => job.CreationRequestFingerprint).HasMaxLength(64);
             entity.Property(job => job.CreationIdempotencyExpiresAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(job => job.LeaseOwnerId);
+            entity.Property(job => job.LeaseExpiresAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(job => job.LeaseGeneration).HasDefaultValue(0L);
+            entity.Property(job => job.ResultJson).HasColumnType("jsonb");
             entity.Property(job => job.CreatedAtUtc).HasColumnType("timestamp with time zone").IsRequired();
             entity.Property(job => job.UpdatedAtUtc).HasColumnType("timestamp with time zone").IsRequired();
             entity.HasIndex(job => new { job.OwnerUserId, job.CreatedAtUtc, job.Id })

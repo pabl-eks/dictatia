@@ -53,6 +53,10 @@ public sealed class AiJob
     public string? CreationIdempotencyKey { get; private set; }
     public string? CreationRequestFingerprint { get; private set; }
     public DateTime? CreationIdempotencyExpiresAtUtc { get; private set; }
+    public Guid? LeaseOwnerId { get; private set; }
+    public DateTime? LeaseExpiresAtUtc { get; private set; }
+    public long LeaseGeneration { get; private set; }
+    public string? ResultJson { get; private set; }
     public DateTime CreatedAtUtc { get; private set; }
     public DateTime UpdatedAtUtc { get; private set; }
 

@@ -15,4 +15,18 @@ public interface IPrivateNoteJobSource
         Guid privateNoteId,
         IReadOnlyCollection<Guid> selectedClipIds,
         CancellationToken cancellationToken);
+
+    /// <summary>Checks that the persisted source still belongs to its recorded owner.</summary>
+    Task<bool> IsJobSourceAvailableAsync(
+        Guid ownerUserId,
+        Guid privateNoteId,
+        IReadOnlyCollection<Guid> selectedClipIds,
+        CancellationToken cancellationToken);
+
+    /// <summary>Locks the note against concurrent source edits while a result is committed.</summary>
+    Task<bool> LockJobSourceForResultAsync(
+        Guid ownerUserId,
+        Guid privateNoteId,
+        IReadOnlyCollection<Guid> selectedClipIds,
+        CancellationToken cancellationToken);
 }

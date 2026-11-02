@@ -11,6 +11,7 @@ namespace Dictatia.UnitTests;
 public sealed class AiJobMigrationModelTests
 {
     private const string AiJobsMigrationId = "20261101121500_AiJobs";
+    private const string WorkerMigrationId = "20261101205213_AiJobWorkerAndResult";
 
     [Fact]
     public void Migration_is_discovered_and_its_target_matches_the_snapshot_and_current_model()
@@ -23,9 +24,10 @@ public sealed class AiJobMigrationModelTests
         using var db = new DictatiaDbContext(options);
 
         Assert.Contains(AiJobsMigrationId, db.Database.GetMigrations());
+        Assert.Contains(WorkerMigrationId, db.Database.GetMigrations());
 
         var migrationsAssembly = db.GetService<IMigrationsAssembly>();
-        var migrationType = migrationsAssembly.Migrations[AiJobsMigrationId];
+        var migrationType = migrationsAssembly.Migrations[WorkerMigrationId];
         var migration = (Migration)Activator.CreateInstance(migrationType)!;
         var initializer = db.GetService<IModelRuntimeInitializer>();
         var snapshotModel = initializer.Initialize(migrationsAssembly.ModelSnapshot!.Model, designTime: true).GetRelationalModel();
@@ -36,6 +38,45 @@ public sealed class AiJobMigrationModelTests
         Assert.Empty(differ.GetDifferences(snapshotModel, migrationTargetModel));
         Assert.Empty(differ.GetDifferences(snapshotModel, currentModel));
         Assert.Contains(migrationTargetModel.Tables, table => table.Name == "AIJobs" && table.Schema == "dictatia");
+    }
+
+    [Fact]
+    public void Worker_migration_only_adds_lease_and_result_columns_to_ai_jobs()
+    {
+        var options = new DbContextOptionsBuilder<DictatiaDbContext>()
+            .UseNpgsql("Host=localhost;Database=none;Username=x;Password=x")
+            .Options;
+        using var db = new DictatiaDbContext(options);
+        var migrationType = db.GetService<IMigrationsAssembly>().Migrations[WorkerMigrationId];
+        var migration = (Migration)Activator.CreateInstance(migrationType)!;
+
+        Assert.Equal(4, migration.UpOperations.Count(operation => operation is AddColumnOperation
+        {
+            Table: "AIJobs",
+            Schema: "dictatia"
+        }));
+        Assert.Equal(2, migration.UpOperations.Count(operation => operation is AddCheckConstraintOperation
+        {
+            Table: "AIJobs",
+            Schema: "dictatia"
+        }));
+        Assert.All(migration.UpOperations, operation =>
+        {
+            if (operation is AddColumnOperation addColumn)
+            {
+                Assert.Equal("AIJobs", addColumn.Table);
+                Assert.Equal("dictatia", addColumn.Schema);
+            }
+            else if (operation is AddCheckConstraintOperation checkConstraint)
+            {
+                Assert.Equal("AIJobs", checkConstraint.Table);
+                Assert.Equal("dictatia", checkConstraint.Schema);
+            }
+            else
+            {
+                Assert.Fail($"Unexpected migration operation {operation.GetType().Name}.");
+            }
+        });
     }
 
     [Fact]

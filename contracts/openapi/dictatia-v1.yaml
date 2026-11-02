@@ -2094,10 +2094,11 @@ paths:
       tags: [AIJobs]
       summary: List the authenticated owner's AI jobs
       description: >-
-        Implemented MVP-010 Slice 1 operation. Returns a bounded page of jobs
+        Returns a bounded page of jobs
         owned by the active authenticated user, ordered by createdAtUtc
-        descending and job UUID descending. App-only integration Bearer
-        credentials cannot access private jobs.
+        descending and job UUID descending, including private results after
+        successful processing. App-only integration Bearer credentials cannot
+        access private jobs.
       security:
         - cookieAuth: []
       parameters:
@@ -2123,15 +2124,15 @@ paths:
       tags: [AIJobs]
       summary: Create an owner-private AI job for selected note clips
       description: >-
-        Implemented MVP-010 Slice 1 operation. The active user's owner-private
+        The active user's owner-private
         note and every selected clip are validated by Recordings. Clip IDs are
         unique and the server stores them in exactly the order supplied in
         clipIds. Reordering the same clips changes the idempotency fingerprint.
-        The request stores only source references;
-        it does not copy audio or start processing in this slice. Creation is
-        idempotent for seven days, scoped to the owner and order-sensitive
-        request. Reordering the clips with the same key conflicts, as does a
-        different note or clip selection.
+        The request stores only source references and creates a persistent
+        asynchronous job without copying audio. Creation is idempotent for
+        seven days, scoped to the owner and order-sensitive request. Reordering
+        the clips with the same key conflicts, as does a different note or clip
+        selection.
         Cookie authentication and X-CSRF-TOKEN are required. App-only
         integration credentials are not supported.
       security:
@@ -2193,8 +2194,8 @@ paths:
       tags: [AIJobs]
       summary: Get an owner-private AI job
       description: >-
-        Implemented MVP-010 Slice 1 operation. Returns the job only to its
-        active authenticated owner. Missing and cross-owner IDs have the same
+        Returns the job and its versioned private result only to its active
+        authenticated owner. Missing and cross-owner IDs have the same
         not-found behavior. App-only integration Bearer credentials cannot
         access private jobs.
       security:
@@ -4084,8 +4085,8 @@ components:
           description: Selected clip IDs belonging to privateNoteId. The server preserves this exact order in the job and both source and request fingerprints.
     AiJobStatus:
       type: string
-      enum: [PENDING]
-      description: Slice 1 creates jobs in PENDING state. Later slices add only states implemented by their runtime.
+      enum: [PENDING, PROCESSING, COMPLETED, FAILED]
+      description: Persisted processing lifecycle for the implemented worker.
     AiJobResponse:
       type: object
       additionalProperties: false
@@ -4108,12 +4109,70 @@ components:
           description: Exact source clips in the order supplied during creation. No storage key or audio bytes are returned.
         status:
           $ref: '#/components/schemas/AiJobStatus'
+        result:
+          oneOf:
+            - $ref: '#/components/schemas/AiJobResult'
+            - type: 'null'
+          description: Versioned private output, present after successful processing.
         createdAtUtc:
           type: string
           format: date-time
         updatedAtUtc:
           type: string
           format: date-time
+    AiJobResult:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, source, status, transcript, extraction, providers]
+      properties:
+        schemaVersion:
+          type: integer
+          enum: [1]
+        source:
+          type: object
+          additionalProperties: false
+          required: [privateNoteId, clipIds]
+          properties:
+            privateNoteId:
+              type: string
+              format: uuid
+            clipIds:
+              type: array
+              minItems: 1
+              maxItems: 12
+              items:
+                type: string
+                format: uuid
+              description: Exact source clip order selected by the owner.
+        status:
+          type: string
+          enum: [COMPLETED]
+        transcript:
+          type: string
+        extraction:
+          type: object
+          additionalProperties: false
+          required: [summary, keyPoints]
+          properties:
+            summary:
+              type: string
+            keyPoints:
+              type: array
+              items:
+                type: string
+        providers:
+          type: object
+          additionalProperties: false
+          required: [transcriptionProvider, transcriptionModel, extractionProvider, extractionModel]
+          properties:
+            transcriptionProvider:
+              type: string
+            transcriptionModel:
+              type: string
+            extractionProvider:
+              type: string
+            extractionModel:
+              type: string
     AiJobListResponse:
       type: object
       additionalProperties: false

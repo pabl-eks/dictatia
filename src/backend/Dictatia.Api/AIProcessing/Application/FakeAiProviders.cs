@@ -1,0 +1,26 @@
+namespace Dictatia.Api.AIProcessing.Application;
+
+public sealed class FakeAiTranscriptionProvider : IAiTranscriptionProvider
+{
+    public Task<AiTranscriptionOutput> TranscribeAsync(AiTranscriptionRequest request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(new AiTranscriptionOutput(
+            "Deterministic simulated transcription.",
+            "fake",
+            "deterministic-v1"));
+    }
+}
+
+public sealed class FakeAiExtractionProvider : IAiExtractionProvider
+{
+    public Task<AiExtractionOutput> ExtractAsync(AiExtractionRequest request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(new AiExtractionOutput(
+            "Deterministic simulated extraction.",
+            Array.Empty<string>(),
+            "fake",
+            "deterministic-v1"));
+    }
+}

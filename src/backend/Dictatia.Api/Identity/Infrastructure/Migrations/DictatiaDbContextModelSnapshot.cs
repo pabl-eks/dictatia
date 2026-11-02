@@ -1291,6 +1291,17 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                     b.Property<DateTime?>("CreationIdempotencyExpiresAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("LeaseExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("LeaseGeneration")
+                        .ValueGeneratedOnAdd()
+                        .HasDefaultValue(0L)
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("LeaseOwnerId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("CreationIdempotencyKey")
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
@@ -1311,6 +1322,9 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                     b.Property<Guid[]>("SourceClipIds")
                         .IsRequired()
                         .HasColumnType("uuid[]");
+
+                    b.Property<string>("ResultJson")
+                        .HasColumnType("jsonb");
 
                     b.Property<string>("SourceFingerprint")
                         .IsRequired()
@@ -1345,6 +1359,10 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                             t.HasCheckConstraint("CK_AIJobs_SourceClipIds_Count", "cardinality(\"SourceClipIds\") BETWEEN 1 AND 12");
 
                             t.HasCheckConstraint("CK_AIJobs_IdempotencyMetadata", "((\"CreationIdempotencyKey\" IS NULL AND \"CreationRequestFingerprint\" IS NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NULL) OR (\"CreationIdempotencyKey\" IS NOT NULL AND \"CreationRequestFingerprint\" IS NOT NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NOT NULL))");
+
+                            t.HasCheckConstraint("CK_AIJobs_LeaseState", "((\"Status\" = 'PROCESSING' AND \"LeaseOwnerId\" IS NOT NULL AND \"LeaseExpiresAtUtc\" IS NOT NULL) OR (\"Status\" <> 'PROCESSING' AND \"LeaseOwnerId\" IS NULL AND \"LeaseExpiresAtUtc\" IS NULL))");
+
+                            t.HasCheckConstraint("CK_AIJobs_LeaseGeneration", "\"LeaseGeneration\" >= 0");
                         });
                 });
 

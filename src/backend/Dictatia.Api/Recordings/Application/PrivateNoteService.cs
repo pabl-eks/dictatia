@@ -307,6 +307,53 @@ public sealed class PrivateNoteService(
         return new PrivateNoteJobSource(note.Id, requestedClipIds);
     }
 
+    public async Task<bool> IsJobSourceAvailableAsync(
+        Guid ownerUserId,
+        Guid privateNoteId,
+        IReadOnlyCollection<Guid> selectedClipIds,
+        CancellationToken cancellationToken)
+    {
+        var requestedClipIds = selectedClipIds.ToArray();
+        if (requestedClipIds.Length is < 1 or > 12 ||
+            requestedClipIds.Any(clipId => clipId == Guid.Empty) ||
+            requestedClipIds.Distinct().Count() != requestedClipIds.Length)
+            return false;
+
+        var noteExists = await db.PrivateNotes.AsNoTracking().AnyAsync(
+            note => note.Id == privateNoteId && note.OwnerUserId == ownerUserId,
+            cancellationToken);
+        if (!noteExists) return false;
+
+        var availableClipCount = await db.PrivateNoteAudioClips.AsNoTracking()
+            .CountAsync(clip => clip.PrivateNoteId == privateNoteId && requestedClipIds.Contains(clip.Id), cancellationToken);
+        return availableClipCount == requestedClipIds.Length;
+    }
+
+    public async Task<bool> LockJobSourceForResultAsync(
+        Guid ownerUserId,
+        Guid privateNoteId,
+        IReadOnlyCollection<Guid> selectedClipIds,
+        CancellationToken cancellationToken)
+    {
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Locking an AI job source requires the caller's database transaction.");
+
+        var requestedClipIds = selectedClipIds.ToArray();
+        if (requestedClipIds.Length is < 1 or > 12 ||
+            requestedClipIds.Any(clipId => clipId == Guid.Empty) ||
+            requestedClipIds.Distinct().Count() != requestedClipIds.Length)
+            return false;
+
+        var note = await db.PrivateNotes.FromSqlInterpolated(
+                $"SELECT * FROM \"dictatia\".\"PrivateNotes\" WHERE \"Id\" = {privateNoteId} AND \"OwnerUserId\" = {ownerUserId} FOR SHARE")
+            .SingleOrDefaultAsync(cancellationToken);
+        if (note is null) return false;
+
+        await LoadAudioClipsAsync(note, cancellationToken);
+        var availableClipIds = note.AudioClips.Select(clip => clip.Id).ToHashSet();
+        return requestedClipIds.All(availableClipIds.Contains);
+    }
+
     public async Task<PrivateNoteMutationResult> UpdateAsync(Guid ownerUserId, Guid noteId, JsonObject patch, string? ifMatch, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(ifMatch)) return PrivateNoteMutationResult.Conflict("precondition_required");

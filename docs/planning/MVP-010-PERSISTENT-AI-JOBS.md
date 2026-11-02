@@ -1,10 +1,10 @@
 # MVP-010 - Persistent AI Jobs with Fake Providers
 
-**Status:** MVP-010 `IN_PROGRESS`; Slice 1 `DONE`; Slices 2–4 `PENDING`  
+**Status:** MVP-010 `IN_PROGRESS`; Slices 1–2 `DONE`; Slices 3–4 `PENDING`
 **Scope:** MVP-010 only  
 **Depends on:** MVP-009 and MVP-009.1 (`DONE`)  
 **Owner module:** AI Processing; private audio ownership and source access remain in Recordings  
-**Date:** 2026-11-01
+**Date:** 2026-11-02
 
 ## Objective and approved scope
 
@@ -94,7 +94,7 @@ corrections preserve submitted clip order in persisted IDs and both fingerprints
 and add migration target metadata matching the EF model and snapshot with no
 pending differences.
 
-### Slice 2 - Worker and basic fake processing (`PENDING`)
+### Slice 2 - Worker and basic fake processing (`DONE`)
 
 **Scope:** API-hosted `BackgroundService`, PostgreSQL claim/lease and fencing,
 restart recovery, narrow transcription/extraction interfaces, deterministic
@@ -114,6 +114,22 @@ private content.
 
 **Exclusions:** real providers, external queues and partial multi-clip
 recovery.
+
+**Review and verification:** Human approval recorded on 2026-11-02. Release
+build passed with zero warnings; 122 unit tests, 17 contract tests and 198
+PostgreSQL/Testcontainers integration tests passed. Format verification,
+OpenAPI contract/runtime checks and `git diff --check` passed. The final review
+confirmed PostgreSQL-backed claims and fencing, lease-expiry recovery,
+owner-private result persistence, source validation and no CRM writes. The
+absence of lease heartbeat is temporarily accepted because the current fake
+providers complete immediately.
+
+**Approved follow-up decisions:** Before MVP-010 closes, Slice 4 must add a
+simple lease-renewal strategy or an effective execution limit, preferably as
+part of Slice 4, to prevent legitimate processing from outliving its lease and
+being reclaimed. Slice 4 owns retry and backoff policy and should test provider
+exceptions, host cancellation and transient PostgreSQL failures where they can
+be reproduced deterministically. Result-size limits belong to Slice 3.
 
 ### Slice 3 - Ordered multi-clip processing and partial results (`PENDING`)
 
@@ -137,29 +153,32 @@ bounded transcript and extraction sizes before persistence.
 
 ### Slice 4 - Automatic/manual retries and security closure (`PENDING`)
 
-**Scope:** classify recoverable and terminal failures, cap automatic attempts
-at three per cycle, add owner-authorized idempotent retry, handle source and
-membership deletion, apply abuse controls and complete security/concurrency
-validation.
+**Scope:** classify recoverable and terminal failures, define retry and backoff
+policy, cap automatic attempts at three per cycle, add owner-authorized
+idempotent retry, handle source and membership deletion, apply abuse controls,
+complete security/concurrency validation and add either simple lease renewal
+or an effective execution limit before MVP-010 closes.
 
 **Acceptance:** transient errors retry only within the limit; manual retry
 works only for recoverable failed jobs and does not enqueue duplicates;
 deleted clips fail without substitution; deleting a note removes its jobs and
 private results; inactive owners are not processed; stale workers cannot write
-after deletion or lease loss; no job path mutates CRM data.
+after deletion or lease loss; legitimate processing cannot be reclaimed solely
+because it outlives the lease; no job path mutates CRM data.
 
 **Tests:** failure classification, retry/idempotency, abuse limits, source
 deletion races, membership deactivation, parallel API/worker execution,
-cross-owner access and safe-log assertions.
+cross-owner access and safe-log assertions. Include provider-exception,
+host-cancellation and transient PostgreSQL-failure cases where they can be
+reproduced deterministically, plus lease-renewal or execution-limit coverage.
 
 **Risks:** repeated user-triggered retries can amplify work. Scope retries to
 the owner and job, require distinct idempotency keys per retry operation,
 enforce existing API rate controls and never exceed three automatic attempts
 per cycle.
 
-**Exclusions:** advanced backoff, cancellation, separate worker deployment,
-real providers, editable proposals, CRM confirmation, conversational UI and
-new recording features.
+**Exclusions:** separate worker deployment, real providers, editable
+proposals, CRM confirmation, conversational UI and new recording features.
 
 ## Global acceptance and release checks
 
@@ -173,5 +192,5 @@ new recording features.
   messages appear in logs.
 - No business record is created or changed by AI Processing.
 - The implementation remains in the existing API project and modular monolith.
-- Slice 1 stops for human review. Slice 2 requires separate approval after
-  that review.
+- Each slice stops for human review. Slice 3 requires separate approval before
+  implementation.

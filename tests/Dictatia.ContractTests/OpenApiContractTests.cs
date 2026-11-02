@@ -646,7 +646,7 @@ public sealed class OpenApiContractTests
     }
 
     [Fact]
-    public void Mvp010_slice_one_contract_exposes_only_owner_private_job_create_read_and_list()
+    public void Mvp010_contract_exposes_only_owner_private_job_create_read_and_list_with_versioned_results()
     {
         var document = LoadContract();
         var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
@@ -688,8 +688,14 @@ public sealed class OpenApiContractTests
         Assert.Equal("12", Scalar(clipIds, "maxItems"));
         Assert.Equal("true", Scalar(clipIds, "uniqueItems"));
         Assert.Contains("preserves this exact order", Scalar(clipIds, "description"), StringComparison.Ordinal);
-        Assert.Equal(["PENDING"], Sequence(Mapping(schemas, "AiJobStatus"), "enum").Children.Select(node => node.ToString()));
-        Assert.DoesNotContain("ownerUserId", Mapping(Mapping(schemas, "AiJobResponse"), "properties").Children.Keys.Select(key => key.ToString()), StringComparer.Ordinal);
+        Assert.Equal(["PENDING", "PROCESSING", "COMPLETED", "FAILED"], Sequence(Mapping(schemas, "AiJobStatus"), "enum").Children.Select(node => node.ToString()));
+        var responseProperties = Mapping(Mapping(schemas, "AiJobResponse"), "properties");
+        Assert.DoesNotContain("ownerUserId", responseProperties.Children.Keys.Select(key => key.ToString()), StringComparer.Ordinal);
+        Assert.Contains(responseProperties.Children.Keys, key => key.ToString() == "result");
+        var resultProperties = Mapping(Mapping(schemas, "AiJobResult"), "properties");
+        Assert.Contains("schemaVersion", resultProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.Contains("source", resultProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.DoesNotContain("storageKey", resultProperties.Children.Keys.Select(key => key.ToString()), StringComparer.OrdinalIgnoreCase);
     }
 
     private static YamlMappingNode LoadContract()
