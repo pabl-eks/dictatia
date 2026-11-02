@@ -1,6 +1,6 @@
 # MVP-010 - Persistent AI Jobs with Fake Providers
 
-**Status:** MVP-010 `IN_PROGRESS`; Slices 1–4 `DONE`; global validation `PENDING`
+**Status:** MVP-010 `DONE`; Slices 1–4 `DONE`; global validation `APPROVED`
 **Scope:** MVP-010 only  
 **Depends on:** MVP-009 and MVP-009.1 (`DONE`)  
 **Owner module:** AI Processing; private audio ownership and source access remain in Recordings  
@@ -222,8 +222,44 @@ proposals, CRM confirmation, conversational UI and new recording features.
 
 ## Global acceptance and release checks
 
-**Global validation status:** `PENDING`. Slice 4 is approved and closed, but
-MVP-010 remains `IN_PROGRESS` until the complete global validation succeeds.
+**Global validation status:** `APPROVED`. The four slices and the global
+validation, including the rate-limiting/OpenAPI correction, received human
+approval on 2026-11-02. MVP-010 is `DONE`.
+
+### Global validation correction — AI Jobs rate limiting and OpenAPI parity
+
+Global validation found that `POST /api/v1/ai-jobs` advertised `429` but did
+not enforce a creation limit, while the unthrottled list and detail endpoints
+also advertised `429`. The scoped correction reuses the existing in-process
+limiter: creation has an operation-specific one-minute bucket of five requests
+per active authenticated owner and thirty per source IP. It runs only after
+cookie/active-membership authorization, CSRF and request-shape validation, and
+before `AiJobService.CreateAsync`, so a rejected `429` cannot insert or modify
+an AI Job. The creation bucket is independent from the existing retry bucket.
+
+An idempotent creation replay can be rate-limited while its creation bucket is
+exhausted; it cannot create a duplicate, and the original persisted job remains
+retrievable and replayable after a later eligible request. `Retry-After` is
+returned from the existing fixed-window calculation. `GET /api/v1/ai-jobs` and
+`GET /api/v1/ai-jobs/{jobId}` do not gain a limiter and no longer document
+`429`; creation and retry continue to document it in both static and runtime
+OpenAPI. No Redis, distributed limiter, migration, ADR or retry behavior is
+introduced or changed.
+
+The correction adds PostgreSQL/Testcontainers regression coverage for the
+creation threshold, `429` non-creation, user isolation, CSRF, idempotency and
+static/runtime OpenAPI response parity. The four slice statuses remain `DONE`;
+MVP-010 is `DONE` after the approved global closure.
+
+**Correction verification (2026-11-02):** Release build, 129 unit tests, 17
+contract tests and 22 AI Jobs PostgreSQL/Testcontainers integration tests
+passed. The static OpenAPI 3.1 validator is valid; its two remaining warnings
+are pre-existing `CommitmentMergePatch` one-item `allOf` notices outside this
+increment. Runtime OpenAPI regression tests confirm that creation and retry
+document `429`/`Retry-After`, while list and detail do not. Formatting and
+`git diff --check` passed. The static AI Job schema also replaces the two
+OpenAPI 3.0 `nullable` keywords with equivalent OpenAPI 3.1 JSON Schema null
+types for `lastFailureCode` and `nextAttemptAtUtc`.
 
 - OpenAPI is reviewed before endpoint implementation and contains no
   unimplemented paths.
@@ -235,5 +271,5 @@ MVP-010 remains `IN_PROGRESS` until the complete global validation succeeds.
   messages appear in logs.
 - No business record is created or changed by AI Processing.
 - The implementation remains in the existing API project and modular monolith.
-- Each slice stops for human review; MVP-010 stays `IN_PROGRESS` until all four
-  slices are approved and closed.
+- Each slice stopped for human review; all four slices and the global validation
+  are approved and closed.

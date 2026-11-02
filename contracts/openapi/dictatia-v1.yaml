@@ -2117,8 +2117,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/ValidationProblem'
-        '429':
-          $ref: '#/components/responses/RateLimited'
     post:
       operationId: createAiJob
       tags: [AIJobs]
@@ -2132,7 +2130,8 @@ paths:
         asynchronous job without copying audio. Creation is idempotent for
         seven days, scoped to the owner and order-sensitive request. Reordering
         the clips with the same key conflicts, as does a different note or clip
-        selection.
+        selection. Creation is limited to five requests per authenticated user
+        and thirty requests per source IP in each one-minute window.
         Cookie authentication and X-CSRF-TOKEN are required. App-only
         integration credentials are not supported.
       security:
@@ -2215,8 +2214,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-        '429':
-          $ref: '#/components/responses/RateLimited'
 
   /api/v1/ai-jobs/{jobId}/retry:
     post:
@@ -4206,17 +4203,15 @@ components:
           minimum: 0
           description: Lifetime count of automatic claims, including claims recovered after lease expiry.
         lastFailureCode:
-          type: string
+          type: [string, 'null']
           maxLength: 64
-          nullable: true
           enum: [provider_failure, provider_timeout, worker_interrupted, source_unavailable, source_incompatible, owner_inactive, partial_result_invalid, provider_output_invalid, result_too_large, null]
           description: Stable safe failure code; never includes provider or private content.
         lastFailureRecoverable:
           type: boolean
         nextAttemptAtUtc:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
           description: PostgreSQL-scheduled automatic retry time, when applicable.
         result:
           oneOf:

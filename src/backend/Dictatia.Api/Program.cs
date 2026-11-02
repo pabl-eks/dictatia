@@ -499,7 +499,7 @@ builder.Services.AddOpenApi("v1", options =>
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
         }
 
-        foreach (var operationId in new[] { "listPrivateNotes", "createPrivateNote", "getPrivateNote", "updatePrivateNote", "deletePrivateNote", "uploadPrivateNoteAudio", "downloadPrivateNoteAudio", "deletePrivateNoteAudio", "listAiJobs", "createAiJob", "getAiJob", "retryAiJob" })
+        foreach (var operationId in new[] { "listPrivateNotes", "createPrivateNote", "getPrivateNote", "updatePrivateNote", "deletePrivateNote", "uploadPrivateNoteAudio", "downloadPrivateNoteAudio", "deletePrivateNoteAudio", "createAiJob", "retryAiJob" })
         {
             if (FindOperation(document, operationId) is { } operation)
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);

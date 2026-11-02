@@ -42,8 +42,7 @@ public static class AiJobEndpoints
         var jobs = endpoints.MapGroup("/api/v1/ai-jobs").RequireAuthorization().WithTags("AIJobs");
         jobs.MapGet("", List).WithName("listAiJobs")
             .Produces<AiJobListResponse>().ProducesProblem(StatusCodes.Status401Unauthorized)
-            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status422UnprocessableEntity)
-            .ProducesProblem(StatusCodes.Status429TooManyRequests);
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status422UnprocessableEntity);
         jobs.MapPost("", Create).WithName("createAiJob")
             .Accepts<AiJobCreateRequest>("application/json")
             .Produces<AiJobResponse>(StatusCodes.Status202Accepted).Produces<AiJobResponse>(StatusCodes.Status200OK)
@@ -54,8 +53,7 @@ public static class AiJobEndpoints
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
         jobs.MapGet("/{jobId:guid}", Get).WithName("getAiJob")
             .Produces<AiJobResponse>().ProducesProblem(StatusCodes.Status401Unauthorized)
-            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound)
-            .ProducesProblem(StatusCodes.Status429TooManyRequests);
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound);
         jobs.MapPost("/{jobId:guid}/retry", Retry).WithName("retryAiJob")
             .Accepts<AiJobRetryRequest>("application/json")
             .Produces<AiJobResponse>(StatusCodes.Status202Accepted).Produces<AiJobResponse>(StatusCodes.Status200OK)
@@ -85,6 +83,7 @@ public static class AiJobEndpoints
         HttpContext context,
         IAntiforgery antiforgery,
         AuthenticationService authentication,
+        AuthRateLimiter rateLimiter,
         AiJobService service,
         CancellationToken cancellationToken)
     {
@@ -117,6 +116,15 @@ public static class AiJobEndpoints
             request.ClipIds.Distinct().Count() != request.ClipIds.Length)
         {
             return await Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
+        }
+
+        var rateDecision = rateLimiter.TryConsumeAiJobCreation(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            ownerUserId.Value.ToString("N"));
+        if (!rateDecision.Allowed)
+        {
+            context.Response.Headers.RetryAfter = rateDecision.RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return await Problem(context, StatusCodes.Status429TooManyRequests, "Too Many Requests", "rate_limited");
         }
 
         var result = await service.CreateAsync(

@@ -115,6 +115,69 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
     }
 
     [Fact]
+    public async Task Creation_is_rate_limited_per_authenticated_owner_without_duplicate_jobs_or_csrf_regression()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 1);
+        var csrf = await GetCsrfAsync(owner);
+
+        var missingCsrf = await CreateJobAsync(owner, noteId, clipIds, null, "ai-job-create-rate-missing-csrf");
+        Assert.Equal(HttpStatusCode.Forbidden, missingCsrf.StatusCode);
+
+        AiJobBody? firstJob = null;
+        for (var requestNumber = 0; requestNumber < 5; requestNumber++)
+        {
+            var created = await CreateJobAsync(
+                owner, noteId, clipIds, csrf, $"ai-job-create-rate-key-{requestNumber:D2}");
+            Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
+            var job = await created.Content.ReadFromJsonAsync<AiJobBody>();
+            Assert.NotNull(job);
+            firstJob ??= job;
+        }
+
+        var rateLimited = await CreateJobAsync(owner, noteId, clipIds, csrf, "ai-job-create-rate-key-05");
+        Assert.Equal(HttpStatusCode.TooManyRequests, rateLimited.StatusCode);
+        Assert.Equal("rate_limited", await ReadProblemCodeAsync(rateLimited));
+        Assert.True(rateLimited.Headers.RetryAfter?.Delta is { } retryAfter && retryAfter >= TimeSpan.FromSeconds(1));
+
+        var rateLimitedReplay = await CreateJobAsync(owner, noteId, clipIds, csrf, "ai-job-create-rate-key-00");
+        Assert.Equal(HttpStatusCode.TooManyRequests, rateLimitedReplay.StatusCode);
+        Assert.Equal("rate_limited", await ReadProblemCodeAsync(rateLimitedReplay));
+        var original = await owner.GetFromJsonAsync<AiJobBody>($"/api/v1/ai-jobs/{firstJob!.Id:D}");
+        Assert.NotNull(original);
+        Assert.Equal(firstJob.Id, original!.Id);
+
+        // Idempotency is persisted in PostgreSQL, independently of the local
+        // fixed-window cache. A fresh host gives this regression a
+        // deterministic later-window boundary without waiting on wall-clock time.
+        using (var laterFactory = CreateFactory())
+        using (var laterOwner = laterFactory.CreateClient())
+        {
+            Assert.Equal(HttpStatusCode.NoContent, await LoginAsync(laterOwner, "ai-job-owner@example.com"));
+            var replay = await CreateJobAsync(
+                laterOwner, noteId, clipIds, await GetCsrfAsync(laterOwner), "ai-job-create-rate-key-00");
+            Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+            Assert.Equal(firstJob.Id, (await replay.Content.ReadFromJsonAsync<AiJobBody>())!.Id);
+        }
+
+        var memberId = await CreateMemberAsync(factory, "ai-job-create-rate-member@example.com");
+        using var member = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.NoContent, await LoginAsync(member, "ai-job-create-rate-member@example.com"));
+        var (memberNoteId, memberClipIds) = await SeedNoteAsync(factory, memberId, 1);
+        var memberCreated = await CreateJobAsync(
+            member, memberNoteId, memberClipIds, await GetCsrfAsync(member), "ai-job-create-rate-member-key");
+        Assert.Equal(HttpStatusCode.Accepted, memberCreated.StatusCode);
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        Assert.Equal(5, await db.AiJobs.CountAsync(job => job.OwnerUserId == ownerId));
+        Assert.Equal(1, await db.AiJobs.CountAsync(job => job.OwnerUserId == memberId));
+    }
+
+    [Fact]
     public async Task Deleting_a_private_note_cascades_to_its_ai_jobs_and_clips()
     {
         await postgres.ResetAsync();
@@ -216,6 +279,16 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         Assert.Equal("createAiJob", collection.GetProperty("post").GetProperty("operationId").GetString());
         Assert.Equal("getAiJob", detail.GetProperty("get").GetProperty("operationId").GetString());
         Assert.Equal("retryAiJob", retryPath.GetProperty("post").GetProperty("operationId").GetString());
+        var listResponses = collection.GetProperty("get").GetProperty("responses");
+        var createResponses = collection.GetProperty("post").GetProperty("responses");
+        var getResponses = detail.GetProperty("get").GetProperty("responses");
+        var retryResponses = retryPath.GetProperty("post").GetProperty("responses");
+        Assert.False(listResponses.TryGetProperty("429", out _));
+        Assert.True(createResponses.TryGetProperty("429", out var createRateLimited));
+        Assert.False(getResponses.TryGetProperty("429", out _));
+        Assert.True(retryResponses.TryGetProperty("429", out var retryRateLimited));
+        Assert.True(createRateLimited.GetProperty("headers").TryGetProperty("Retry-After", out _));
+        Assert.True(retryRateLimited.GetProperty("headers").TryGetProperty("Retry-After", out _));
         AssertCookieOnly(collection.GetProperty("get"));
         AssertCookieOnly(collection.GetProperty("post"));
         AssertCookieOnly(detail.GetProperty("get"));

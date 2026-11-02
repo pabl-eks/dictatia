@@ -1,6 +1,6 @@
 # ADR-008: Owner-Private AI Jobs and Content Lifecycle
 
-- **Status:** Accepted decision; MVP-010 and later implementation planned
+- **Status:** Accepted decision; MVP-010 implementation complete; governs later AI-processing increments
 - **Date:** 2026-10-31
 
 ## Context
@@ -75,5 +75,6 @@ The worker can recover without weakening external owner authorization. Job
 creation and result retrieval require object-level and negative authorization
 tests; lease expiry and source deletion need concurrency tests. Private
 content deletion requires coordinated metadata and best-effort physical
-cleanup, with reconciliation after failures. This ADR does not introduce AI
-endpoints or mark planned processing as implemented.
+cleanup, with reconciliation after failures. This ADR governed the completed
+MVP-010 implementation and continues to constrain later AI-processing
+increments.

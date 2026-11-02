@@ -681,6 +681,9 @@ public sealed class OpenApiContractTests
         var createResponses = Mapping(create, "responses");
         Assert.Contains(createResponses.Children.Keys, key => key.ToString() == "202");
         Assert.Contains(createResponses.Children.Keys, key => key.ToString() == "200");
+        Assert.Contains(createResponses.Children.Keys, key => key.ToString() == "429");
+        Assert.DoesNotContain(Mapping(list, "responses").Children.Keys, key => key.ToString() == "429");
+        Assert.DoesNotContain(Mapping(get, "responses").Children.Keys, key => key.ToString() == "429");
 
         var retryParameters = Sequence(retry, "parameters");
         Assert.Contains(retryParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CsrfHeader");
@@ -692,6 +695,7 @@ public sealed class OpenApiContractTests
         Assert.Contains(retryResponses.Children.Keys, key => key.ToString() == "202");
         Assert.Contains(retryResponses.Children.Keys, key => key.ToString() == "200");
         Assert.Contains(retryResponses.Children.Keys, key => key.ToString() == "409");
+        Assert.Contains(retryResponses.Children.Keys, key => key.ToString() == "429");
 
         var request = Mapping(schemas, "AiJobCreateRequest");
         Assert.Contains("privateNoteId", Sequence(request, "required").Children.Select(node => node.ToString()));

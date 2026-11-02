@@ -346,7 +346,7 @@ and concurrency rules.
 
 ### MVP-010 — Persistent AI jobs with fake providers
 
-- **Status:** IN_PROGRESS
+- **Status:** DONE
 - **Value:** The asynchronous workflow works without paid services.
 - **Scope:** Job create/status/retry contract, PostgreSQL states and transitions, lease/heartbeat, restart recovery, in-process worker, narrow transcription/extraction ports, deterministic fake providers and versioned, recoverable output. Identify the exact owner-private note and ordered clip IDs used as source; preserve provenance without requiring clip concatenation.
 - **Excludes:** Real provider, advanced backoff/cancellation/cleanup and separate worker.
@@ -529,3 +529,4 @@ and concurrency rules.
 | 2026-10-25 | Implemented MVP-009.1 Slice 2 API: repeated-file create, parent-ETag multipart Save, bounded aggregate validation, actor/resource-scoped idempotency, nested owner-authorized clip downloads and legacy ambiguity conflicts. The multi-clip frontend and release review remain pending; MVP-009.1 stays `READY`. |
 | 2026-10-25 | Implemented MVP-009.1 Slice 3 PWA editor: multiple local uploads and sequential recordings, per-clip playback/download, deferred deletion with Undo, multipart Save/Cancel, bounded limit feedback, retry-safe ETag/idempotency handling and navigation/cache regressions. Slice 4 release review remains pending; MVP-009.1 stays `READY`. |
 | 2026-11-01 | Docker/FFmpeg smoke passed with two WebM clips, original-byte verification, MP3 conversion/probe, private-storage denial, temporary-file cleanup and persistence after API restart/recreation. Human review confirmed the browser MediaRecorder, multi-clip editing, persistence, privacy and recovery checks. MVP-009.1 moved to `DONE`; no subsequent increment is authorized automatically. |
+| 2026-11-02 | Human approval closed MVP-010 Persistent AI Jobs. The four slices and global validation passed Release build, unit, contract, PostgreSQL/Testcontainers AI Jobs integration, runtime/static OpenAPI, format and diff checks. The creation-rate-limit/OpenAPI correction is included. MVP-010 is `DONE`; MVP-011 remains unstarted. |
