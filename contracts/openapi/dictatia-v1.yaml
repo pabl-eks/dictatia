@@ -2218,6 +2218,74 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
+  /api/v1/ai-jobs/{jobId}/retry:
+    post:
+      operationId: retryAiJob
+      tags: [AIJobs]
+      summary: Start a new execution for a recoverable failed AI job
+      description: >-
+        The active authenticated owner may retry only a FAILED job whose last
+        failure is recoverable and whose exact ordered source remains valid.
+        The job retains its ID and valid partial transcriptions. The request
+        names the expected execution number to prevent stale or concurrent
+        retries. Each new execution receives a fresh budget of three total
+        automatic claims, including the initial claim. Idempotency is scoped
+        to the user, this operation and the job for seven days; reusing a key
+        with a different expected execution conflicts. Cookie authentication,
+        active membership and X-CSRF-TOKEN are required. App-only integration
+        credentials are denied.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AiJobId'
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/AiJobRetryIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiJobRetryRequest'
+      responses:
+        '202':
+          description: A new job execution was queued.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiJobResponse'
+        '200':
+          description: The matching retry operation was replayed idempotently.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiJobResponse'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/AiJobConflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /api/v1/ai/activity-summary:
     post:
       operationId: generateActivitySummary
@@ -3157,6 +3225,15 @@ components:
         type: string
         minLength: 16
         maxLength: 128
+    AiJobRetryIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated key scoped to the authenticated user, ai-job.retry operation and target job. Retained for seven days; reusing the key with a different expected execution number conflicts.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
     CommercialGroupIdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -3639,7 +3716,11 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     AiJobConflict:
-      description: AI job creation conflicts with an unexpired idempotency key used for a different ordered source selection.
+      description: >-
+        The request conflicts with an existing idempotency payload or job
+        state. Retry conflicts include stale execution numbers, states that
+        cannot be retried, non-recoverable failures, changed sources and
+        invalid partial results. Codes are stable and contain no private data.
       content:
         application/problem+json:
           schema:
@@ -4090,7 +4171,7 @@ components:
     AiJobResponse:
       type: object
       additionalProperties: false
-      required: [id, privateNoteId, sourceClipIds, status, createdAtUtc, updatedAtUtc]
+      required: [id, privateNoteId, sourceClipIds, status, executionNumber, automaticAttemptsInExecution, totalAutomaticAttempts, lastFailureCode, lastFailureRecoverable, nextAttemptAtUtc, createdAtUtc, updatedAtUtc]
       properties:
         id:
           type: string
@@ -4109,6 +4190,34 @@ components:
           description: Exact source clips in the order supplied during creation. No storage key or audio bytes are returned.
         status:
           $ref: '#/components/schemas/AiJobStatus'
+        executionNumber:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Monotonically increasing execution number; a manual retry starts a new execution.
+        automaticAttemptsInExecution:
+          type: integer
+          minimum: 0
+          maximum: 3
+          description: Automatic claims consumed in this execution. The initial claim counts as attempt one.
+        totalAutomaticAttempts:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Lifetime count of automatic claims, including claims recovered after lease expiry.
+        lastFailureCode:
+          type: string
+          maxLength: 64
+          nullable: true
+          enum: [provider_failure, provider_timeout, worker_interrupted, source_unavailable, source_incompatible, owner_inactive, partial_result_invalid, provider_output_invalid, result_too_large, null]
+          description: Stable safe failure code; never includes provider or private content.
+        lastFailureRecoverable:
+          type: boolean
+        nextAttemptAtUtc:
+          type: string
+          format: date-time
+          nullable: true
+          description: PostgreSQL-scheduled automatic retry time, when applicable.
         result:
           oneOf:
             - $ref: '#/components/schemas/AiJobResult'
@@ -4123,6 +4232,16 @@ components:
         updatedAtUtc:
           type: string
           format: date-time
+    AiJobRetryRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedExecutionNumber]
+      properties:
+        expectedExecutionNumber:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Execution number observed by the owner before requesting the retry.
     AiJobResult:
       type: object
       additionalProperties: false

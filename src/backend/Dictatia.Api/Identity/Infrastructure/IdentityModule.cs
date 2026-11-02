@@ -156,6 +156,9 @@ public static class IdentityModule
                 "AI job worker polling must be between 10 and 60000 milliseconds.")
             .Validate(options => options.LeaseDurationSeconds is >= 1 and <= 86_400,
                 "AI job worker leases must be between 1 and 86400 seconds.")
+            .Validate(options => options.LeaseRenewalIntervalMilliseconds >= 10 &&
+                                 options.LeaseRenewalIntervalMilliseconds * 2L < options.LeaseDurationSeconds * 1_000L,
+                "AI job lease renewal must be at least 10 milliseconds and less than half the lease duration.")
             .ValidateOnStart();
         services.AddOptions<Dictatia.Api.AIProcessing.Infrastructure.AiJobResultLimitsOptions>()
             .Bind(configuration.GetSection(Dictatia.Api.AIProcessing.Infrastructure.AiJobResultLimitsOptions.SectionName))

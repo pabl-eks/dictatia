@@ -1,6 +1,6 @@
 # MVP-010 - Persistent AI Jobs with Fake Providers
 
-**Status:** MVP-010 `IN_PROGRESS`; Slices 1–3 `DONE`; Slice 4 `PENDING`
+**Status:** MVP-010 `IN_PROGRESS`; Slices 1–4 `DONE`; global validation `PENDING`
 **Scope:** MVP-010 only  
 **Depends on:** MVP-009 and MVP-009.1 (`DONE`)  
 **Owner module:** AI Processing; private audio ownership and source access remain in Recordings  
@@ -37,9 +37,9 @@ it does not process audio.
   seven days and does not contain audio or transcript content.
 - Status values are `PENDING`, `PROCESSING`, `COMPLETED` and `FAILED`.
   Slice 1 can return only `PENDING`. API contracts expose only operations
-  implemented by the current slice; retry is added in Slice 4.
+  implemented by the current slice; retry was added in Slice 4.
 - Worker claims use a PostgreSQL lease and fencing generation. Automatic
-  processing is bounded to three attempts per cycle. Manual retries are for
+  processing is bounded to three attempts per execution. Manual retries are for
   recoverable failures only, are idempotent and subject to abuse controls; an
   arbitrary one-retry limit is not imposed. Missing source clips are
   non-retryable.
@@ -124,12 +124,10 @@ owner-private result persistence, source validation and no CRM writes. The
 absence of lease heartbeat is temporarily accepted because the current fake
 providers complete immediately.
 
-**Approved follow-up decisions:** Before MVP-010 closes, Slice 4 must add a
-simple lease-renewal strategy or an effective execution limit, preferably as
-part of Slice 4, to prevent legitimate processing from outliving its lease and
-being reclaimed. Slice 4 owns retry and backoff policy and should test provider
-exceptions, host cancellation and transient PostgreSQL failures where they can
-be reproduced deterministically. Result-size limits belong to Slice 3.
+**Follow-up decisions:** Slice 4 implemented lease renewal, bounded retry and
+backoff, and deterministic coverage for provider exceptions, host cancellation
+and transient PostgreSQL failures. Result-size limits were implemented in
+Slice 3.
 
 ### Slice 3 - Ordered multi-clip processing and partial results (`DONE`)
 
@@ -166,22 +164,32 @@ fingerprints without a data migration. No migration was needed.
 
 **Exclusions:** proposals, confirmation and any CRM mutation.
 
-### Slice 4 - Automatic/manual retries and security closure (`PENDING`)
+### Slice 4 - Automatic/manual retries and security closure (`DONE`)
 
 **Scope:** classify recoverable and terminal failures, define retry and backoff
-policy, cap automatic attempts at three per cycle, add owner-authorized
+policy, cap automatic attempts at three per execution, add owner-authorized
 idempotent retry, handle source and membership deletion, apply abuse controls,
-complete security/concurrency validation and add either simple lease renewal
-or an effective execution limit before MVP-010 closes.
+complete security/concurrency validation and renew leases while work is active.
 
-**Approved pending follow-ups:**
+**Implementation and verification:** Human approval recorded on 2026-11-02.
+Each claim consumes one of three automatic attempts per execution,
+including the initial attempt. PostgreSQL time controls retry scheduling and
+lease checks; exponential backoff starts at five seconds and is capped at sixty
+seconds. The API-hosted worker renews leases periodically using a separate
+short-lived database scope. A lost lease or failed heartbeat cancels provider
+work and leaves persisted state for a legitimate later claimant to recover.
+Manual retry is limited to `FAILED` jobs with recoverable errors, requires the
+expected execution number and an idempotency key scoped by user, operation and
+job, retains the job ID and valid partial results, and resets the three-attempt
+budget for the new execution.
 
-- Add lease renewal or an effective execution limit so legitimate work does
-  not outlive its lease.
-- Define and test the retry and backoff policy.
-- Add deterministic recovery tests for transient PostgreSQL failures.
-- Complete the security and content-lifecycle closure, including source
-  deletion, membership deactivation, owner isolation and stale-worker fencing.
+Release build passed with zero warnings and errors. All 129 unit tests, 17
+contract tests and 207 PostgreSQL/Testcontainers integration tests passed.
+Format verification, static and runtime OpenAPI checks, Compose configuration
+validation and `git diff --check` passed. Integration coverage includes
+provider exceptions, host cancellation, transient PostgreSQL write failure,
+lease renewal and expiry recovery, stale-worker fencing, retry limits and
+idempotency, source lifecycle and authorization controls.
 
 **Acceptance:** transient errors retry only within the limit; manual retry
 works only for recoverable failed jobs and does not enqueue duplicates;
@@ -190,21 +198,32 @@ private results; inactive owners are not processed; stale workers cannot write
 after deletion or lease loss; legitimate processing cannot be reclaimed solely
 because it outlives the lease; no job path mutates CRM data.
 
-**Tests:** failure classification, retry/idempotency, abuse limits, source
-deletion races, membership deactivation, parallel API/worker execution,
-cross-owner access and safe-log assertions. Include provider-exception,
-host-cancellation and transient PostgreSQL-failure cases where they can be
-reproduced deterministically, plus lease-renewal or execution-limit coverage.
+**Residual risks and MVP-011 considerations:**
 
-**Risks:** repeated user-triggered retries can amplify work. Scope retries to
-the owner and job, require distinct idempotency keys per retry operation,
-enforce existing API rate controls and never exceed three automatic attempts
-per cycle.
+- Retry rate limiting is local to each API instance. This is acceptable for
+  the current single-instance deployment and must be reevaluated before using
+  multiple API replicas.
+- Fencing prevents stale database writes but cannot guarantee cancellation of
+  an external operation already in flight. Before adding real providers,
+  evaluate cooperative cancellation, provider idempotency where available,
+  duplicate billable operations, and consumption and cost limits.
+- Before real provider calls, validate the availability of each selected
+  source through the Recordings boundary immediately before access or sending
+  it, avoiding unnecessary calls for deleted or invalid sources.
+- Repeated user-triggered retries can amplify work. Retry requests are scoped
+  to the owner and job, require idempotency and remain subject to the existing
+  rate controls; each execution is capped at three automatic attempts.
+
+These are documented considerations for MVP-011, not work included in this
+increment.
 
 **Exclusions:** separate worker deployment, real providers, editable
 proposals, CRM confirmation, conversational UI and new recording features.
 
 ## Global acceptance and release checks
+
+**Global validation status:** `PENDING`. Slice 4 is approved and closed, but
+MVP-010 remains `IN_PROGRESS` until the complete global validation succeeds.
 
 - OpenAPI is reviewed before endpoint implementation and contains no
   unimplemented paths.
@@ -216,5 +235,5 @@ proposals, CRM confirmation, conversational UI and new recording features.
   messages appear in logs.
 - No business record is created or changed by AI Processing.
 - The implementation remains in the existing API project and modular monolith.
-- Each slice stops for human review. Slice 3 requires separate approval before
-  implementation.
+- Each slice stops for human review; MVP-010 stays `IN_PROGRESS` until all four
+  slices are approved and closed.

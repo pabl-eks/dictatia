@@ -50,5 +50,7 @@ public sealed record AiJobLease(
     IReadOnlyList<Guid> OrderedClipIds,
     string SourceFingerprint,
     Guid WorkerId,
+    long ExecutionNumber,
+    int AttemptNumber,
     long Generation,
     DateTime ExpiresAtUtc);

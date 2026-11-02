@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Dictatia.Api.AIProcessing.Infrastructure;
+using Dictatia.Api.AIProcessing.Domain;
 using Microsoft.Extensions.Options;
 
 namespace Dictatia.Api.AIProcessing.Application;
@@ -57,10 +58,21 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
         Guid clipId,
         AiTranscriptionOutput? output,
         out AiJobMultiClipResult? updated,
-        out string? serialized)
+        out string? serialized) =>
+        TryAppendTranscription(current, lease, clipId, output, out updated, out serialized, out _);
+
+    public bool TryAppendTranscription(
+        AiJobMultiClipResult current,
+        AiJobLease lease,
+        Guid clipId,
+        AiTranscriptionOutput? output,
+        out AiJobMultiClipResult? updated,
+        out string? serialized,
+        out string? failureCode)
     {
         updated = null;
         serialized = null;
+        failureCode = AiJobFailureCodes.ProviderOutputInvalid;
         if (!IsValidPartial(current, lease, requireTranscription: false) ||
             current.Transcriptions.Count >= lease.OrderedClipIds.Count ||
             lease.OrderedClipIds[current.Transcriptions.Count] != clipId ||
@@ -70,11 +82,17 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
 
         var transcriptBytes = Encoding.UTF8.GetByteCount(output.Transcript);
         if (transcriptBytes > limits.MaxTranscriptBytesPerClip)
+        {
+            failureCode = AiJobFailureCodes.ResultTooLarge;
             return false;
+        }
 
         var totalTranscriptBytes = current.Transcriptions.Sum(item => Encoding.UTF8.GetByteCount(item.Transcript));
         if (totalTranscriptBytes + transcriptBytes > limits.MaxTotalTranscriptBytes)
+        {
+            failureCode = AiJobFailureCodes.ResultTooLarge;
             return false;
+        }
 
         var candidate = current with
         {
@@ -84,9 +102,14 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
                 .ToArray(),
             Extraction = null
         };
-        if (!TrySerializeWithinLimit(candidate, out serialized)) return false;
+        if (!TrySerializeWithinLimit(candidate, out serialized))
+        {
+            failureCode = AiJobFailureCodes.ResultTooLarge;
+            return false;
+        }
 
         updated = candidate;
+        failureCode = null;
         return true;
     }
 
@@ -95,10 +118,20 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
         AiJobLease lease,
         AiExtractionOutput? output,
         out AiJobMultiClipResult? completed,
-        out string? serialized)
+        out string? serialized) =>
+        TryComplete(current, lease, output, out completed, out serialized, out _);
+
+    public bool TryComplete(
+        AiJobMultiClipResult current,
+        AiJobLease lease,
+        AiExtractionOutput? output,
+        out AiJobMultiClipResult? completed,
+        out string? serialized,
+        out string? failureCode)
     {
         completed = null;
         serialized = null;
+        failureCode = AiJobFailureCodes.ProviderOutputInvalid;
         if (!IsValidPartial(current, lease, requireTranscription: true) ||
             current.Transcriptions.Count != lease.OrderedClipIds.Count ||
             output is null || string.IsNullOrWhiteSpace(output.Summary) ||
@@ -111,7 +144,11 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
                                    Encoding.UTF8.GetByteCount(output.Provider) +
                                    Encoding.UTF8.GetByteCount(output.Model) +
                                    output.KeyPoints.Sum(point => Encoding.UTF8.GetByteCount(point));
-        if (extractionTextBytes > limits.MaxExtractionBytes) return false;
+        if (extractionTextBytes > limits.MaxExtractionBytes)
+        {
+            failureCode = AiJobFailureCodes.ResultTooLarge;
+            return false;
+        }
 
         var extraction = new AiJobStructuredExtraction(
             1,
@@ -120,12 +157,20 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
             output.Provider,
             output.Model);
         if (Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(extraction, ResultJsonOptions)) > limits.MaxExtractionBytes)
+        {
+            failureCode = AiJobFailureCodes.ResultTooLarge;
             return false;
+        }
 
         var candidate = current with { Status = "COMPLETED", Extraction = extraction };
-        if (!TrySerializeWithinLimit(candidate, out serialized)) return false;
+        if (!TrySerializeWithinLimit(candidate, out serialized))
+        {
+            failureCode = AiJobFailureCodes.ResultTooLarge;
+            return false;
+        }
 
         completed = candidate;
+        failureCode = null;
         return true;
     }
 

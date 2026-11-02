@@ -646,23 +646,25 @@ public sealed class OpenApiContractTests
     }
 
     [Fact]
-    public void Mvp010_contract_exposes_only_owner_private_job_create_read_and_list_with_versioned_results()
+    public void Mvp010_contract_exposes_owner_private_job_create_read_list_and_manual_retry()
     {
         var document = LoadContract();
         var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
         var schemas = Mapping(Mapping(document, "components"), "schemas");
         var collection = Mapping(paths, "/api/v1/ai-jobs");
         var detail = Mapping(paths, "/api/v1/ai-jobs/{jobId}");
+        var retryPath = Mapping(paths, "/api/v1/ai-jobs/{jobId}/retry");
         var list = Mapping(collection, "get");
         var create = Mapping(collection, "post");
         var get = Mapping(detail, "get");
+        var retry = Mapping(retryPath, "post");
 
         Assert.Equal("listAiJobs", Scalar(list, "operationId"));
         Assert.Equal("createAiJob", Scalar(create, "operationId"));
         Assert.Equal("getAiJob", Scalar(get, "operationId"));
-        Assert.DoesNotContain(paths.Children.Keys, key => key.ToString().Contains("/api/v1/ai-jobs/{jobId}/retry", StringComparison.Ordinal));
+        Assert.Equal("retryAiJob", Scalar(retry, "operationId"));
 
-        foreach (var operation in new[] { list, create, get })
+        foreach (var operation in new[] { list, create, get, retry })
         {
             var security = Sequence(operation, "security");
             Assert.Single(security.Children);
@@ -680,6 +682,17 @@ public sealed class OpenApiContractTests
         Assert.Contains(createResponses.Children.Keys, key => key.ToString() == "202");
         Assert.Contains(createResponses.Children.Keys, key => key.ToString() == "200");
 
+        var retryParameters = Sequence(retry, "parameters");
+        Assert.Contains(retryParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CsrfHeader");
+        Assert.Contains(retryParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/AiJobRetryIdempotencyKey");
+        var retryRequest = Mapping(schemas, "AiJobRetryRequest");
+        Assert.Contains("expectedExecutionNumber", Sequence(retryRequest, "required").Children.Select(node => node.ToString()));
+        Assert.Contains("three total automatic claims", Scalar(retry, "description"), StringComparison.Ordinal);
+        var retryResponses = Mapping(retry, "responses");
+        Assert.Contains(retryResponses.Children.Keys, key => key.ToString() == "202");
+        Assert.Contains(retryResponses.Children.Keys, key => key.ToString() == "200");
+        Assert.Contains(retryResponses.Children.Keys, key => key.ToString() == "409");
+
         var request = Mapping(schemas, "AiJobCreateRequest");
         Assert.Contains("privateNoteId", Sequence(request, "required").Children.Select(node => node.ToString()));
         Assert.Contains("clipIds", Sequence(request, "required").Children.Select(node => node.ToString()));
@@ -692,6 +705,9 @@ public sealed class OpenApiContractTests
         var responseProperties = Mapping(Mapping(schemas, "AiJobResponse"), "properties");
         Assert.DoesNotContain("ownerUserId", responseProperties.Children.Keys.Select(key => key.ToString()), StringComparer.Ordinal);
         Assert.Contains(responseProperties.Children.Keys, key => key.ToString() == "result");
+        Assert.Contains(responseProperties.Children.Keys, key => key.ToString() == "executionNumber");
+        Assert.Contains(responseProperties.Children.Keys, key => key.ToString() == "automaticAttemptsInExecution");
+        Assert.Contains(responseProperties.Children.Keys, key => key.ToString() == "lastFailureCode");
         var resultUnion = Sequence(Mapping(responseProperties, "result"), "oneOf");
         Assert.Contains(resultUnion.Children, variant =>
             Scalar(Assert.IsType<YamlMappingNode>(variant), "$ref") == "#/components/schemas/AiJobMultiClipResult");

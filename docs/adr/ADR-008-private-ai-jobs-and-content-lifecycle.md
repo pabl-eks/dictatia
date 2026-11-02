@@ -33,8 +33,12 @@ ended. File deletion and PostgreSQL changes cannot share a native transaction.
   active member and that the source still belongs to that owner. A lease
   generation or equivalent
   fencing condition prevents an expired worker from overwriting a later
-  attempt. Use limited safe retries and recoverable versioned results in
-  MVP-010; advanced backoff, cancellation and cleanup remain later work.
+  attempt. MVP-010 Slice 4 implements a PostgreSQL-clocked heartbeat and lease
+  renewal, cancellation after lease loss, recovery after restart with fencing,
+  a maximum of three automatic attempts per execution, persisted backoff and
+  idempotent manual retry for recoverable failed jobs. Whole-note deletion
+  removes associated AI jobs and private results through the approved lifecycle.
+  These controls do not make external provider side effects transactional.
 - Keep original audio private by default until owner-initiated deletion. A
   deleted source cannot be silently replaced by another clip: processing must
   stop or report a recoverable source-unavailable result. Already persisted
@@ -48,6 +52,11 @@ ended. File deletion and PostgreSQL changes cannot share a native transaction.
   protocol for audio. No database/filesystem atomicity or distributed
   transaction is claimed. Provider-side retention and backups require
   disclosure in their relevant increments.
+- Before integrating real providers in MVP-011, evaluate cooperative
+  cancellation, provider idempotency where available, duplicate billable work
+  and consumption/cost limits. Revalidate each source through the Recordings
+  boundary immediately before reading or sending it, so deleted or invalid
+  sources do not trigger unnecessary provider calls.
 
 ## Alternatives considered
 

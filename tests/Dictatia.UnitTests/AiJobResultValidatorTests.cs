@@ -153,5 +153,5 @@ public sealed class AiJobResultValidatorTests
 
     private static Dictatia.Api.AIProcessing.Application.AiJobLease CreateLease(IReadOnlyList<Guid>? clipIds = null) =>
         new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), clipIds ?? [Guid.NewGuid(), Guid.NewGuid()],
-            new string('a', 64), Guid.NewGuid(), 1, DateTime.UtcNow.AddMinutes(2));
+            new string('a', 64), Guid.NewGuid(), 1, 1, 1, DateTime.UtcNow.AddMinutes(2));
 }

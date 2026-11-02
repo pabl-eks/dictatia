@@ -86,6 +86,19 @@ public sealed class AuthRateLimiter(IMemoryCache cache)
             ipLimit,
             identityLimit);
 
+    /// <summary>
+    /// Manual AI job retries are bounded per authenticated owner and source IP.
+    /// The identity is resolved only after active-membership authorization.
+    /// </summary>
+    public RateLimitDecision TryConsumeAiJobRetry(string remoteIp, string identity) =>
+        TryConsumeWindow(
+            "ai-job-retry",
+            remoteIp,
+            identity,
+            TimeSpan.FromMinutes(1),
+            ipLimit: 30,
+            identityLimit: 5);
+
     private RateLimitDecision TryConsumeWindow(
         string operation,
         string remoteIp,

@@ -225,6 +225,14 @@ builder.Services.AddOpenApi("v1", options =>
             AddResponseHeader(createAiJobOperation, "202", "Location", "uri-reference");
         }
 
+        if (FindOperation(document, "retryAiJob") is { } retryAiJobOperation)
+        {
+            AddParameter(retryAiJobOperation, "X-CSRF-TOKEN", ParameterLocation.Header, true, JsonSchemaType.String, minLength: 1);
+            AddParameter(retryAiJobOperation, "Idempotency-Key", ParameterLocation.Header, true, JsonSchemaType.String, minLength: 16, maxLength: 128);
+            AddResponseHeader(retryAiJobOperation, "200", "Location", "uri-reference");
+            AddResponseHeader(retryAiJobOperation, "202", "Location", "uri-reference");
+        }
+
         if (FindOperation(document, "generateActivitySummary") is { } activitySummaryOperation)
         {
             AddParameter(activitySummaryOperation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String,
@@ -491,7 +499,7 @@ builder.Services.AddOpenApi("v1", options =>
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
         }
 
-        foreach (var operationId in new[] { "listPrivateNotes", "createPrivateNote", "getPrivateNote", "updatePrivateNote", "deletePrivateNote", "uploadPrivateNoteAudio", "downloadPrivateNoteAudio", "deletePrivateNoteAudio", "listAiJobs", "createAiJob", "getAiJob" })
+        foreach (var operationId in new[] { "listPrivateNotes", "createPrivateNote", "getPrivateNote", "updatePrivateNote", "deletePrivateNote", "uploadPrivateNoteAudio", "downloadPrivateNoteAudio", "deletePrivateNoteAudio", "listAiJobs", "createAiJob", "getAiJob", "retryAiJob" })
         {
             if (FindOperation(document, operationId) is { } operation)
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
@@ -719,7 +727,7 @@ builder.Services.AddOpenApi("v1", options =>
             {
                 responseSchema.AdditionalPropertiesAllowed = false;
                 responseSchema.Required = new HashSet<string>(
-                    ["id", "privateNoteId", "sourceClipIds", "status", "createdAtUtc", "updatedAtUtc"], StringComparer.Ordinal);
+                    ["id", "privateNoteId", "sourceClipIds", "status", "executionNumber", "automaticAttemptsInExecution", "totalAutomaticAttempts", "lastFailureCode", "lastFailureRecoverable", "nextAttemptAtUtc", "createdAtUtc", "updatedAtUtc"], StringComparer.Ordinal);
                 if (responseProperties.TryGetValue("status", out var statusComponent) && statusComponent is OpenApiSchema statusSchema)
                 {
                     statusSchema.Type = JsonSchemaType.String;
@@ -736,6 +744,40 @@ builder.Services.AddOpenApi("v1", options =>
                     sourceClipIdsSchema.MinItems = 1;
                     sourceClipIdsSchema.MaxItems = 12;
                     sourceClipIdsSchema.UniqueItems = true;
+                }
+                if (responseProperties.TryGetValue("executionNumber", out var executionComponent) && executionComponent is OpenApiSchema executionSchema)
+                {
+                    executionSchema.Type = JsonSchemaType.Integer;
+                    executionSchema.Format = "int64";
+                    executionSchema.Minimum = "1";
+                }
+                if (responseProperties.TryGetValue("automaticAttemptsInExecution", out var attemptsComponent) && attemptsComponent is OpenApiSchema attemptsSchema)
+                {
+                    attemptsSchema.Type = JsonSchemaType.Integer;
+                    attemptsSchema.Minimum = "0";
+                    attemptsSchema.Maximum = "3";
+                }
+                if (responseProperties.TryGetValue("totalAutomaticAttempts", out var totalAttemptsComponent) && totalAttemptsComponent is OpenApiSchema totalAttemptsSchema)
+                {
+                    totalAttemptsSchema.Type = JsonSchemaType.Integer;
+                    totalAttemptsSchema.Format = "int64";
+                    totalAttemptsSchema.Minimum = "0";
+                }
+                if (responseProperties.TryGetValue("lastFailureRecoverable", out var recoverableComponent) && recoverableComponent is OpenApiSchema recoverableSchema)
+                    recoverableSchema.Type = JsonSchemaType.Boolean;
+
+                if (aiJobSchemas.TryGetValue("AiJobRetryRequest", out var retryRequestComponent) &&
+                    retryRequestComponent is OpenApiSchema retryRequestSchema && retryRequestSchema.Properties is { } retryRequestProperties)
+                {
+                    retryRequestSchema.AdditionalPropertiesAllowed = false;
+                    retryRequestSchema.Required = new HashSet<string>(["expectedExecutionNumber"], StringComparer.Ordinal);
+                    if (retryRequestProperties.TryGetValue("expectedExecutionNumber", out var expectedExecutionComponent) &&
+                        expectedExecutionComponent is OpenApiSchema expectedExecutionSchema)
+                    {
+                        expectedExecutionSchema.Type = JsonSchemaType.Integer;
+                        expectedExecutionSchema.Format = "int64";
+                        expectedExecutionSchema.Minimum = "1";
+                    }
                 }
 
                 var legacySourceClipIds = ArraySchema(StringSchema(format: "uuid"), minItems: 1, maxItems: 12, uniqueItems: true);

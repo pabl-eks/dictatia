@@ -11,11 +11,18 @@ using Microsoft.AspNetCore.Antiforgery;
 namespace Dictatia.Api.AIProcessing.Api;
 
 public sealed record AiJobCreateRequest(Guid PrivateNoteId, Guid[]? ClipIds);
+public sealed record AiJobRetryRequest(long ExpectedExecutionNumber);
 public sealed record AiJobResponse(
     Guid Id,
     Guid PrivateNoteId,
     Guid[] SourceClipIds,
     string Status,
+    long ExecutionNumber,
+    int AutomaticAttemptsInExecution,
+    long TotalAutomaticAttempts,
+    string? LastFailureCode,
+    bool LastFailureRecoverable,
+    DateTime? NextAttemptAtUtc,
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc,
     JsonElement? Result);
@@ -48,6 +55,14 @@ public static class AiJobEndpoints
         jobs.MapGet("/{jobId:guid}", Get).WithName("getAiJob")
             .Produces<AiJobResponse>().ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests);
+        jobs.MapPost("/{jobId:guid}/retry", Retry).WithName("retryAiJob")
+            .Accepts<AiJobRetryRequest>("application/json")
+            .Produces<AiJobResponse>(StatusCodes.Status202Accepted).Produces<AiJobResponse>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict).ProducesProblem(StatusCodes.Status413PayloadTooLarge)
+            .ProducesProblem(StatusCodes.Status415UnsupportedMediaType).ProducesProblem(StatusCodes.Status422UnprocessableEntity)
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
         return endpoints;
     }
@@ -142,11 +157,87 @@ public static class AiJobEndpoints
             : Results.Ok(ToResponse(job));
     }
 
+    private static async Task<IResult> Retry(
+        Guid jobId,
+        HttpContext context,
+        IAntiforgery antiforgery,
+        AuthenticationService authentication,
+        AuthRateLimiter rateLimiter,
+        AiJobService service,
+        CancellationToken cancellationToken)
+    {
+        var ownerUserId = await AuthorizeAsync(context, authentication, cancellationToken);
+        if (ownerUserId is null) return Results.Empty;
+        if (!await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
+
+        var rateDecision = rateLimiter.TryConsumeAiJobRetry(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            ownerUserId.Value.ToString("N"));
+        if (!rateDecision.Allowed)
+        {
+            context.Response.Headers.RetryAfter = rateDecision.RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return await Problem(context, StatusCodes.Status429TooManyRequests, "Too Many Requests", "rate_limited");
+        }
+
+        var idempotencyKey = context.Request.Headers["Idempotency-Key"].ToString();
+        if (idempotencyKey.Length is < 16 or > 128)
+            return await Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
+        if (!IsJsonRequest(context.Request.ContentType))
+            return await Problem(context, StatusCodes.Status415UnsupportedMediaType, "Unsupported Media Type", "unsupported_media_type");
+
+        var body = await ReadBoundedBodyAsync(context, cancellationToken);
+        if (body is null) return Results.Empty;
+
+        AiJobRetryRequest? request;
+        try
+        {
+            request = JsonSerializer.Deserialize<AiJobRetryRequest>(body, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return await Problem(context, StatusCodes.Status400BadRequest, "Invalid JSON", "invalid_json");
+        }
+
+        if (request is null || request.ExpectedExecutionNumber < 1)
+            return await Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
+
+        var result = await service.RetryAsync(
+            ownerUserId.Value, jobId, request.ExpectedExecutionNumber, idempotencyKey, cancellationToken);
+        if (result.ConflictCode is not null)
+        {
+            var status = result.ConflictCode switch
+            {
+                "not_found" => StatusCodes.Status404NotFound,
+                "owner_inactive" => StatusCodes.Status401Unauthorized,
+                "validation_error" => StatusCodes.Status422UnprocessableEntity,
+                _ => StatusCodes.Status409Conflict
+            };
+            var title = status switch
+            {
+                StatusCodes.Status404NotFound => "Resource Not Found",
+                StatusCodes.Status401Unauthorized => "Unauthorized",
+                StatusCodes.Status422UnprocessableEntity => "Validation Failed",
+                _ => "Request Conflict"
+            };
+            return await Problem(context, status, title, result.ConflictCode);
+        }
+
+        var response = ToResponse(result.Job!);
+        context.Response.Headers.Location = $"/api/v1/ai-jobs/{response.Id:D}";
+        return result.Replayed ? Results.Ok(response) : Results.Accepted(context.Response.Headers.Location, response);
+    }
+
     private static AiJobResponse ToResponse(AiJob job) => new(
         job.Id,
         job.PrivateNoteId,
         job.SourceClipIds,
         job.Status,
+        job.ExecutionNumber,
+        job.AutomaticAttemptsInExecution,
+        job.TotalAutomaticAttempts,
+        job.LastFailureCode,
+        job.LastFailureRecoverable,
+        job.NextAttemptAtUtc,
         job.CreatedAtUtc,
         job.UpdatedAtUtc,
         ParseResult(job.ResultJson));
