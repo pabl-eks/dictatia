@@ -86,6 +86,33 @@ public sealed class AuthRateLimiter(IMemoryCache cache)
             ipLimit,
             identityLimit);
 
+    /// <summary>
+    /// AI job creation is bounded separately from retry so an owner can still
+    /// recover a failed job after reaching the new-job creation limit. The
+    /// authenticated identity is resolved before this method is called.
+    /// </summary>
+    public RateLimitDecision TryConsumeAiJobCreation(string remoteIp, string identity) =>
+        TryConsumeWindow(
+            "ai-job-create",
+            remoteIp,
+            identity,
+            TimeSpan.FromMinutes(1),
+            ipLimit: 30,
+            identityLimit: 5);
+
+    /// <summary>
+    /// Manual AI job retries are bounded per authenticated owner and source IP.
+    /// The identity is resolved only after active-membership authorization.
+    /// </summary>
+    public RateLimitDecision TryConsumeAiJobRetry(string remoteIp, string identity) =>
+        TryConsumeWindow(
+            "ai-job-retry",
+            remoteIp,
+            identity,
+            TimeSpan.FromMinutes(1),
+            ipLimit: 30,
+            identityLimit: 5);
+
     private RateLimitDecision TryConsumeWindow(
         string operation,
         string remoteIp,

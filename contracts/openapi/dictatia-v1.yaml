@@ -57,6 +57,8 @@ tags:
     description: Shared commitments and follow-ups
   - name: PrivateNotes
     description: Owner-private notes and associated validated audio clips
+  - name: AIJobs
+    description: Owner-private asynchronous processing jobs
   - name: Reference
     description: Authenticated reference data used by the application
 paths:
@@ -2086,6 +2088,201 @@ paths:
         '503':
           $ref: '#/components/responses/PrivateNoteStorageFailure'
 
+  /api/v1/ai-jobs:
+    get:
+      operationId: listAiJobs
+      tags: [AIJobs]
+      summary: List the authenticated owner's AI jobs
+      description: >-
+        Returns a bounded page of jobs
+        owned by the active authenticated user, ordered by createdAtUtc
+        descending and job UUID descending, including private results after
+        successful processing. App-only integration Bearer credentials cannot
+        access private jobs.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: A deterministic owner-scoped page of AI jobs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiJobListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+    post:
+      operationId: createAiJob
+      tags: [AIJobs]
+      summary: Create an owner-private AI job for selected note clips
+      description: >-
+        The active user's owner-private
+        note and every selected clip are validated by Recordings. Clip IDs are
+        unique and the server stores them in exactly the order supplied in
+        clipIds. Reordering the same clips changes the idempotency fingerprint.
+        The request stores only source references and creates a persistent
+        asynchronous job without copying audio. Creation is idempotent for
+        seven days, scoped to the owner and order-sensitive request. Reordering
+        the clips with the same key conflicts, as does a different note or clip
+        selection. Creation is limited to five requests per authenticated user
+        and thirty requests per source IP in each one-minute window.
+        Cookie authentication and X-CSRF-TOKEN are required. App-only
+        integration credentials are not supported.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/AiJobIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiJobCreateRequest'
+      responses:
+        '202':
+          description: The owner-private job was created in PENDING state.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiJobResponse'
+        '200':
+          description: The existing job was replayed for an identical idempotent request.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiJobResponse'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/AiJobConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/ai-jobs/{jobId}:
+    get:
+      operationId: getAiJob
+      tags: [AIJobs]
+      summary: Get an owner-private AI job
+      description: >-
+        Returns the job and its versioned private result only to its active
+        authenticated owner. Missing and cross-owner IDs have the same
+        not-found behavior. App-only integration Bearer credentials cannot
+        access private jobs.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AiJobId'
+      responses:
+        '200':
+          description: The owner-private AI job.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiJobResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/ai-jobs/{jobId}/retry:
+    post:
+      operationId: retryAiJob
+      tags: [AIJobs]
+      summary: Start a new execution for a recoverable failed AI job
+      description: >-
+        The active authenticated owner may retry only a FAILED job whose last
+        failure is recoverable and whose exact ordered source remains valid.
+        The job retains its ID and valid partial transcriptions. The request
+        names the expected execution number to prevent stale or concurrent
+        retries. Each new execution receives a fresh budget of three total
+        automatic claims, including the initial claim. Idempotency is scoped
+        to the user, this operation and the job for seven days; reusing a key
+        with a different expected execution conflicts. Cookie authentication,
+        active membership and X-CSRF-TOKEN are required. App-only integration
+        credentials are denied.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AiJobId'
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/AiJobRetryIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiJobRetryRequest'
+      responses:
+        '202':
+          description: A new job execution was queued.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiJobResponse'
+        '200':
+          description: The matching retry operation was replayed idempotently.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiJobResponse'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/AiJobConflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /api/v1/ai/activity-summary:
     post:
       operationId: generateActivitySummary
@@ -3016,6 +3213,24 @@ components:
         type: string
         minLength: 16
         maxLength: 128
+    AiJobIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated key scoped to the authenticated owner and explicitly ordered AI job source selection. Reordering the clips with the same key conflicts. Retained for seven days; no audio or transcript content is stored in idempotency metadata.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+    AiJobRetryIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated key scoped to the authenticated user, ai-job.retry operation and target job. Retained for seven days; reusing the key with a different expected execution number conflicts.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
     CommercialGroupIdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -3099,6 +3314,13 @@ components:
       in: path
       required: true
       description: Stable identifier of a clip belonging to the owner-authorized note.
+      schema:
+        type: string
+        format: uuid
+    AiJobId:
+      name: jobId
+      in: path
+      required: true
       schema:
         type: string
         format: uuid
@@ -3486,6 +3708,16 @@ components:
             $ref: '#/components/schemas/ProblemDetails'
     PrivateNoteConflict:
       description: Private-note conflict. Stable codes include idempotency_conflict, private_note_empty, private_note_audio_exists, private_note_multiple_audio_clips, private_note_clip_limit_exceeded, private_note_audio_aggregate_limit_exceeded and customer_has_private_notes; no owner or storage details are disclosed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    AiJobConflict:
+      description: >-
+        The request conflicts with an existing idempotency payload or job
+        state. Retry conflicts include stale execution numbers, states that
+        cannot be retried, non-recoverable failures, changed sources and
+        invalid partial results. Codes are stable and contain no private data.
       content:
         application/problem+json:
           schema:
@@ -3912,6 +4144,271 @@ components:
             format: binary
             maxLength: 26214400
           description: Repeated audio parts; each is limited to 25 MiB and 10 minutes, and the final note is limited to 60 aggregate minutes and 200 MiB. Actual container and duration metadata are validated server-side. WebM/Opus accepts .webm and .weba filenames and audio/webm MIME parameters such as codecs=opus.
+    AiJobCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [privateNoteId, clipIds]
+      properties:
+        privateNoteId:
+          type: string
+          format: uuid
+        clipIds:
+          type: array
+          minItems: 1
+          maxItems: 12
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+          description: Selected clip IDs belonging to privateNoteId. The server preserves this exact order in the job and both source and request fingerprints.
+    AiJobStatus:
+      type: string
+      enum: [PENDING, PROCESSING, COMPLETED, FAILED]
+      description: Persisted processing lifecycle for the implemented worker.
+    AiJobResponse:
+      type: object
+      additionalProperties: false
+      required: [id, privateNoteId, sourceClipIds, status, executionNumber, automaticAttemptsInExecution, totalAutomaticAttempts, lastFailureCode, lastFailureRecoverable, nextAttemptAtUtc, createdAtUtc, updatedAtUtc]
+      properties:
+        id:
+          type: string
+          format: uuid
+        privateNoteId:
+          type: string
+          format: uuid
+        sourceClipIds:
+          type: array
+          minItems: 1
+          maxItems: 12
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+          description: Exact source clips in the order supplied during creation. No storage key or audio bytes are returned.
+        status:
+          $ref: '#/components/schemas/AiJobStatus'
+        executionNumber:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Monotonically increasing execution number; a manual retry starts a new execution.
+        automaticAttemptsInExecution:
+          type: integer
+          minimum: 0
+          maximum: 3
+          description: Automatic claims consumed in this execution. The initial claim counts as attempt one.
+        totalAutomaticAttempts:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Lifetime count of automatic claims, including claims recovered after lease expiry.
+        lastFailureCode:
+          type: [string, 'null']
+          maxLength: 64
+          enum: [provider_failure, provider_timeout, worker_interrupted, source_unavailable, source_incompatible, owner_inactive, partial_result_invalid, provider_output_invalid, result_too_large, null]
+          description: Stable safe failure code; never includes provider or private content.
+        lastFailureRecoverable:
+          type: boolean
+        nextAttemptAtUtc:
+          type: [string, 'null']
+          format: date-time
+          description: PostgreSQL-scheduled automatic retry time, when applicable.
+        result:
+          oneOf:
+            - $ref: '#/components/schemas/AiJobResult'
+            - $ref: '#/components/schemas/AiJobMultiClipResult'
+            - type: 'null'
+          description: >-
+            Owner-private versioned output. A multi-clip result may contain
+            validated partial transcriptions while the job is processing.
+        createdAtUtc:
+          type: string
+          format: date-time
+        updatedAtUtc:
+          type: string
+          format: date-time
+    AiJobRetryRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedExecutionNumber]
+      properties:
+        expectedExecutionNumber:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Execution number observed by the owner before requesting the retry.
+    AiJobResult:
+      type: object
+      additionalProperties: false
+      description: Version 1 single-result payload retained for existing jobs.
+      required: [schemaVersion, source, status, transcript, extraction, providers]
+      properties:
+        schemaVersion:
+          type: integer
+          enum: [1]
+        source:
+          type: object
+          additionalProperties: false
+          required: [privateNoteId, clipIds]
+          properties:
+            privateNoteId:
+              type: string
+              format: uuid
+            clipIds:
+              type: array
+              minItems: 1
+              maxItems: 12
+              items:
+                type: string
+                format: uuid
+              description: Exact source clip order selected by the owner.
+        status:
+          type: string
+          enum: [COMPLETED]
+        transcript:
+          type: string
+        extraction:
+          type: object
+          additionalProperties: false
+          required: [summary, keyPoints]
+          properties:
+            summary:
+              type: string
+            keyPoints:
+              type: array
+              items:
+                type: string
+        providers:
+          type: object
+          additionalProperties: false
+          required: [transcriptionProvider, transcriptionModel, extractionProvider, extractionModel]
+          properties:
+            transcriptionProvider:
+              type: string
+            transcriptionModel:
+              type: string
+            extractionProvider:
+              type: string
+            extractionModel:
+              type: string
+    AiJobMultiClipResult:
+      type: object
+      additionalProperties: false
+      description: >-
+        Version 2 ordered, incrementally persisted multi-clip result. Configurable
+        UTF-8 defaults are 65536 bytes per transcript, 524288 bytes total
+        transcripts, 65536 bytes for extraction and 1048576 bytes for the full
+        persisted JSON document.
+      required: [schemaVersion, source, status, transcriptions, extraction]
+      properties:
+        schemaVersion:
+          type: integer
+          enum: [2]
+        source:
+          $ref: '#/components/schemas/AiJobMultiClipSource'
+        status:
+          type: string
+          enum: [PARTIAL, COMPLETED]
+        transcriptions:
+          type: array
+          minItems: 1
+          maxItems: 12
+          description: Completed clip transcriptions in source order; this is a prefix until all clips are complete. Each transcript and the aggregate are bounded by configured UTF-8 byte limits.
+          items:
+            $ref: '#/components/schemas/AiJobClipTranscript'
+        extraction:
+          oneOf:
+            - $ref: '#/components/schemas/AiJobStructuredExtraction'
+            - type: 'null'
+          description: Present only after all source clips have valid transcriptions.
+    AiJobMultiClipSource:
+      type: object
+      additionalProperties: false
+      required: [privateNoteId, clipIds, sourceFingerprint]
+      properties:
+        privateNoteId:
+          type: string
+          format: uuid
+        clipIds:
+          type: array
+          minItems: 1
+          maxItems: 12
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+          description: Exact source clip order selected by the owner.
+        sourceFingerprint:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: Order-sensitive SHA-256 fingerprint of the original source selection.
+    AiJobClipTranscript:
+      type: object
+      additionalProperties: false
+      required: [clipId, transcript, transcriptionProvider, transcriptionModel]
+      properties:
+        clipId:
+          type: string
+          format: uuid
+        transcript:
+          type: string
+          description: UTF-8 encoded size is bounded by the configured per-clip limit.
+        transcriptionProvider:
+          type: string
+          minLength: 1
+          maxLength: 128
+        transcriptionModel:
+          type: string
+          minLength: 1
+          maxLength: 128
+    AiJobStructuredExtraction:
+      type: object
+      additionalProperties: false
+      description: Strict version 1 simulated extraction schema; the encoded extraction size is bounded by configuration.
+      required: [schemaVersion, summary, keyPoints, provider, model]
+      properties:
+        schemaVersion:
+          type: integer
+          enum: [1]
+        summary:
+          type: string
+          minLength: 1
+        keyPoints:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            minLength: 1
+        provider:
+          type: string
+          minLength: 1
+          maxLength: 128
+        model:
+          type: string
+          minLength: 1
+          maxLength: 128
+    AiJobListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AiJobResponse'
+        page:
+          type: integer
+          format: int32
+          minimum: 1
+        pageSize:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          format: int32
+          minimum: 0
     PrivateNoteAudioUploadRequest:
       type: object
       additionalProperties: false

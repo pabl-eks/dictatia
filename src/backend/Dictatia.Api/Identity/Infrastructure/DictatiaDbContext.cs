@@ -1,5 +1,6 @@
 using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Customers.Domain;
+using Dictatia.Api.AIProcessing.Domain;
 using Dictatia.Api.Contacts.Domain;
 using Dictatia.Api.Activities.Domain;
 using Dictatia.Api.Commitments.Domain;
@@ -31,6 +32,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
     public DbSet<Commitment> Commitments => Set<Commitment>();
     public DbSet<PrivateNote> PrivateNotes => Set<PrivateNote>();
     public DbSet<PrivateNoteAudioClip> PrivateNoteAudioClips => Set<PrivateNoteAudioClip>();
+    public DbSet<AiJob> AiJobs => Set<AiJob>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -504,6 +506,53 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 .WithMany(note => note.AudioClips)
                 .HasForeignKey(clip => clip.PrivateNoteId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<AiJob>(entity =>
+        {
+            entity.ToTable("AIJobs", table =>
+            {
+                table.HasCheckConstraint("CK_AIJobs_Status", "\"Status\" IN ('PENDING', 'PROCESSING', 'COMPLETED', 'FAILED')");
+                table.HasCheckConstraint("CK_AIJobs_SourceClipIds_Count", "cardinality(\"SourceClipIds\") BETWEEN 1 AND 12");
+                table.HasCheckConstraint("CK_AIJobs_IdempotencyMetadata", "((\"CreationIdempotencyKey\" IS NULL AND \"CreationRequestFingerprint\" IS NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NULL) OR (\"CreationIdempotencyKey\" IS NOT NULL AND \"CreationRequestFingerprint\" IS NOT NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NOT NULL))");
+                table.HasCheckConstraint("CK_AIJobs_LeaseState", "((\"Status\" = 'PROCESSING' AND \"LeaseOwnerId\" IS NOT NULL AND \"LeaseExpiresAtUtc\" IS NOT NULL) OR (\"Status\" <> 'PROCESSING' AND \"LeaseOwnerId\" IS NULL AND \"LeaseExpiresAtUtc\" IS NULL))");
+                table.HasCheckConstraint("CK_AIJobs_LeaseGeneration", "\"LeaseGeneration\" >= 0");
+                table.HasCheckConstraint("CK_AIJobs_AttemptCounters", "\"ExecutionNumber\" >= 1 AND \"AutomaticAttemptsInExecution\" BETWEEN 0 AND 3 AND \"TotalAutomaticAttempts\" >= \"AutomaticAttemptsInExecution\"");
+                table.HasCheckConstraint("CK_AIJobs_FailureCode", "\"LastFailureCode\" IS NULL OR \"LastFailureCode\" IN ('provider_failure', 'provider_timeout', 'worker_interrupted', 'source_unavailable', 'source_incompatible', 'owner_inactive', 'partial_result_invalid', 'provider_output_invalid', 'result_too_large')");
+                table.HasCheckConstraint("CK_AIJobs_NextAttemptState", "\"NextAttemptAtUtc\" IS NULL OR \"Status\" = 'PENDING'");
+                table.HasCheckConstraint("CK_AIJobs_FailureRecoverability", "\"LastFailureCode\" IS NOT NULL OR \"LastFailureRecoverable\" = FALSE");
+            });
+            entity.HasKey(job => job.Id);
+            entity.Property(job => job.OwnerUserId).IsRequired();
+            entity.Property(job => job.PrivateNoteId).IsRequired();
+            entity.Property(job => job.SourceClipIds).HasColumnType("uuid[]").IsRequired();
+            entity.Property(job => job.SourceFingerprint).HasMaxLength(64).IsRequired();
+            entity.Property(job => job.Status).HasMaxLength(16).IsRequired();
+            entity.Property(job => job.ExecutionNumber).HasDefaultValue(1L);
+            entity.Property(job => job.AutomaticAttemptsInExecution).HasDefaultValue(0);
+            entity.Property(job => job.TotalAutomaticAttempts).HasDefaultValue(0L);
+            entity.Property(job => job.NextAttemptAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(job => job.LastFailureCode).HasMaxLength(64);
+            entity.Property(job => job.LastFailureRecoverable).HasDefaultValue(false);
+            entity.Property(job => job.CreationIdempotencyKey).HasMaxLength(128);
+            entity.Property(job => job.CreationRequestFingerprint).HasMaxLength(64);
+            entity.Property(job => job.CreationIdempotencyExpiresAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(job => job.LeaseOwnerId);
+            entity.Property(job => job.LeaseExpiresAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(job => job.LeaseGeneration).HasDefaultValue(0L);
+            entity.Property(job => job.ResultJson).HasColumnType("jsonb");
+            entity.Property(job => job.CreatedAtUtc).HasColumnType("timestamp with time zone").IsRequired();
+            entity.Property(job => job.UpdatedAtUtc).HasColumnType("timestamp with time zone").IsRequired();
+            entity.HasIndex(job => new { job.OwnerUserId, job.CreatedAtUtc, job.Id })
+                .HasDatabaseName("IX_AIJobs_OwnerCreatedId");
+            entity.HasIndex(job => job.PrivateNoteId)
+                .HasDatabaseName("IX_AIJobs_PrivateNoteId");
+            entity.HasIndex(job => new { job.OwnerUserId, job.CreationIdempotencyKey })
+                .HasDatabaseName("UX_AIJobs_OwnerCreationIdempotency")
+                .HasFilter("\"CreationIdempotencyKey\" IS NOT NULL")
+                .IsUnique();
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(job => job.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<PrivateNote>().WithMany().HasForeignKey(job => job.PrivateNoteId).OnDelete(DeleteBehavior.Cascade);
         });
 
         builder.Entity<CustomerDeletionAudit>(entity =>

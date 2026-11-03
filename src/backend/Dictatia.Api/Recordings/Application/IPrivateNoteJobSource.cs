@@ -1,0 +1,32 @@
+namespace Dictatia.Api.Recordings.Application;
+
+public sealed record PrivateNoteJobSource(Guid PrivateNoteId, IReadOnlyList<Guid> OrderedClipIds);
+
+public interface IPrivateNoteJobSource
+{
+    /// <summary>
+    /// Resolves a requested selection while the caller holds a transaction.
+    /// The parent note is locked until that transaction completes so a
+    /// concurrent clip edit cannot change the source snapshot during job creation.
+    /// The returned clip IDs retain the exact order supplied by the caller.
+    /// </summary>
+    Task<PrivateNoteJobSource?> ResolveJobSourceAsync(
+        Guid ownerUserId,
+        Guid privateNoteId,
+        IReadOnlyCollection<Guid> selectedClipIds,
+        CancellationToken cancellationToken);
+
+    /// <summary>Checks that the persisted source still belongs to its recorded owner.</summary>
+    Task<bool> IsJobSourceAvailableAsync(
+        Guid ownerUserId,
+        Guid privateNoteId,
+        IReadOnlyCollection<Guid> selectedClipIds,
+        CancellationToken cancellationToken);
+
+    /// <summary>Locks the note against concurrent source edits while a result is committed.</summary>
+    Task<bool> LockJobSourceForResultAsync(
+        Guid ownerUserId,
+        Guid privateNoteId,
+        IReadOnlyCollection<Guid> selectedClipIds,
+        CancellationToken cancellationToken);
+}

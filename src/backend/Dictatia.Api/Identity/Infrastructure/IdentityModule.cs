@@ -143,6 +143,35 @@ public static class IdentityModule
         services.AddScoped<Dictatia.Api.Customers.Application.ICustomerCommitmentReferenceChecker, Dictatia.Api.Commitments.Application.CommitmentReferenceChecker>();
         services.AddScoped<Dictatia.Api.Customers.Application.ICustomerPrivateNoteReferenceChecker, Dictatia.Api.Recordings.Application.PrivateNoteReferenceChecker>();
         services.AddScoped<Dictatia.Api.Recordings.Application.PrivateNoteService>();
+        services.AddScoped<Dictatia.Api.Recordings.Application.IPrivateNoteJobSource>(serviceProvider =>
+            serviceProvider.GetRequiredService<Dictatia.Api.Recordings.Application.PrivateNoteService>());
+        services.AddScoped<Dictatia.Api.AIProcessing.Application.AiJobService>();
+        services.AddScoped<Dictatia.Api.AIProcessing.Application.AiJobProcessor>();
+        services.AddScoped<Dictatia.Api.AIProcessing.Application.AiJobResultValidator>();
+        services.AddSingleton<Dictatia.Api.AIProcessing.Application.IAiTranscriptionProvider, Dictatia.Api.AIProcessing.Application.FakeAiTranscriptionProvider>();
+        services.AddSingleton<Dictatia.Api.AIProcessing.Application.IAiExtractionProvider, Dictatia.Api.AIProcessing.Application.FakeAiExtractionProvider>();
+        services.AddOptions<Dictatia.Api.AIProcessing.Infrastructure.AiJobWorkerOptions>()
+            .Bind(configuration.GetSection(Dictatia.Api.AIProcessing.Infrastructure.AiJobWorkerOptions.SectionName))
+            .Validate(options => options.PollIntervalMilliseconds is >= 10 and <= 60_000,
+                "AI job worker polling must be between 10 and 60000 milliseconds.")
+            .Validate(options => options.LeaseDurationSeconds is >= 1 and <= 86_400,
+                "AI job worker leases must be between 1 and 86400 seconds.")
+            .Validate(options => options.LeaseRenewalIntervalMilliseconds >= 10 &&
+                                 options.LeaseRenewalIntervalMilliseconds * 2L < options.LeaseDurationSeconds * 1_000L,
+                "AI job lease renewal must be at least 10 milliseconds and less than half the lease duration.")
+            .ValidateOnStart();
+        services.AddOptions<Dictatia.Api.AIProcessing.Infrastructure.AiJobResultLimitsOptions>()
+            .Bind(configuration.GetSection(Dictatia.Api.AIProcessing.Infrastructure.AiJobResultLimitsOptions.SectionName))
+            .Validate(options =>
+                    options.MaxTranscriptBytesPerClip is >= 1 and <= 1_048_576 &&
+                    options.MaxTotalTranscriptBytes >= options.MaxTranscriptBytesPerClip &&
+                    options.MaxTotalTranscriptBytes <= 4_194_304 &&
+                    options.MaxExtractionBytes is >= 1 and <= 1_048_576 &&
+                    options.MaxPersistedResultBytes is >= 1 and <= 8_388_608 &&
+                    options.MaxPersistedResultBytes >= options.MaxTotalTranscriptBytes + options.MaxExtractionBytes + 4_096,
+                "AI job result byte limits must be positive, bounded, and leave room for the configured transcript and extraction limits.")
+            .ValidateOnStart();
+        services.AddHostedService<Dictatia.Api.AIProcessing.Infrastructure.AiJobBackgroundService>();
         services.AddSingleton<Dictatia.Api.Recordings.Application.IPrivateNoteAudioStorage, Dictatia.Api.Recordings.Application.PrivateNoteAudioStorage>();
         services.Configure<Dictatia.Api.Recordings.Application.PrivateNoteAudioConversionOptions>(configuration.GetSection(Dictatia.Api.Recordings.Application.PrivateNoteAudioConversionOptions.SectionName));
         services.AddSingleton<Dictatia.Api.Recordings.Application.IPrivateNoteAudioConverter, Dictatia.Api.Recordings.Application.FfmpegPrivateNoteAudioConverter>();

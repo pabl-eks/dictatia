@@ -6,6 +6,7 @@ using Dictatia.Api.Contacts.Api;
 using Dictatia.Api.Activities.Api;
 using Dictatia.Api.Commitments.Api;
 using Dictatia.Api.Recordings.Api;
+using Dictatia.Api.AIProcessing.Api;
 using Microsoft.OpenApi;
 using Microsoft.AspNetCore.HttpOverrides;
 using System.Globalization;
@@ -97,6 +98,38 @@ builder.Services.AddOpenApi("v1", options =>
             foreach (var status in statuses) AddResponseHeader(operation, status, "ETag");
         }
 
+        static OpenApiSchema ObjectSchema(Dictionary<string, IOpenApiSchema> properties, params string[] required) => new()
+        {
+            Type = JsonSchemaType.Object,
+            AdditionalPropertiesAllowed = false,
+            Properties = properties,
+            Required = new HashSet<string>(required, StringComparer.Ordinal)
+        };
+
+        static OpenApiSchema StringSchema(
+            string? format = null,
+            int? minLength = null,
+            int? maxLength = null,
+            string? pattern = null,
+            string? description = null) => new()
+            {
+                Type = JsonSchemaType.String,
+                Format = format,
+                MinLength = minLength,
+                MaxLength = maxLength,
+                Pattern = pattern,
+                Description = description
+            };
+
+        static OpenApiSchema ArraySchema(IOpenApiSchema items, int? minItems = null, int? maxItems = null, bool uniqueItems = false) => new()
+        {
+            Type = JsonSchemaType.Array,
+            Items = items,
+            MinItems = minItems,
+            MaxItems = maxItems,
+            UniqueItems = uniqueItems
+        };
+
         foreach (var (path, pathItem) in document.Paths)
         {
             if (pathItem is null)
@@ -112,6 +145,7 @@ builder.Services.AddOpenApi("v1", options =>
 
             foreach (var operation in operations.Values)
             {
+                var aiJobOperation = path.StartsWith("/api/v1/ai-jobs", StringComparison.Ordinal);
                 var customerOrReference = path.StartsWith("/api/v1/customers", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/activities", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/commercial-groups", StringComparison.Ordinal) ||
@@ -121,7 +155,9 @@ builder.Services.AddOpenApi("v1", options =>
                                            path == "/api/v1/users/active" ||
                                            path == "/api/v1/reference/countries";
                 var customerDelete = path == "/api/v1/customers/{customerId}" && operation.OperationId == "deleteCustomer";
-                var scheme = customerDelete
+                var scheme = aiJobOperation
+                    ? "cookieAuth"
+                    : customerDelete
                     ? "cookieAuth"
                     : customerOrReference
                     ? null
@@ -179,6 +215,22 @@ builder.Services.AddOpenApi("v1", options =>
             AddResponseHeader(operation, "200", "Location", "uri-reference");
             AddResponseHeader(operation, "201", "Location", "uri-reference");
             AddEtag(operation, "200", "201");
+        }
+
+        if (FindOperation(document, "createAiJob") is { } createAiJobOperation)
+        {
+            AddParameter(createAiJobOperation, "X-CSRF-TOKEN", ParameterLocation.Header, true, JsonSchemaType.String, minLength: 1);
+            AddParameter(createAiJobOperation, "Idempotency-Key", ParameterLocation.Header, true, JsonSchemaType.String, minLength: 16, maxLength: 128);
+            AddResponseHeader(createAiJobOperation, "200", "Location", "uri-reference");
+            AddResponseHeader(createAiJobOperation, "202", "Location", "uri-reference");
+        }
+
+        if (FindOperation(document, "retryAiJob") is { } retryAiJobOperation)
+        {
+            AddParameter(retryAiJobOperation, "X-CSRF-TOKEN", ParameterLocation.Header, true, JsonSchemaType.String, minLength: 1);
+            AddParameter(retryAiJobOperation, "Idempotency-Key", ParameterLocation.Header, true, JsonSchemaType.String, minLength: 16, maxLength: 128);
+            AddResponseHeader(retryAiJobOperation, "200", "Location", "uri-reference");
+            AddResponseHeader(retryAiJobOperation, "202", "Location", "uri-reference");
         }
 
         if (FindOperation(document, "generateActivitySummary") is { } activitySummaryOperation)
@@ -447,7 +499,7 @@ builder.Services.AddOpenApi("v1", options =>
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
         }
 
-        foreach (var operationId in new[] { "listPrivateNotes", "createPrivateNote", "getPrivateNote", "updatePrivateNote", "deletePrivateNote", "uploadPrivateNoteAudio", "downloadPrivateNoteAudio", "deletePrivateNoteAudio" })
+        foreach (var operationId in new[] { "listPrivateNotes", "createPrivateNote", "getPrivateNote", "updatePrivateNote", "deletePrivateNote", "uploadPrivateNoteAudio", "downloadPrivateNoteAudio", "deletePrivateNoteAudio", "createAiJob", "retryAiJob" })
         {
             if (FindOperation(document, operationId) is { } operation)
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
@@ -655,6 +707,229 @@ builder.Services.AddOpenApi("v1", options =>
             }
         }
 
+        if (document.Components is { Schemas: { } aiJobSchemas })
+        {
+            if (aiJobSchemas.TryGetValue("AiJobCreateRequest", out var requestComponent) &&
+                requestComponent is OpenApiSchema requestSchema && requestSchema.Properties is { } requestProperties)
+            {
+                requestSchema.AdditionalPropertiesAllowed = false;
+                requestSchema.Required = new HashSet<string>(["privateNoteId", "clipIds"], StringComparer.Ordinal);
+                if (requestProperties.TryGetValue("clipIds", out var clipIdsComponent) && clipIdsComponent is OpenApiSchema clipIdsSchema)
+                {
+                    clipIdsSchema.MinItems = 1;
+                    clipIdsSchema.MaxItems = 12;
+                    clipIdsSchema.UniqueItems = true;
+                }
+            }
+
+            if (aiJobSchemas.TryGetValue("AiJobResponse", out var responseComponent) &&
+                responseComponent is OpenApiSchema responseSchema && responseSchema.Properties is { } responseProperties)
+            {
+                responseSchema.AdditionalPropertiesAllowed = false;
+                responseSchema.Required = new HashSet<string>(
+                    ["id", "privateNoteId", "sourceClipIds", "status", "executionNumber", "automaticAttemptsInExecution", "totalAutomaticAttempts", "lastFailureCode", "lastFailureRecoverable", "nextAttemptAtUtc", "createdAtUtc", "updatedAtUtc"], StringComparer.Ordinal);
+                if (responseProperties.TryGetValue("status", out var statusComponent) && statusComponent is OpenApiSchema statusSchema)
+                {
+                    statusSchema.Type = JsonSchemaType.String;
+                    statusSchema.Enum =
+                    [
+                        JsonValue.Create("PENDING")!,
+                        JsonValue.Create("PROCESSING")!,
+                        JsonValue.Create("COMPLETED")!,
+                        JsonValue.Create("FAILED")!
+                    ];
+                }
+                if (responseProperties.TryGetValue("sourceClipIds", out var sourceClipIdsComponent) && sourceClipIdsComponent is OpenApiSchema sourceClipIdsSchema)
+                {
+                    sourceClipIdsSchema.MinItems = 1;
+                    sourceClipIdsSchema.MaxItems = 12;
+                    sourceClipIdsSchema.UniqueItems = true;
+                }
+                if (responseProperties.TryGetValue("executionNumber", out var executionComponent) && executionComponent is OpenApiSchema executionSchema)
+                {
+                    executionSchema.Type = JsonSchemaType.Integer;
+                    executionSchema.Format = "int64";
+                    executionSchema.Minimum = "1";
+                }
+                if (responseProperties.TryGetValue("automaticAttemptsInExecution", out var attemptsComponent) && attemptsComponent is OpenApiSchema attemptsSchema)
+                {
+                    attemptsSchema.Type = JsonSchemaType.Integer;
+                    attemptsSchema.Minimum = "0";
+                    attemptsSchema.Maximum = "3";
+                }
+                if (responseProperties.TryGetValue("totalAutomaticAttempts", out var totalAttemptsComponent) && totalAttemptsComponent is OpenApiSchema totalAttemptsSchema)
+                {
+                    totalAttemptsSchema.Type = JsonSchemaType.Integer;
+                    totalAttemptsSchema.Format = "int64";
+                    totalAttemptsSchema.Minimum = "0";
+                }
+                if (responseProperties.TryGetValue("lastFailureRecoverable", out var recoverableComponent) && recoverableComponent is OpenApiSchema recoverableSchema)
+                    recoverableSchema.Type = JsonSchemaType.Boolean;
+
+                if (aiJobSchemas.TryGetValue("AiJobRetryRequest", out var retryRequestComponent) &&
+                    retryRequestComponent is OpenApiSchema retryRequestSchema && retryRequestSchema.Properties is { } retryRequestProperties)
+                {
+                    retryRequestSchema.AdditionalPropertiesAllowed = false;
+                    retryRequestSchema.Required = new HashSet<string>(["expectedExecutionNumber"], StringComparer.Ordinal);
+                    if (retryRequestProperties.TryGetValue("expectedExecutionNumber", out var expectedExecutionComponent) &&
+                        expectedExecutionComponent is OpenApiSchema expectedExecutionSchema)
+                    {
+                        expectedExecutionSchema.Type = JsonSchemaType.Integer;
+                        expectedExecutionSchema.Format = "int64";
+                        expectedExecutionSchema.Minimum = "1";
+                    }
+                }
+
+                var legacySourceClipIds = ArraySchema(StringSchema(format: "uuid"), minItems: 1, maxItems: 12, uniqueItems: true);
+                legacySourceClipIds.Description = "Exact source clip order selected by the owner.";
+                aiJobSchemas["AiJobResultSource"] = ObjectSchema(
+                    new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                    {
+                        ["privateNoteId"] = StringSchema(format: "uuid"),
+                        ["clipIds"] = legacySourceClipIds
+                    },
+                    "privateNoteId", "clipIds");
+                aiJobSchemas["AiJobResultExtraction"] = ObjectSchema(
+                    new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                    {
+                        ["summary"] = StringSchema(),
+                        ["keyPoints"] = ArraySchema(StringSchema())
+                    },
+                    "summary", "keyPoints");
+                aiJobSchemas["AiJobResultProviders"] = ObjectSchema(
+                    new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                    {
+                        ["transcriptionProvider"] = StringSchema(),
+                        ["transcriptionModel"] = StringSchema(),
+                        ["extractionProvider"] = StringSchema(),
+                        ["extractionModel"] = StringSchema()
+                    },
+                    "transcriptionProvider", "transcriptionModel", "extractionProvider", "extractionModel");
+                var legacyResultSchema = ObjectSchema(
+                    new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                    {
+                        ["schemaVersion"] = new OpenApiSchema { Type = JsonSchemaType.Integer, Enum = [JsonValue.Create(1)!] },
+                        ["source"] = new OpenApiSchemaReference("AiJobResultSource", document),
+                        ["status"] = new OpenApiSchema { Type = JsonSchemaType.String, Enum = [JsonValue.Create("COMPLETED")!] },
+                        ["transcript"] = StringSchema(),
+                        ["extraction"] = new OpenApiSchemaReference("AiJobResultExtraction", document),
+                        ["providers"] = new OpenApiSchemaReference("AiJobResultProviders", document)
+                    },
+                    "schemaVersion", "source", "status", "transcript", "extraction", "providers");
+                legacyResultSchema.Description = "Version 1 single-result payload retained for existing jobs.";
+                aiJobSchemas["AiJobResult"] = legacyResultSchema;
+
+                var multiClipIdsSchema = ArraySchema(StringSchema(format: "uuid"), minItems: 1, maxItems: 12, uniqueItems: true);
+                multiClipIdsSchema.Description = "Exact source clip order selected by the owner.";
+                var multiClipSourceSchema = ObjectSchema(
+                    new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                    {
+                        ["privateNoteId"] = StringSchema(format: "uuid"),
+                        ["clipIds"] = multiClipIdsSchema,
+                        ["sourceFingerprint"] = StringSchema(pattern: "^[a-f0-9]{64}$")
+                    },
+                    "privateNoteId", "clipIds", "sourceFingerprint");
+                aiJobSchemas["AiJobMultiClipSource"] = multiClipSourceSchema;
+                aiJobSchemas["AiJobClipTranscript"] = ObjectSchema(
+                    new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                    {
+                        ["clipId"] = StringSchema(format: "uuid"),
+                        ["transcript"] = StringSchema(description: "UTF-8 byte size is bounded by the configured per-clip limit."),
+                        ["transcriptionProvider"] = StringSchema(minLength: 1, maxLength: 128),
+                        ["transcriptionModel"] = StringSchema(minLength: 1, maxLength: 128)
+                    },
+                    "clipId", "transcript", "transcriptionProvider", "transcriptionModel");
+                var structuredExtractionSchema = ObjectSchema(
+                    new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                    {
+                        ["schemaVersion"] = new OpenApiSchema { Type = JsonSchemaType.Integer, Enum = [JsonValue.Create(1)!] },
+                        ["summary"] = StringSchema(minLength: 1),
+                        ["keyPoints"] = ArraySchema(StringSchema(minLength: 1), maxItems: 50),
+                        ["provider"] = StringSchema(minLength: 1, maxLength: 128),
+                        ["model"] = StringSchema(minLength: 1, maxLength: 128)
+                    },
+                    "schemaVersion", "summary", "keyPoints", "provider", "model");
+                structuredExtractionSchema.Description = "Strict version 1 simulated extraction schema; encoded size is bounded by configuration.";
+                aiJobSchemas["AiJobStructuredExtraction"] = structuredExtractionSchema;
+                var completedTranscriptionsSchema = ArraySchema(
+                    new OpenApiSchemaReference("AiJobClipTranscript", document), minItems: 1, maxItems: 12);
+                completedTranscriptionsSchema.Description = "Completed clip transcriptions in source order; this is a prefix until all clips are complete. Each transcript and the aggregate are bounded by configured UTF-8 byte limits.";
+                var multiClipResultSchema = ObjectSchema(
+                    new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                    {
+                        ["schemaVersion"] = new OpenApiSchema { Type = JsonSchemaType.Integer, Enum = [JsonValue.Create(2)!] },
+                        ["source"] = new OpenApiSchemaReference("AiJobMultiClipSource", document),
+                        ["status"] = new OpenApiSchema
+                        {
+                            Type = JsonSchemaType.String,
+                            Enum = [JsonValue.Create("PARTIAL")!, JsonValue.Create("COMPLETED")!]
+                        },
+                        ["transcriptions"] = completedTranscriptionsSchema,
+                        ["extraction"] = new OpenApiSchema
+                        {
+                            OneOf =
+                            [
+                                new OpenApiSchemaReference("AiJobStructuredExtraction", document),
+                                new OpenApiSchema { Type = JsonSchemaType.Null }
+                            ]
+                        }
+                    },
+                    "schemaVersion", "source", "status", "transcriptions", "extraction");
+                multiClipResultSchema.Description = "Version 2 ordered, incrementally persisted multi-clip result. Configurable UTF-8 defaults are 65536 bytes per transcript, 524288 bytes total transcripts, 65536 bytes for extraction and 1048576 bytes for the full persisted JSON document.";
+                aiJobSchemas["AiJobMultiClipResult"] = multiClipResultSchema;
+                responseProperties["result"] = new OpenApiSchema
+                {
+                    OneOf =
+                    [
+                        new OpenApiSchemaReference("AiJobResult", document),
+                        new OpenApiSchemaReference("AiJobMultiClipResult", document),
+                        new OpenApiSchema { Type = JsonSchemaType.Null }
+                    ]
+                };
+            }
+
+            if (aiJobSchemas.TryGetValue("AiJobResult", out var resultComponent) &&
+                resultComponent is OpenApiSchema resultSchema && resultSchema.Properties is { } resultProperties)
+            {
+                resultSchema.AdditionalPropertiesAllowed = false;
+                resultSchema.Required = new HashSet<string>(
+                    ["schemaVersion", "source", "status", "transcript", "extraction", "providers"], StringComparer.Ordinal);
+                if (resultProperties.TryGetValue("schemaVersion", out var versionComponent) && versionComponent is OpenApiSchema versionSchema)
+                {
+                    versionSchema.Type = JsonSchemaType.Integer;
+                    versionSchema.Enum = [JsonValue.Create(1)!];
+                }
+                if (resultProperties.TryGetValue("status", out var resultStatusComponent) && resultStatusComponent is OpenApiSchema resultStatusSchema)
+                {
+                    resultStatusSchema.Type = JsonSchemaType.String;
+                    resultStatusSchema.Enum = [JsonValue.Create("COMPLETED")!];
+                }
+            }
+
+            foreach (var schemaShape in new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["AiJobResultSource"] = ["privateNoteId", "clipIds"],
+                ["AiJobResultExtraction"] = ["summary", "keyPoints"],
+                ["AiJobResultProviders"] = ["transcriptionProvider", "transcriptionModel", "extractionProvider", "extractionModel"]
+            })
+            {
+                if (aiJobSchemas.TryGetValue(schemaShape.Key, out var component) &&
+                    component is OpenApiSchema schema)
+                {
+                    schema.AdditionalPropertiesAllowed = false;
+                    schema.Required = new HashSet<string>(schemaShape.Value, StringComparer.Ordinal);
+                    if (schemaShape.Key == "AiJobResultSource" && schema.Properties is { } sourceProperties &&
+                        sourceProperties.TryGetValue("clipIds", out var resultClipIdsComponent) &&
+                        resultClipIdsComponent is OpenApiSchema resultClipIdsSchema)
+                    {
+                        resultClipIdsSchema.MinItems = 1;
+                        resultClipIdsSchema.MaxItems = 12;
+                        resultClipIdsSchema.UniqueItems = true;
+                    }
+                }
+            }
+        }
+
         if (document.Components is { Schemas: { } problemSchemas } &&
             problemSchemas.TryGetValue("ProblemDetails", out var problemComponent) && problemComponent is OpenApiSchema problemDetails)
         {
@@ -801,6 +1076,7 @@ app.MapActivityEndpoints();
 app.MapActivitySummaryEndpoints();
 app.MapCommitmentEndpoints();
 app.MapPrivateNoteEndpoints();
+app.MapAiJobEndpoints();
 
 if (app.Environment.IsEnvironment("Testing"))
 {

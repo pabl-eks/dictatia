@@ -645,6 +645,93 @@ public sealed class OpenApiContractTests
         Assert.DoesNotContain("null", SequenceType(Mapping(mergePatchProperties, "assignedUserId")));
     }
 
+    [Fact]
+    public void Mvp010_contract_exposes_owner_private_job_create_read_list_and_manual_retry()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var schemas = Mapping(Mapping(document, "components"), "schemas");
+        var collection = Mapping(paths, "/api/v1/ai-jobs");
+        var detail = Mapping(paths, "/api/v1/ai-jobs/{jobId}");
+        var retryPath = Mapping(paths, "/api/v1/ai-jobs/{jobId}/retry");
+        var list = Mapping(collection, "get");
+        var create = Mapping(collection, "post");
+        var get = Mapping(detail, "get");
+        var retry = Mapping(retryPath, "post");
+
+        Assert.Equal("listAiJobs", Scalar(list, "operationId"));
+        Assert.Equal("createAiJob", Scalar(create, "operationId"));
+        Assert.Equal("getAiJob", Scalar(get, "operationId"));
+        Assert.Equal("retryAiJob", Scalar(retry, "operationId"));
+
+        foreach (var operation in new[] { list, create, get, retry })
+        {
+            var security = Sequence(operation, "security");
+            Assert.Single(security.Children);
+            var requirement = Assert.IsType<YamlMappingNode>(security.Children.Single());
+            Assert.Contains(requirement.Children.Keys, key => key.ToString() == "cookieAuth");
+            Assert.DoesNotContain(requirement.Children.Keys, key => key.ToString() == "bearerAuth");
+        }
+
+        var createParameters = Sequence(create, "parameters");
+        Assert.Contains(createParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CsrfHeader");
+        Assert.Contains(createParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/AiJobIdempotencyKey");
+        Assert.Contains("exactly the order supplied in clipIds", Scalar(create, "description"), StringComparison.Ordinal);
+        Assert.Contains("Reordering the clips with the same key conflicts", Scalar(create, "description"), StringComparison.Ordinal);
+        var createResponses = Mapping(create, "responses");
+        Assert.Contains(createResponses.Children.Keys, key => key.ToString() == "202");
+        Assert.Contains(createResponses.Children.Keys, key => key.ToString() == "200");
+        Assert.Contains(createResponses.Children.Keys, key => key.ToString() == "429");
+        Assert.DoesNotContain(Mapping(list, "responses").Children.Keys, key => key.ToString() == "429");
+        Assert.DoesNotContain(Mapping(get, "responses").Children.Keys, key => key.ToString() == "429");
+
+        var retryParameters = Sequence(retry, "parameters");
+        Assert.Contains(retryParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CsrfHeader");
+        Assert.Contains(retryParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/AiJobRetryIdempotencyKey");
+        var retryRequest = Mapping(schemas, "AiJobRetryRequest");
+        Assert.Contains("expectedExecutionNumber", Sequence(retryRequest, "required").Children.Select(node => node.ToString()));
+        Assert.Contains("three total automatic claims", Scalar(retry, "description"), StringComparison.Ordinal);
+        var retryResponses = Mapping(retry, "responses");
+        Assert.Contains(retryResponses.Children.Keys, key => key.ToString() == "202");
+        Assert.Contains(retryResponses.Children.Keys, key => key.ToString() == "200");
+        Assert.Contains(retryResponses.Children.Keys, key => key.ToString() == "409");
+        Assert.Contains(retryResponses.Children.Keys, key => key.ToString() == "429");
+
+        var request = Mapping(schemas, "AiJobCreateRequest");
+        Assert.Contains("privateNoteId", Sequence(request, "required").Children.Select(node => node.ToString()));
+        Assert.Contains("clipIds", Sequence(request, "required").Children.Select(node => node.ToString()));
+        var clipIds = Mapping(Mapping(request, "properties"), "clipIds");
+        Assert.Equal("1", Scalar(clipIds, "minItems"));
+        Assert.Equal("12", Scalar(clipIds, "maxItems"));
+        Assert.Equal("true", Scalar(clipIds, "uniqueItems"));
+        Assert.Contains("preserves this exact order", Scalar(clipIds, "description"), StringComparison.Ordinal);
+        Assert.Equal(["PENDING", "PROCESSING", "COMPLETED", "FAILED"], Sequence(Mapping(schemas, "AiJobStatus"), "enum").Children.Select(node => node.ToString()));
+        var responseProperties = Mapping(Mapping(schemas, "AiJobResponse"), "properties");
+        Assert.DoesNotContain("ownerUserId", responseProperties.Children.Keys.Select(key => key.ToString()), StringComparer.Ordinal);
+        Assert.Contains(responseProperties.Children.Keys, key => key.ToString() == "result");
+        Assert.Contains(responseProperties.Children.Keys, key => key.ToString() == "executionNumber");
+        Assert.Contains(responseProperties.Children.Keys, key => key.ToString() == "automaticAttemptsInExecution");
+        Assert.Contains(responseProperties.Children.Keys, key => key.ToString() == "lastFailureCode");
+        var resultUnion = Sequence(Mapping(responseProperties, "result"), "oneOf");
+        Assert.Contains(resultUnion.Children, variant =>
+            Scalar(Assert.IsType<YamlMappingNode>(variant), "$ref") == "#/components/schemas/AiJobMultiClipResult");
+        var resultProperties = Mapping(Mapping(schemas, "AiJobResult"), "properties");
+        Assert.Contains("schemaVersion", resultProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.Contains("source", resultProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.DoesNotContain("storageKey", resultProperties.Children.Keys.Select(key => key.ToString()), StringComparer.OrdinalIgnoreCase);
+
+        var multiClipResult = Mapping(schemas, "AiJobMultiClipResult");
+        Assert.Equal("2", Sequence(Mapping(Mapping(multiClipResult, "properties"), "schemaVersion"), "enum")
+            .Children.Single().ToString());
+        var multiClipProperties = Mapping(multiClipResult, "properties");
+        Assert.Contains("transcriptions", multiClipProperties.Children.Keys.Select(key => key.ToString()));
+        var multiClipSourceProperties = Mapping(Mapping(schemas, "AiJobMultiClipSource"), "properties");
+        Assert.Contains("sourceFingerprint", multiClipSourceProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.Equal("^[a-f0-9]{64}$", Scalar(Mapping(multiClipSourceProperties, "sourceFingerprint"), "pattern"));
+        var extractionProperties = Mapping(Mapping(schemas, "AiJobStructuredExtraction"), "properties");
+        Assert.Contains("schemaVersion", extractionProperties.Children.Keys.Select(key => key.ToString()));
+    }
+
     private static YamlMappingNode LoadContract()
     {
         var root = FindRepositoryRoot();
