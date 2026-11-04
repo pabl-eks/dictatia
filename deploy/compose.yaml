@@ -54,6 +54,13 @@ services:
       AI__ActivitySummaries__BaseUrl: ${DICTATIA_AI_ACTIVITY_SUMMARIES_BASE_URL:-https://api.openai.com/v1}
       AI__ActivitySummaries__Model: ${DICTATIA_AI_ACTIVITY_SUMMARIES_MODEL:-gpt-4.1-mini}
       AI__ActivitySummaries__ApiKey: ${DICTATIA_AI_ACTIVITY_SUMMARIES_API_KEY:-}
+      AIProcessing__Provider__Name: ${DICTATIA_AI_JOB_PROVIDER:-Fake}
+      AIProcessing__Provider__ApiKey: ${DICTATIA_AI_JOB_API_KEY:-}
+      AIProcessing__Provider__TranscriptionModel: ${DICTATIA_AI_JOB_TRANSCRIPTION_MODEL:-gpt-transcribe}
+      AIProcessing__Provider__ExtractionModel: ${DICTATIA_AI_JOB_EXTRACTION_MODEL:-gpt-6-luna}
+      AIProcessing__Provider__TimeoutSeconds: ${DICTATIA_AI_JOB_PROVIDER_TIMEOUT_SECONDS:-180}
+      AIProcessing__Provider__MaxAudioBytes: ${DICTATIA_AI_JOB_MAX_AUDIO_BYTES:-25000000}
+      AIProcessing__Provider__MaxOutputTokens: ${DICTATIA_AI_JOB_MAX_OUTPUT_TOKENS:-4000}
       AIProcessing__ResultLimits__MaxTranscriptBytesPerClip: ${DICTATIA_AI_JOB_MAX_TRANSCRIPT_BYTES_PER_CLIP:-65536}
       AIProcessing__ResultLimits__MaxTotalTranscriptBytes: ${DICTATIA_AI_JOB_MAX_TOTAL_TRANSCRIPT_BYTES:-524288}
       AIProcessing__ResultLimits__MaxExtractionBytes: ${DICTATIA_AI_JOB_MAX_EXTRACTION_BYTES:-65536}

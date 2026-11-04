@@ -839,7 +839,7 @@ builder.Services.AddOpenApi("v1", options =>
                         ["transcriptionModel"] = StringSchema(minLength: 1, maxLength: 128)
                     },
                     "clipId", "transcript", "transcriptionProvider", "transcriptionModel");
-                var structuredExtractionSchema = ObjectSchema(
+                var structuredExtractionV1Schema = ObjectSchema(
                     new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
                     {
                         ["schemaVersion"] = new OpenApiSchema { Type = JsonSchemaType.Integer, Enum = [JsonValue.Create(1)!] },
@@ -849,7 +849,61 @@ builder.Services.AddOpenApi("v1", options =>
                         ["model"] = StringSchema(minLength: 1, maxLength: 128)
                     },
                     "schemaVersion", "summary", "keyPoints", "provider", "model");
-                structuredExtractionSchema.Description = "Strict version 1 simulated extraction schema; encoded size is bounded by configuration.";
+                structuredExtractionV1Schema.Description = "Historical strict version 1 extraction schema; encoded size is bounded by configuration.";
+                aiJobSchemas["AiJobStructuredExtractionV1"] = structuredExtractionV1Schema;
+
+                var extractedCommercialItemSchema = ObjectSchema(
+                    new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                    {
+                        ["kind"] = new OpenApiSchema
+                        {
+                            Type = JsonSchemaType.String,
+                            Enum =
+                            [
+                                JsonValue.Create("CUSTOMER_MENTION")!, JsonValue.Create("CONTACT_MENTION")!,
+                                JsonValue.Create("VISIT_PURPOSE")!, JsonValue.Create("CUSTOMER_NEED")!,
+                                JsonValue.Create("PRODUCT_MENTION")!, JsonValue.Create("COMPETITOR_MENTION")!,
+                                JsonValue.Create("ACTIVITY")!, JsonValue.Create("PENDING_ACTION")!,
+                                JsonValue.Create("COMMITMENT")!, JsonValue.Create("DATE")!, JsonValue.Create("FOLLOW_UP")!
+                            ]
+                        },
+                        ["text"] = StringSchema(minLength: 1, maxLength: 2_000),
+                        ["evidence"] = StringSchema(minLength: 1, maxLength: 1_000),
+                        ["certainty"] = new OpenApiSchema
+                        {
+                            Type = JsonSchemaType.String,
+                            Enum = [JsonValue.Create("EXPLICIT")!, JsonValue.Create("UNCERTAIN")!]
+                        },
+                        ["clipId"] = StringSchema(format: "uuid")
+                    },
+                    "kind", "text", "evidence", "certainty", "clipId");
+                extractedCommercialItemSchema.Description = "Untrusted private commercial detail with exact transcript evidence and source clip provenance.";
+                aiJobSchemas["AiJobExtractedCommercialItem"] = extractedCommercialItemSchema;
+
+                var structuredExtractionV2Schema = ObjectSchema(
+                    new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                    {
+                        ["schemaVersion"] = new OpenApiSchema { Type = JsonSchemaType.Integer, Enum = [JsonValue.Create(2)!] },
+                        ["summary"] = StringSchema(minLength: 1, maxLength: 4_000),
+                        ["keyPoints"] = ArraySchema(StringSchema(minLength: 1, maxLength: 2_000), maxItems: 50),
+                        ["items"] = ArraySchema(new OpenApiSchemaReference("AiJobExtractedCommercialItem", document), maxItems: 50),
+                        ["promptVersion"] = StringSchema(minLength: 1, maxLength: 128),
+                        ["provider"] = StringSchema(minLength: 1, maxLength: 128),
+                        ["model"] = StringSchema(minLength: 1, maxLength: 128)
+                    },
+                    "schemaVersion", "summary", "keyPoints", "items", "promptVersion", "provider", "model");
+                structuredExtractionV2Schema.Description = "Strict version 2 extraction schema; items are private suggestions and do not represent CRM writes. Encoded size is bounded by configuration.";
+                aiJobSchemas["AiJobStructuredExtractionV2"] = structuredExtractionV2Schema;
+
+                var structuredExtractionSchema = new OpenApiSchema
+                {
+                    OneOf =
+                    [
+                        new OpenApiSchemaReference("AiJobStructuredExtractionV1", document),
+                        new OpenApiSchemaReference("AiJobStructuredExtractionV2", document)
+                    ],
+                    Description = "Versioned extraction schema independent of the enclosing multi-clip result document version. Historical version 1 results remain readable."
+                };
                 aiJobSchemas["AiJobStructuredExtraction"] = structuredExtractionSchema;
                 var completedTranscriptionsSchema = ArraySchema(
                     new OpenApiSchemaReference("AiJobClipTranscript", document), minItems: 1, maxItems: 12);
@@ -875,7 +929,7 @@ builder.Services.AddOpenApi("v1", options =>
                         }
                     },
                     "schemaVersion", "source", "status", "transcriptions", "extraction");
-                multiClipResultSchema.Description = "Version 2 ordered, incrementally persisted multi-clip result. Configurable UTF-8 defaults are 65536 bytes per transcript, 524288 bytes total transcripts, 65536 bytes for extraction and 1048576 bytes for the full persisted JSON document.";
+                multiClipResultSchema.Description = "Version 2 ordered, incrementally persisted multi-clip result document; its schemaVersion is independent from extraction.schemaVersion. Configurable UTF-8 defaults are 65536 bytes per transcript, 524288 bytes total transcripts, 65536 bytes for extraction and 1048576 bytes for the full persisted JSON document.";
                 aiJobSchemas["AiJobMultiClipResult"] = multiClipResultSchema;
                 responseProperties["result"] = new OpenApiSchema
                 {

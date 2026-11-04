@@ -1,6 +1,11 @@
 namespace Dictatia.Api.AIProcessing.Application;
 
-public sealed record AiTranscriptionRequest(Guid PrivateNoteId, Guid ClipId);
+public sealed record AiTranscriptionRequest(
+    Guid PrivateNoteId,
+    Guid ClipId,
+    Stream? Audio = null,
+    string? ContentType = null,
+    long ByteLength = 0);
 public sealed record AiTranscriptionOutput(string Transcript, string Provider, string Model);
 
 public interface IAiTranscriptionProvider
@@ -9,7 +14,21 @@ public interface IAiTranscriptionProvider
 }
 
 public sealed record AiExtractionRequest(string Transcript);
-public sealed record AiExtractionOutput(string Summary, IReadOnlyList<string> KeyPoints, string Provider, string Model);
+public sealed record AiExtractedCommercialItem(string Kind, string Text, string Evidence, string Certainty, Guid ClipId);
+public sealed record AiExtractionOutput(
+    string Summary,
+    IReadOnlyList<string> KeyPoints,
+    IReadOnlyList<AiExtractedCommercialItem> Items,
+    string PromptVersion,
+    string Provider,
+    string Model);
+
+public sealed class AiProviderException(string failureCode, bool recoverable, Exception? innerException = null)
+    : Exception(failureCode, innerException)
+{
+    public string FailureCode { get; } = failureCode;
+    public bool Recoverable { get; } = recoverable;
+}
 
 public interface IAiExtractionProvider
 {
@@ -26,6 +45,8 @@ public sealed record AiJobStructuredExtraction(
     int SchemaVersion,
     string Summary,
     IReadOnlyList<string> KeyPoints,
+    IReadOnlyList<AiExtractedCommercialItem> Items,
+    string PromptVersion,
     string Provider,
     string Model);
 public sealed record AiJobMultiClipResult(

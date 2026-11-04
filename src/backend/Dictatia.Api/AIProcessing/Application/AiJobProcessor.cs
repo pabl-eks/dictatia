@@ -4,6 +4,8 @@ using Dictatia.Api.Identity.Application;
 using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Identity.Infrastructure;
 using Dictatia.Api.Recordings.Application;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Options;
@@ -21,6 +23,10 @@ public sealed class AiJobProcessor(
     IOptions<AiJobWorkerOptions> options,
     ILogger<AiJobProcessor> logger)
 {
+    private static readonly JsonSerializerOptions TranscriptJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
     private const int MaximumAutomaticAttempts = 3;
     private const int InitialBackoffSeconds = 5;
     private const int MaximumBackoffSeconds = 60;
@@ -207,11 +213,54 @@ public sealed class AiJobProcessor(
                 return;
             }
 
+            var sourceClip = await privateNoteJobSource.OpenJobClipAsync(
+                lease.OwnerUserId, lease.PrivateNoteId, clipId, cancellationToken);
+            if (sourceClip is null)
+            {
+                await FailAsync(lease, AiJobFailureCodes.SourceUnavailable, recoverable: false, cancellationToken);
+                return;
+            }
+
+            await using var audioStream = sourceClip.Content;
+            if (!audioStream.CanRead || !audioStream.CanSeek || audioStream.Length <= 0 ||
+                audioStream.Length != sourceClip.ByteLength)
+            {
+                logger.LogWarning("AI job source audio metadata did not match its stream. FailureType=InvalidSourceStream");
+                await FailAsync(lease, AiJobFailureCodes.SourceIncompatible, recoverable: false, cancellationToken);
+                return;
+            }
+            var actualByteLength = audioStream.Length;
+            audioStream.Position = 0;
+
+            // Recheck the live lease and current source after opening the stream and immediately before transmission.
+            if (await LoadCurrentJobAsync(lease, cancellationToken) is null) return;
+            if (await memberships.GetForUserAsync(lease.OwnerUserId, cancellationToken) is null)
+            {
+                await FailAsync(lease, AiJobFailureCodes.OwnerInactive, recoverable: false, cancellationToken);
+                return;
+            }
+            if (!await privateNoteJobSource.IsJobSourceAvailableAsync(
+                    lease.OwnerUserId, lease.PrivateNoteId, [clipId], cancellationToken))
+            {
+                await FailAsync(lease, AiJobFailureCodes.SourceUnavailable, recoverable: false, cancellationToken);
+                return;
+            }
+
             AiTranscriptionOutput transcription;
             try
             {
                 transcription = await transcriptionProvider.TranscribeAsync(
-                    new AiTranscriptionRequest(lease.PrivateNoteId, clipId), cancellationToken);
+                    new AiTranscriptionRequest(
+                        lease.PrivateNoteId, clipId, audioStream, sourceClip.ContentType, actualByteLength),
+                    cancellationToken);
+            }
+            catch (AiProviderException exception)
+            {
+                logger.LogWarning(
+                    "AI job transcription provider failure. FailureCode={FailureCode} Recoverable={Recoverable}",
+                    exception.FailureCode, exception.Recoverable);
+                await FailAsync(lease, exception.FailureCode, exception.Recoverable, cancellationToken);
+                return;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -269,10 +318,18 @@ public sealed class AiJobProcessor(
         AiExtractionOutput extraction;
         try
         {
-            var orderedTranscript = string.Join(
-                "\n\n",
-                progress.Transcriptions.Select(item => $"Clip {item.ClipId:D}\n{item.Transcript}"));
+            var orderedTranscript = JsonSerializer.Serialize(
+                progress.Transcriptions.Select(item => new { clipId = item.ClipId, transcript = item.Transcript }),
+                TranscriptJsonOptions);
             extraction = await extractionProvider.ExtractAsync(new AiExtractionRequest(orderedTranscript), cancellationToken);
+        }
+        catch (AiProviderException exception)
+        {
+            logger.LogWarning(
+                "AI job extraction provider failure. FailureCode={FailureCode} Recoverable={Recoverable}",
+                exception.FailureCode, exception.Recoverable);
+            await FailAsync(lease, exception.FailureCode, exception.Recoverable, cancellationToken);
+            return;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

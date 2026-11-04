@@ -1,6 +1,13 @@
 namespace Dictatia.Api.Recordings.Application;
 
 public sealed record PrivateNoteJobSource(Guid PrivateNoteId, IReadOnlyList<Guid> OrderedClipIds);
+public sealed record PrivateNoteJobAudioClip(
+    Guid PrivateNoteId,
+    Guid ClipId,
+    string ContentType,
+    long ByteLength,
+    double DurationSeconds,
+    Stream Content);
 
 public interface IPrivateNoteJobSource
 {
@@ -21,6 +28,17 @@ public interface IPrivateNoteJobSource
         Guid ownerUserId,
         Guid privateNoteId,
         IReadOnlyCollection<Guid> selectedClipIds,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Revalidates ownership and opens one original clip for a persisted job.
+    /// The returned stream is owned by the caller and no storage key crosses
+    /// the Recordings boundary.
+    /// </summary>
+    Task<PrivateNoteJobAudioClip?> OpenJobClipAsync(
+        Guid ownerUserId,
+        Guid privateNoteId,
+        Guid clipId,
         CancellationToken cancellationToken);
 
     /// <summary>Locks the note against concurrent source edits while a result is committed.</summary>

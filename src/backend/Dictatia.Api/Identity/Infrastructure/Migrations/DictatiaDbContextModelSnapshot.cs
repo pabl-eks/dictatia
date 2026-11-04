@@ -1393,7 +1393,7 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
 
                             t.HasCheckConstraint("CK_AIJobs_AttemptCounters", "\"ExecutionNumber\" >= 1 AND \"AutomaticAttemptsInExecution\" BETWEEN 0 AND 3 AND \"TotalAutomaticAttempts\" >= \"AutomaticAttemptsInExecution\"");
 
-                            t.HasCheckConstraint("CK_AIJobs_FailureCode", "\"LastFailureCode\" IS NULL OR \"LastFailureCode\" IN ('provider_failure', 'provider_timeout', 'worker_interrupted', 'source_unavailable', 'source_incompatible', 'owner_inactive', 'partial_result_invalid', 'provider_output_invalid', 'result_too_large')");
+                            t.HasCheckConstraint("CK_AIJobs_FailureCode", "\"LastFailureCode\" IS NULL OR \"LastFailureCode\" IN ('provider_failure', 'provider_timeout', 'worker_interrupted', 'source_unavailable', 'source_incompatible', 'owner_inactive', 'partial_result_invalid', 'provider_output_invalid', 'result_too_large', 'provider_rate_limited', 'provider_authentication_failed', 'provider_request_rejected', 'provider_audio_limit_exceeded')");
 
                             t.HasCheckConstraint("CK_AIJobs_NextAttemptState", "\"NextAttemptAtUtc\" IS NULL OR \"Status\" = 'PENDING'");
 
