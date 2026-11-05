@@ -20,6 +20,8 @@ public sealed class FakeAiExtractionProvider : IAiExtractionProvider
         return Task.FromResult(new AiExtractionOutput(
             "Deterministic simulated extraction.",
             Array.Empty<string>(),
+            Array.Empty<AiExtractedCommercialItem>(),
+            "fake-extraction-v1",
             "fake",
             "deterministic-v1"));
     }

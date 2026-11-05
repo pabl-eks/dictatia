@@ -4362,9 +4362,18 @@ components:
           minLength: 1
           maxLength: 128
     AiJobStructuredExtraction:
+      oneOf:
+        - $ref: '#/components/schemas/AiJobStructuredExtractionV1'
+        - $ref: '#/components/schemas/AiJobStructuredExtractionV2'
+      description: >-
+        Versioned extraction schema independent of the enclosing multi-clip
+        result document version. Historical version 1 results remain readable.
+    AiJobStructuredExtractionV1:
       type: object
       additionalProperties: false
-      description: Strict version 1 simulated extraction schema; the encoded extraction size is bounded by configuration.
+      description: >-
+        Historical strict version 1 extraction schema; the encoded extraction
+        size is bounded by configuration.
       required: [schemaVersion, summary, keyPoints, provider, model]
       properties:
         schemaVersion:
@@ -4387,6 +4396,73 @@ components:
           type: string
           minLength: 1
           maxLength: 128
+    AiJobStructuredExtractionV2:
+      type: object
+      additionalProperties: false
+      description: >-
+        Strict version 2 extraction schema. Items are untrusted proposals with
+        transcript evidence and explicit certainty; they never represent CRM
+        identifiers or persisted CRM mutations. The encoded extraction size is
+        bounded by configuration.
+      required: [schemaVersion, summary, keyPoints, items, promptVersion, provider, model]
+      properties:
+        schemaVersion:
+          type: integer
+          enum: [2]
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        keyPoints:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            minLength: 1
+            maxLength: 2000
+        items:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/AiJobExtractedCommercialItem'
+        promptVersion:
+          type: string
+          minLength: 1
+          maxLength: 128
+        provider:
+          type: string
+          minLength: 1
+          maxLength: 128
+        model:
+          type: string
+          minLength: 1
+          maxLength: 128
+    AiJobExtractedCommercialItem:
+      type: object
+      additionalProperties: false
+      description: >-
+        A private, untrusted commercial detail extracted from one source clip.
+        Evidence is a short verbatim transcript excerpt; certainty describes
+        whether the detail was explicit or uncertain in the conversation.
+      required: [kind, text, evidence, certainty, clipId]
+      properties:
+        kind:
+          type: string
+          enum: [CUSTOMER_MENTION, CONTACT_MENTION, VISIT_PURPOSE, CUSTOMER_NEED, PRODUCT_MENTION, COMPETITOR_MENTION, ACTIVITY, PENDING_ACTION, COMMITMENT, DATE, FOLLOW_UP]
+        text:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        evidence:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        certainty:
+          type: string
+          enum: [EXPLICIT, UNCERTAIN]
+        clipId:
+          type: string
+          format: uuid
     AiJobListResponse:
       type: object
       additionalProperties: false

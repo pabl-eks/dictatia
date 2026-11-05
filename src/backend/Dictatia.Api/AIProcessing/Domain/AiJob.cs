@@ -12,6 +12,10 @@ public static class AiJobFailureCodes
 {
     public const string ProviderFailure = "provider_failure";
     public const string ProviderTimeout = "provider_timeout";
+    public const string ProviderRateLimited = "provider_rate_limited";
+    public const string ProviderAuthenticationFailed = "provider_authentication_failed";
+    public const string ProviderRequestRejected = "provider_request_rejected";
+    public const string ProviderAudioLimitExceeded = "provider_audio_limit_exceeded";
     public const string WorkerInterrupted = "worker_interrupted";
     public const string SourceUnavailable = "source_unavailable";
     public const string SourceIncompatible = "source_incompatible";

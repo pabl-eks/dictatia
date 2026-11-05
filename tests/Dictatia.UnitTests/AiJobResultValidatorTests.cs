@@ -117,14 +117,51 @@ public sealed class AiJobResultValidatorTests
             out var completePrefix, out _));
 
         Assert.False(validator.TryComplete(
-            completePrefix!, lease, new AiExtractionOutput(" ", [], "fake", "model"), out _, out _));
+            completePrefix!, lease, new AiExtractionOutput(" ", [], [], "fake-extraction-v1", "fake", "model"), out _, out _));
         Assert.False(validator.TryComplete(
-            completePrefix!, lease, new AiExtractionOutput(new string('x', 200), [], "fake", "model"), out _, out _));
+            completePrefix!, lease, new AiExtractionOutput(new string('x', 200), [], [], "fake-extraction-v1", "fake", "model"), out _, out _));
         Assert.True(validator.TryComplete(
-            completePrefix!, lease, new AiExtractionOutput("summary", ["point"], "fake", "model"),
+            completePrefix!, lease, new AiExtractionOutput("summary", ["point"], [], "fake-extraction-v1", "fake", "model"),
             out var completed, out var json));
-        Assert.Equal(1, completed!.Extraction!.SchemaVersion);
+        Assert.Equal(2, completed!.SchemaVersion);
+        Assert.Equal(2, completed.Extraction!.SchemaVersion);
+        Assert.Equal("fake-extraction-v1", completed.Extraction.PromptVersion);
         Assert.True(Encoding.UTF8.GetByteCount(json!) <= 1_048_576);
+    }
+
+    [Fact]
+    public void Extraction_v2_requires_typed_items_with_matching_source_evidence_and_certainty()
+    {
+        var clipId = Guid.NewGuid();
+        var lease = CreateLease([clipId]);
+        var validator = CreateValidator();
+        var partial = validator.CreateEmptyPartial(lease);
+        Assert.True(validator.TryAppendTranscription(
+            partial, lease, clipId, new AiTranscriptionOutput("Llamar a Ana el viernes para enviar la oferta.", "openai", "gpt-transcribe"),
+            out var completePrefix, out _));
+
+        var item = new AiExtractedCommercialItem(
+            "PENDING_ACTION", "Enviar la oferta", "enviar la oferta", "EXPLICIT", clipId);
+        Assert.True(validator.TryComplete(
+            completePrefix!, lease, new AiExtractionOutput("Visita comercial", ["Enviar oferta"], [item], "private-visit-extraction-v1", "openai", "gpt-6-luna"),
+            out var completed, out _));
+        Assert.Equal(2, completed!.SchemaVersion);
+        Assert.Equal(2, completed.Extraction!.SchemaVersion);
+        Assert.Equal(item, Assert.Single(completed.Extraction.Items));
+        Assert.Equal("private-visit-extraction-v1", completed.Extraction.PromptVersion);
+
+        Assert.False(validator.TryComplete(
+            completePrefix!, lease,
+            new AiExtractionOutput("Visita comercial", [], [item with { ClipId = Guid.NewGuid() }], "private-visit-extraction-v1", "openai", "gpt-6-luna"), out _, out _));
+        Assert.False(validator.TryComplete(
+            completePrefix!, lease,
+            new AiExtractionOutput("Visita comercial", [], [item with { Evidence = "evidencia inventada" }], "private-visit-extraction-v1", "openai", "gpt-6-luna"), out _, out _));
+        Assert.False(validator.TryComplete(
+            completePrefix!, lease,
+            new AiExtractionOutput("Visita comercial", [], [item with { Kind = "CUSTOMER_ID" }], "private-visit-extraction-v1", "openai", "gpt-6-luna"), out _, out _));
+        Assert.False(validator.TryComplete(
+            completePrefix!, lease,
+            new AiExtractionOutput("Visita comercial", [], [item with { Certainty = "MAYBE" }], "private-visit-extraction-v1", "openai", "gpt-6-luna"), out _, out _));
     }
 
     [Fact]

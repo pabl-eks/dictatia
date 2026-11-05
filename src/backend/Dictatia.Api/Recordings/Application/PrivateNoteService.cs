@@ -329,6 +329,27 @@ public sealed class PrivateNoteService(
         return availableClipCount == requestedClipIds.Length;
     }
 
+    public async Task<PrivateNoteJobAudioClip?> OpenJobClipAsync(
+        Guid ownerUserId,
+        Guid privateNoteId,
+        Guid clipId,
+        CancellationToken cancellationToken)
+    {
+        if (ownerUserId == Guid.Empty || privateNoteId == Guid.Empty || clipId == Guid.Empty)
+            return null;
+
+        var (clip, stream, conflictCode) = await OpenAudioClipAsync(
+            ownerUserId, privateNoteId, clipId, "original", cancellationToken);
+        if (conflictCode is not null || clip is null || stream is null)
+        {
+            if (stream is not null) await stream.DisposeAsync();
+            return null;
+        }
+
+        return new PrivateNoteJobAudioClip(
+            privateNoteId, clip.Id, clip.ContentType, clip.ByteLength, clip.DurationSeconds, stream);
+    }
+
     public async Task<bool> LockJobSourceForResultAsync(
         Guid ownerUserId,
         Guid privateNoteId,

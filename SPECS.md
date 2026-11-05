@@ -278,15 +278,15 @@ persistence contract.
 - Record a **short note** via supported browser media capture while app remains foregrounded; support manual transcript text input if capture is unsupported.
 - Upload MP3, WAV, M4A or WebM/Opus subject to the approved size/duration limits; `.webm` and `.weba` are equivalent WebM/Opus filename extensions, and actual container structure, EBML timebases/timestamps and media constraints are validated server-side rather than trusting filenames or client metadata. Browser capture shows a live elapsed-time and microphone-level indicator without adding a second microphone stream.
 - MVP-010 first adds PostgreSQL-persisted jobs, explicit states, lease/heartbeat, restart recovery, an API-hosted worker, narrow transcription/extraction interfaces, deterministic fake providers and versioned recoverable outputs. Source references identify the owner-private note and specific ordered clips. Limited safe retries fence expired leases. MVP-010 does not include a real provider, proposal confirmation or the complete assistant.
-- MVP-011 adds exactly one approved real transcription/extraction provider, with installation-level server-held credentials and basic time, concurrency and cost limits. Provider/model/budget and external data handling are decided before MVP-011, not before MVP-010; local providers remain a later option.
-- Extraction fields: short summary, visit purpose, customer needs, products, competitor mentions, commitments with due-date candidates, suggested follow-up date and uncertainty markers.
+- MVP-011 selects OpenAI as the first real transcription/extraction provider, with deployment-held credentials and bounded time, input size and output tokens. The configurable initial models are `gpt-transcribe` and `gpt-6-luna`; deterministic fakes remain the default in development and tests. Operators disclose external audio/transcript processing and provider retention before enabling the real provider. Local providers remain a later option.
+- Extraction fields: short summary and key points plus versioned typed items for customer/contact mentions, visit purpose, customer needs, products, competitor mentions, activities, pending actions, commitments, dates and follow-up. Each item has exact transcript evidence, explicit/uncertain certainty and a source clip reference; the prompt version is recorded separately from the extraction schema version.
 - Validate structured JSON against a versioned schema; resolve relative dates using explicit locale, timezone and activity date; never invent missing details.
 - Return a private, persistent, owner-recoverable proposal with transcript, source excerpts, uncertainty and proposed changes. Allow corrections and individual discards, ask only about essential missing or ambiguous facts, and show which accepted records will become shared. A proposal may contain an existing or new Customer, a visit/Activity, summary and associated Commitments. Do not invent optional values or turn hypothetical remarks into obligations.
 - Use existing Customer search and duplicate controls for Customer resolution. Validate proposed IDs against authorized CRM records; a model's confidence does not establish identity. Resolve relative dates from an explicit reference date, locale and timezone when possible.
 - Only an authenticated user may explicitly confirm a proposal. An application use case reuses owning-module business rules and saves all selected Customer, Activity and Commitment changes plus the confirmation result in one PostgreSQL transaction, with scoped idempotency and concurrency checks. AI output and technical integration credentials never confirm or directly write proposed CRM changes.
 - Owner-private jobs, transcripts and proposals require active authenticated user ownership on external access. The internal worker processes persisted jobs without a live user session, impersonation or delegated token. Existing app-only integration credentials do not gain private-recording access. Confirmed CRM records follow ordinary shared-workspace authorization.
-- Processing failure is visible and retryable; no silent partial records. Long jobs must not block the HTTP request indefinitely.
-- Track provider/model, prompt/schema versions, job status, errors sanitized for logs and user correction outcomes.
+- Processing failure is visible; transient errors are retryable under the bounded policy and permanent provider errors are not automatically retried. No silent partial records. Long jobs must not block the HTTP request indefinitely.
+- Track provider/model, prompt/schema versions and job status; sanitize errors for logs and retain user correction outcomes when the review flow is implemented.
 
 ### M4.1. Structured natural-language assistant and Home (MVP-012.2/012.3)
 - One assistant accepts text and, after transcription, voice. A bounded set of known intents distinguishes structured CRM questions from record instructions; an ambiguous intent asks for clarification. Record instructions use the private proposal and explicit confirmation flow.
@@ -487,7 +487,7 @@ Not in MVP: Kubernetes, microservices, message broker, event sourcing, CQRS fram
 
 ## 12. Open product decisions
 - Final project name and trademark/domain availability.
-- Exact external AI provider/model and budget limits.
+- Deployment-level spend limits and policies beyond the bounded per-job controls in MVP-011.
 - Geocoding provider and tile usage terms.
 - Provider-side transcript/audio retention and any configurable retention policy beyond the approved MVP manual-deletion and media-size limits.
 - Third-party dependency license compatibility review

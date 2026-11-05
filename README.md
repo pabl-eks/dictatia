@@ -2,7 +2,7 @@
 
 > **A CRM that remembers for you.** Open-source, voice-first customer visit management with privacy-conscious AI.
 
-**Status:** MVP-005.2 Commercial Groups, MVP-006 Shared Contacts and MVP-007 Manual Activities and Timeline are approved and merged; MVP-007 is `DONE` after release validation and human acceptance. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
+**Status:** MVP-010 Persistent AI Jobs is `DONE`; MVP-011 First Real AI Provider is `IN_REVIEW`. See the [backlog](docs/planning/BACKLOG.md) for increment status. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
 
 ## Why
 Traditional CRMs require manual data entry after every customer interaction. Dictatia aims to capture a visit in seconds: dictate or upload audio, review a structured AI-generated summary, and save reliable follow-ups and customer context in a shared team workspace.
@@ -12,7 +12,7 @@ Traditional CRMs require manual data entry after every customer interaction. Dic
 - **Voice-first, not voice-only:** manual entry always remains possible.
 - **Human in control:** AI suggests; users approve before CRM changes.
 - **Evidence-backed memory:** retain source references and distinguish facts from inferences.
-- **Privacy-first and self-hostable:** explicit provider selection, configurable retention and deletion.
+- **Privacy-first and self-hostable:** explicit provider selection, owner-controlled note deletion and clear disclosure of external AI processing.
 - **API-first by contract:** all product capabilities are accessible through a documented, versioned, secure public-facing API; the web UI consumes the same API as external clients.
 - **Pragmatic engineering:** modular monolith, Clean Architecture boundaries, SOLID where useful, tests with each change; no premature microservices.
 
@@ -29,7 +29,7 @@ See [SPECS.md](SPECS.md) for detailed requirements, acceptance criteria and phas
 - **Frontend:** React, TypeScript, Vite, responsive PWA; Leaflet/OpenStreetMap and a calendar UI.
 - **Backend:** ASP.NET Core (.NET 10), REST/OpenAPI 3.1, contract-first API design, modular monolith.
 - **Data:** PostgreSQL; pgvector only when V2 semantic retrieval is implemented.
-- **AI:** pluggable transcription and LLM providers; initial cloud API adapter and optional local adapter (Ollama / faster-whisper).
+- **AI:** one explicitly configured OpenAI transcription/extraction adapter for MVP-011; deterministic fake providers remain the development and test default.
 - **Deployment:** Docker Compose, no Kubernetes requirement.
 
 ## Example workflow
@@ -78,6 +78,14 @@ through the organization's certificate-management process.
 The frontend is available at `http://localhost:5173`; API liveness, readiness and the generated development contract are available at `/health/live`, `/health/ready` and `/openapi/v1.json`. On a fresh database the frontend exposes the one-time administrator bootstrap; after initialization it exposes browser login, administrative invitations and public email-OTP registration from the normal sign-in page. State-changing browser requests obtain a token from `/api/v1/auth/csrf` and send it in `X-CSRF-TOKEN`. Bootstrap is permanently closed after the singleton instance is initialized.
 
 Invitations and password recovery require SMTP configuration in the deployment environment. The default Compose values keep email delivery disabled; set `DICTATIA_SMTP_ENABLED=true`, `DICTATIA_SMTP_HOST`, `DICTATIA_SMTP_PORT`, `DICTATIA_SMTP_SECURITY_MODE`, `DICTATIA_SMTP_USERNAME`, `DICTATIA_SMTP_PASSWORD` and `DICTATIA_EMAIL_FROM_ADDRESS` in `.env` or a secret mount before using email OTP flows. Invitation, registration OTP and password-recovery lifetime, attempt, interval and bounded rate-limit values are deployment-configurable through the `DICTATIA_INVITATION_*`, `DICTATIA_OTP_*` and `DICTATIA_PASSWORD_RECOVERY_*` variables documented in `.env.example`. Do not commit `.env` or real credentials.
+
+AI jobs use fake providers by default. To enable OpenAI processing, set
+`DICTATIA_AI_JOB_PROVIDER=OpenAI` and inject `DICTATIA_AI_JOB_API_KEY` through
+the deployment's secret mechanism. Model, timeout, audio-byte and output-token
+limits are documented in `.env.example`. This sends private recording audio and
+transcript text to OpenAI; review the [MVP-011 provider and retention notes](docs/planning/MVP-011-REAL-AI-PROVIDER.md)
+before enabling it. Automated tests use simulated HTTP responses and never call
+the paid provider.
 
 The MVP Compose stack applies EF Core migrations automatically for its single API instance and persists ASP.NET Core Data Protection keys in the `dictatia-data-protection-keys` volume. For a production deployment, place the stack behind HTTPS and protect the database and key volumes.
 

@@ -357,13 +357,13 @@ and concurrency rules.
 
 ### MVP-011 — First real AI adapter
 
-- **Status:** PLANNED
+- **Status:** DONE
 - **Value:** An explicitly configured deployment processes fictional audio.
-- **Scope:** Exactly one approved transcription/extraction adapter and Admin-only configuration; keep fakes for CI.
+- **Scope:** Exactly one OpenAI transcription/extraction adapter, deployment-operator configuration through environment/secrets and fake providers as the default; keep fakes for CI. See [MVP-011 implementation plan and verification](MVP-011-REAL-AI-PROVIDER.md).
 - **Excludes:** Multiple provider framework and live paid CI calls.
-- **Security/tests:** Write-only protected credentials, timeouts, quotas, cost bounds and provider-retention documentation. Mock provider contract; keep a real smoke test opt-in.
-- **Acceptance/demo:** Approved external test credentials outside Git produce a schema-valid, owner-private processing result; failure remains visible and retryable.
-- **Dependencies:** MVP-010 and provider/model/budget/credential decisions.
+- **Security/tests:** Server-side secret injection, timeouts, bounded audio/transcript/output, provider-retention disclosure and no private content in logs. Simulated HTTP provider tests passed; one operator-authorized fictional-data smoke test completed against OpenAI and is documented in the implementation plan.
+- **Acceptance/demo:** Confirmed a private job completes from fictional audio with a schema-v2 extraction and survives API recreation; transient failures remain retryable and permanent provider failures are visible without automatic retries. No CRM records were written.
+- **Dependencies:** MVP-010 (`DONE`); OpenAI, model, budget and deployment-credential decisions approved.
 - **Commit:** `feat(ai): add configured provider adapter`
 
 ### MVP-012 — Draft review and confirmation
@@ -530,3 +530,5 @@ and concurrency rules.
 | 2026-10-25 | Implemented MVP-009.1 Slice 3 PWA editor: multiple local uploads and sequential recordings, per-clip playback/download, deferred deletion with Undo, multipart Save/Cancel, bounded limit feedback, retry-safe ETag/idempotency handling and navigation/cache regressions. Slice 4 release review remains pending; MVP-009.1 stays `READY`. |
 | 2026-11-01 | Docker/FFmpeg smoke passed with two WebM clips, original-byte verification, MP3 conversion/probe, private-storage denial, temporary-file cleanup and persistence after API restart/recreation. Human review confirmed the browser MediaRecorder, multi-clip editing, persistence, privacy and recovery checks. MVP-009.1 moved to `DONE`; no subsequent increment is authorized automatically. |
 | 2026-11-02 | Human approval closed MVP-010 Persistent AI Jobs. The four slices and global validation passed Release build, unit, contract, PostgreSQL/Testcontainers AI Jobs integration, runtime/static OpenAPI, format and diff checks. The creation-rate-limit/OpenAPI correction is included. MVP-010 is `DONE`; MVP-011 remains unstarted. |
+| 2026-11-03 | Implemented MVP-011 with OpenAI transcription/extraction adapters, extraction schema v2, private streamed audio access, provider failure classification and additive failure-code migration. Simulated provider tests, all 156 unit tests, 17 contract tests, all 209 PostgreSQL/Testcontainers integration tests, Release build, format and diff checks passed without paid calls or real recordings. MVP-011 remains `IN_REVIEW` for human approval. |
+| 2026-11-04 | Human approval closed MVP-011 after final build, unit, contract, PostgreSQL/Testcontainers, format, OpenAPI and secret/diff checks passed. One isolated fictional UI recording completed through OpenAI transcription and schema-v2 extraction in one automatic attempt; the result survived API recreation, with estimated provider cost about $0.00245. MVP-011 moved to `DONE`; MVP-012 remains unstarted. |

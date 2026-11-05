@@ -148,8 +148,31 @@ public static class IdentityModule
         services.AddScoped<Dictatia.Api.AIProcessing.Application.AiJobService>();
         services.AddScoped<Dictatia.Api.AIProcessing.Application.AiJobProcessor>();
         services.AddScoped<Dictatia.Api.AIProcessing.Application.AiJobResultValidator>();
-        services.AddSingleton<Dictatia.Api.AIProcessing.Application.IAiTranscriptionProvider, Dictatia.Api.AIProcessing.Application.FakeAiTranscriptionProvider>();
-        services.AddSingleton<Dictatia.Api.AIProcessing.Application.IAiExtractionProvider, Dictatia.Api.AIProcessing.Application.FakeAiExtractionProvider>();
+        services.AddOptions<Dictatia.Api.AIProcessing.Infrastructure.AiJobProviderOptions>()
+            .Bind(configuration.GetSection(Dictatia.Api.AIProcessing.Infrastructure.AiJobProviderOptions.SectionName))
+            .ValidateOnStart();
+        services.AddSingleton<Microsoft.Extensions.Options.IValidateOptions<Dictatia.Api.AIProcessing.Infrastructure.AiJobProviderOptions>,
+            Dictatia.Api.AIProcessing.Infrastructure.AiJobProviderOptionsValidator>();
+        services.AddHttpClient(Dictatia.Api.AIProcessing.Infrastructure.OpenAiAiJobProvider.HttpClientName,
+                client => client.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+        services.AddSingleton<Dictatia.Api.AIProcessing.Infrastructure.OpenAiAiJobProvider>();
+        services.AddSingleton<Dictatia.Api.AIProcessing.Application.FakeAiTranscriptionProvider>();
+        services.AddSingleton<Dictatia.Api.AIProcessing.Application.FakeAiExtractionProvider>();
+        services.AddSingleton<Dictatia.Api.AIProcessing.Application.IAiTranscriptionProvider>(serviceProvider =>
+        {
+            var provider = serviceProvider.GetRequiredService<IOptions<Dictatia.Api.AIProcessing.Infrastructure.AiJobProviderOptions>>().Value;
+            return string.Equals(provider.Name, "OpenAI", StringComparison.OrdinalIgnoreCase)
+                ? serviceProvider.GetRequiredService<Dictatia.Api.AIProcessing.Infrastructure.OpenAiAiJobProvider>()
+                : serviceProvider.GetRequiredService<Dictatia.Api.AIProcessing.Application.FakeAiTranscriptionProvider>();
+        });
+        services.AddSingleton<Dictatia.Api.AIProcessing.Application.IAiExtractionProvider>(serviceProvider =>
+        {
+            var provider = serviceProvider.GetRequiredService<IOptions<Dictatia.Api.AIProcessing.Infrastructure.AiJobProviderOptions>>().Value;
+            return string.Equals(provider.Name, "OpenAI", StringComparison.OrdinalIgnoreCase)
+                ? serviceProvider.GetRequiredService<Dictatia.Api.AIProcessing.Infrastructure.OpenAiAiJobProvider>()
+                : serviceProvider.GetRequiredService<Dictatia.Api.AIProcessing.Application.FakeAiExtractionProvider>();
+        });
         services.AddOptions<Dictatia.Api.AIProcessing.Infrastructure.AiJobWorkerOptions>()
             .Bind(configuration.GetSection(Dictatia.Api.AIProcessing.Infrastructure.AiJobWorkerOptions.SectionName))
             .Validate(options => options.PollIntervalMilliseconds is >= 10 and <= 60_000,

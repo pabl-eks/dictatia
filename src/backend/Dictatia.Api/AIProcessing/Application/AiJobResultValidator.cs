@@ -9,6 +9,18 @@ namespace Dictatia.Api.AIProcessing.Application;
 
 public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> options)
 {
+    private const int ResultDocumentSchemaVersion = 2;
+    private const int CurrentExtractionSchemaVersion = 2;
+    private static readonly HashSet<string> ExtractedItemKinds = new(StringComparer.Ordinal)
+    {
+        "CUSTOMER_MENTION", "CONTACT_MENTION", "VISIT_PURPOSE", "CUSTOMER_NEED", "PRODUCT_MENTION",
+        "COMPETITOR_MENTION", "ACTIVITY", "PENDING_ACTION", "COMMITMENT", "DATE", "FOLLOW_UP"
+    };
+    private static readonly HashSet<string> ExtractionCertainties = new(StringComparer.Ordinal)
+    {
+        "EXPLICIT", "UNCERTAIN"
+    };
+
     private static readonly JsonSerializerOptions ResultJsonOptions = new(JsonSerializerDefaults.Web)
     {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
@@ -17,7 +29,7 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
     private readonly AiJobResultLimitsOptions limits = options.Value;
 
     public AiJobMultiClipResult CreateEmptyPartial(AiJobLease lease) => new(
-        2,
+        ResultDocumentSchemaVersion,
         new AiJobMultiClipSource(
             lease.PrivateNoteId,
             lease.OrderedClipIds.ToArray(),
@@ -132,28 +144,23 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
         completed = null;
         serialized = null;
         failureCode = AiJobFailureCodes.ProviderOutputInvalid;
+        var items = output?.Items;
         if (!IsValidPartial(current, lease, requireTranscription: true) ||
             current.Transcriptions.Count != lease.OrderedClipIds.Count ||
-            output is null || string.IsNullOrWhiteSpace(output.Summary) ||
+            output is null || string.IsNullOrWhiteSpace(output.Summary) || output.Summary.Length > 4_000 ||
             output.KeyPoints is null || output.KeyPoints.Count > 50 ||
-            output.KeyPoints.Any(string.IsNullOrWhiteSpace) ||
+            output.KeyPoints.Any(point => string.IsNullOrWhiteSpace(point) || point.Length > 2_000) ||
+            items is null || items.Count > 50 || items.Any(item => !IsValidExtractedItem(item, current.Transcriptions)) ||
+            !IsValidProviderMetadata(output.PromptVersion) ||
             !IsValidProviderMetadata(output.Provider) || !IsValidProviderMetadata(output.Model))
             return false;
 
-        long extractionTextBytes = Encoding.UTF8.GetByteCount(output.Summary) +
-                                   Encoding.UTF8.GetByteCount(output.Provider) +
-                                   Encoding.UTF8.GetByteCount(output.Model) +
-                                   output.KeyPoints.Sum(point => Encoding.UTF8.GetByteCount(point));
-        if (extractionTextBytes > limits.MaxExtractionBytes)
-        {
-            failureCode = AiJobFailureCodes.ResultTooLarge;
-            return false;
-        }
-
         var extraction = new AiJobStructuredExtraction(
-            1,
+            CurrentExtractionSchemaVersion,
             output.Summary,
             output.KeyPoints.ToArray(),
+            items.ToArray(),
+            output.PromptVersion,
             output.Provider,
             output.Model);
         if (Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(extraction, ResultJsonOptions)) > limits.MaxExtractionBytes)
@@ -176,7 +183,7 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
 
     private bool IsValidPartial(AiJobMultiClipResult result, AiJobLease lease, bool requireTranscription)
     {
-        if (result.SchemaVersion != 2 || result.Status != "PARTIAL" || result.Extraction is not null ||
+        if (result.SchemaVersion != ResultDocumentSchemaVersion || result.Status != "PARTIAL" || result.Extraction is not null ||
             result.Source is null || result.Source.PrivateNoteId != lease.PrivateNoteId ||
             !AiJobSourceFingerprint.Matches(result.Source.SourceFingerprint, lease.SourceFingerprint) ||
             result.Source.ClipIds is null ||
@@ -219,4 +226,18 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
 
     private static bool IsValidProviderMetadata(string? value) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= 128 && Encoding.UTF8.GetByteCount(value) <= 512;
+
+    private static bool IsValidExtractedItem(
+        AiExtractedCommercialItem? item,
+        IReadOnlyList<AiJobClipTranscript> transcriptions)
+    {
+        if (item is null || !ExtractedItemKinds.Contains(item.Kind) ||
+            !ExtractionCertainties.Contains(item.Certainty) || item.ClipId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(item.Text) || item.Text.Length > 2_000 ||
+            string.IsNullOrWhiteSpace(item.Evidence) || item.Evidence.Length > 1_000)
+            return false;
+
+        var source = transcriptions.SingleOrDefault(transcription => transcription.ClipId == item.ClipId);
+        return source is not null && source.Transcript.Contains(item.Evidence, StringComparison.Ordinal);
+    }
 }

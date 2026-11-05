@@ -728,8 +728,32 @@ public sealed class OpenApiContractTests
         var multiClipSourceProperties = Mapping(Mapping(schemas, "AiJobMultiClipSource"), "properties");
         Assert.Contains("sourceFingerprint", multiClipSourceProperties.Children.Keys.Select(key => key.ToString()));
         Assert.Equal("^[a-f0-9]{64}$", Scalar(Mapping(multiClipSourceProperties, "sourceFingerprint"), "pattern"));
-        var extractionProperties = Mapping(Mapping(schemas, "AiJobStructuredExtraction"), "properties");
-        Assert.Contains("schemaVersion", extractionProperties.Children.Keys.Select(key => key.ToString()));
+        var extractionSchema = Mapping(schemas, "AiJobStructuredExtraction");
+        var extractionVariants = Sequence(extractionSchema, "oneOf");
+        Assert.Contains(extractionVariants.Children, variant =>
+            Scalar(Assert.IsType<YamlMappingNode>(variant), "$ref") == "#/components/schemas/AiJobStructuredExtractionV1");
+        Assert.Contains(extractionVariants.Children, variant =>
+            Scalar(Assert.IsType<YamlMappingNode>(variant), "$ref") == "#/components/schemas/AiJobStructuredExtractionV2");
+
+        var historicalExtraction = Mapping(schemas, "AiJobStructuredExtractionV1");
+        Assert.Equal("1", Sequence(Mapping(Mapping(historicalExtraction, "properties"), "schemaVersion"), "enum")
+            .Children.Single().ToString());
+
+        var currentExtraction = Mapping(schemas, "AiJobStructuredExtractionV2");
+        var extractionProperties = Mapping(currentExtraction, "properties");
+        Assert.Equal("2", Sequence(Mapping(extractionProperties, "schemaVersion"), "enum").Children.Single().ToString());
+        Assert.Contains("summary", extractionProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.Contains("keyPoints", extractionProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.Contains("items", extractionProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.Contains("promptVersion", extractionProperties.Children.Keys.Select(key => key.ToString()));
+        var extractedItem = Mapping(schemas, "AiJobExtractedCommercialItem");
+        var itemProperties = Mapping(extractedItem, "properties");
+        Assert.Equal(new[] { "kind", "text", "evidence", "certainty", "clipId" },
+            itemProperties.Children.Keys.Select(key => key.ToString()).ToArray());
+        var kinds = Sequence(Mapping(itemProperties, "kind"), "enum").Children.Select(node => node.ToString());
+        Assert.Contains("CUSTOMER_NEED", kinds);
+        Assert.Contains("PRODUCT_MENTION", kinds);
+        Assert.Contains("COMPETITOR_MENTION", kinds);
     }
 
     private static YamlMappingNode LoadContract()

@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using Dictatia.Api.AIProcessing.Application;
 using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Identity.Infrastructure;
+using Dictatia.Api.Recordings.Application;
 using Dictatia.Api.Recordings.Domain;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -302,6 +303,14 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         var multiClipResult = schemas.GetProperty("AiJobMultiClipResult");
         Assert.Equal(2, multiClipResult.GetProperty("properties").GetProperty("schemaVersion").GetProperty("enum")[0].GetInt32());
         Assert.True(multiClipResult.GetProperty("properties").TryGetProperty("transcriptions", out _));
+        var extractionVariants = schemas.GetProperty("AiJobStructuredExtraction").GetProperty("oneOf").EnumerateArray()
+            .Select(variant => variant.GetProperty("$ref").GetString()).ToArray();
+        Assert.Contains("#/components/schemas/AiJobStructuredExtractionV1", extractionVariants);
+        Assert.Contains("#/components/schemas/AiJobStructuredExtractionV2", extractionVariants);
+        Assert.Equal(2, schemas.GetProperty("AiJobStructuredExtractionV2").GetProperty("properties")
+            .GetProperty("schemaVersion").GetProperty("enum")[0].GetInt32());
+        Assert.True(schemas.GetProperty("AiJobStructuredExtractionV2").GetProperty("properties").TryGetProperty("items", out _));
+        Assert.True(schemas.GetProperty("AiJobStructuredExtractionV2").GetProperty("properties").TryGetProperty("promptVersion", out _));
         Assert.Equal("^[a-f0-9]{64}$", schemas.GetProperty("AiJobMultiClipSource")
             .GetProperty("properties").GetProperty("sourceFingerprint").GetProperty("pattern").GetString());
         Assert.True(schemas.GetProperty("AiJobRetryRequest").GetProperty("properties")
@@ -341,8 +350,10 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
             transcription.GetProperty("transcript").GetString(),
             StringComparison.Ordinal));
         var extraction = result.GetProperty("extraction");
-        Assert.Equal(1, extraction.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal(2, extraction.GetProperty("schemaVersion").GetInt32());
         Assert.Equal("Deterministic simulated extraction.", extraction.GetProperty("summary").GetString());
+        Assert.Empty(extraction.GetProperty("items").EnumerateArray());
+        Assert.Equal("fake-extraction-v1", extraction.GetProperty("promptVersion").GetString());
         Assert.Equal("fake", extraction.GetProperty("provider").GetString());
         Assert.Equal("deterministic-v1", extraction.GetProperty("model").GetString());
 
@@ -482,7 +493,7 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         {
             services.RemoveAll<IAiExtractionProvider>();
             services.AddSingleton<IAiExtractionProvider>(new FixedExtractionProvider(
-                new AiExtractionOutput(" ", [], "test", "invalid-v1")));
+                new AiExtractionOutput(" ", [], [], "test-extraction-v1", "test", "invalid-v1")));
         });
         using var owner = factory.CreateClient();
         var ownerId = await BootstrapAsync(factory, owner);
@@ -577,12 +588,13 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         Guid ownerId;
         Guid[] requestedOrder;
         BlockingSecondClipTranscriptionProvider? blockingProvider = null;
+        var sharedAudioStorage = new TestPrivateNoteAudioStorage();
         using (var firstFactory = CreateFactory(workerEnabled: true, configureServices: services =>
                {
                    blockingProvider ??= new BlockingSecondClipTranscriptionProvider();
                    services.RemoveAll<IAiTranscriptionProvider>();
                    services.AddSingleton<IAiTranscriptionProvider>(blockingProvider);
-               }))
+               }, testAudioStorage: sharedAudioStorage))
         {
             using var owner = firstFactory.CreateClient();
             ownerId = await BootstrapAsync(firstFactory, owner);
@@ -615,7 +627,7 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         {
             services.RemoveAll<IAiTranscriptionProvider>();
             services.AddSingleton<IAiTranscriptionProvider>(blockingProvider!);
-        });
+        }, testAudioStorage: sharedAudioStorage);
         using var restartedOwner = restartedFactory.CreateClient();
         Assert.Equal(HttpStatusCode.NoContent, await LoginAsync(restartedOwner, "ai-job-owner@example.com"));
         var recovered = await WaitForStatusAsync(restartedOwner, jobId, "COMPLETED");
@@ -832,6 +844,41 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         Assert.NotNull(completed.Result);
         Assert.Single(completed.Result!.Value.GetProperty("transcriptions").EnumerateArray());
         Assert.Equal(4, extractionProvider.CallCount);
+    }
+
+    [Fact]
+    public async Task Permanent_provider_failure_is_not_scheduled_for_automatic_retry()
+    {
+        await postgres.ResetAsync();
+        var provider = new PermanentFailureTranscriptionProvider();
+        using var factory = CreateFactory(configureServices: services =>
+        {
+            services.RemoveAll<IAiTranscriptionProvider>();
+            services.AddSingleton<IAiTranscriptionProvider>(provider);
+        });
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 1);
+        var created = await CreateJobAsync(
+            owner, noteId, clipIds, await GetCsrfAsync(owner), "ai-job-permanent-provider-key-01");
+        var pending = (await created.Content.ReadFromJsonAsync<AiJobBody>())!;
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var processor = scope.ServiceProvider.GetRequiredService<AiJobProcessor>();
+            Assert.True(await processor.ProcessNextAsync(Guid.NewGuid(), CancellationToken.None));
+            Assert.False(await processor.ProcessNextAsync(Guid.NewGuid(), CancellationToken.None));
+        }
+
+        var failed = await owner.GetFromJsonAsync<AiJobBody>($"/api/v1/ai-jobs/{pending.Id:D}");
+        Assert.NotNull(failed);
+        Assert.Equal("FAILED", failed!.Status);
+        Assert.Equal("provider_authentication_failed", failed.LastFailureCode);
+        Assert.False(failed.LastFailureRecoverable);
+        Assert.Equal(1, failed.AutomaticAttemptsInExecution);
+        Assert.Equal(1, failed.TotalAutomaticAttempts);
+        Assert.Equal(1, provider.CallCount);
+        Assert.Null(failed.NextAttemptAtUtc);
     }
 
     [Fact]
@@ -1180,7 +1227,8 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
     private WebApplicationFactory<Program> CreateFactory(
         bool workerEnabled = false,
         Action<IServiceCollection>? configureServices = null,
-        Action<Dictionary<string, string?>>? configureConfiguration = null) => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        Action<Dictionary<string, string?>>? configureConfiguration = null,
+        TestPrivateNoteAudioStorage? testAudioStorage = null) => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
     {
         builder.UseEnvironment("Testing");
         builder.ConfigureAppConfiguration((_, configuration) =>
@@ -1190,6 +1238,7 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
                 ["ConnectionStrings:Postgres"] = postgres.Container.GetConnectionString(),
                 ["Database:ApplyMigrations"] = "true",
                 ["AIProcessing:Worker:Enabled"] = workerEnabled.ToString(),
+                ["AIProcessing:Provider:Name"] = "Fake",
                 ["AIProcessing:Worker:PollIntervalMilliseconds"] = "25",
                 ["AIProcessing:Worker:LeaseDurationSeconds"] = "2",
                 ["AIProcessing:Worker:LeaseRenewalIntervalMilliseconds"] = "250"
@@ -1197,7 +1246,14 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
             configureConfiguration?.Invoke(settings);
             configuration.AddInMemoryCollection(settings);
         });
-        if (configureServices is not null) builder.ConfigureTestServices(configureServices);
+        builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IPrivateNoteAudioStorage>();
+            services.AddSingleton(testAudioStorage ?? new TestPrivateNoteAudioStorage());
+            services.AddSingleton<IPrivateNoteAudioStorage>(serviceProvider =>
+                serviceProvider.GetRequiredService<TestPrivateNoteAudioStorage>());
+            configureServices?.Invoke(services);
+        });
     });
 
     private static async Task<AiJobBody> WaitForStatusAsync(HttpClient client, Guid jobId, string expectedStatus)
@@ -1228,14 +1284,18 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
     {
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        var storage = scope.ServiceProvider.GetRequiredService<TestPrivateNoteAudioStorage>();
         var now = DateTime.UtcNow;
         var note = new PrivateNote(ownerId, "Fictional AI job source", null, now);
         var clipIds = new Guid[clipCount];
         for (var index = 0; index < clipCount; index++)
         {
+            var storageKey = $"ai-job-test-{Guid.NewGuid():N}.webm";
+            var audioBytes = Enumerable.Range(0, 512).Select(value => (byte)((value + index) % 251)).ToArray();
             var clip = note.AddAudioClip(
-                $"clip-{index + 1}.webm", "audio/webm", 512, 2,
-                $"ai-job-test-{Guid.NewGuid():N}.webm", now.AddSeconds(index));
+                $"clip-{index + 1}.webm", "audio/webm", audioBytes.Length, 2,
+                storageKey, now.AddSeconds(index));
+            storage.Add(storageKey, audioBytes);
             clipIds[index] = clip.Id;
         }
         db.PrivateNotes.Add(note);
@@ -1369,6 +1429,45 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
     private sealed record AiJobListBody(AiJobBody[] Items, int Page, int PageSize, int Total);
     private sealed record IntegrationCredentialSecret(string Secret);
 
+    private sealed class TestPrivateNoteAudioStorage : IPrivateNoteAudioStorage
+    {
+        private readonly Dictionary<string, byte[]> files = new(StringComparer.Ordinal);
+
+        public void Add(string storageKey, byte[] content) => files.Add(storageKey, content);
+
+        public Task<(string TempPath, ValidatedAudio Audio)> StageAsync(
+            PrivateNoteAudioUpload upload,
+            CancellationToken cancellationToken) =>
+            throw new NotSupportedException("AI job tests seed source metadata and bytes directly.");
+
+        public Task<string> FinalizeAsync(string tempPath, ValidatedAudio audio, CancellationToken cancellationToken) =>
+            throw new NotSupportedException("AI job tests do not upload audio through this storage fake.");
+
+        public Task DeleteAsync(string? storageKey, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!string.IsNullOrWhiteSpace(storageKey)) files.Remove(storageKey);
+            return Task.CompletedTask;
+        }
+
+        public Task<Stream?> OpenReadAsync(string storageKey, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Stream? stream = files.TryGetValue(storageKey, out var content)
+                ? new MemoryStream(content, writable: false)
+                : null;
+            return Task.FromResult(stream);
+        }
+
+        public Task ReconcileAsync(IReadOnlySet<string> referencedKeys, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var storageKey in files.Keys.Where(key => !referencedKeys.Contains(key)).ToArray())
+                files.Remove(storageKey);
+            return Task.CompletedTask;
+        }
+    }
+
     private sealed class BlockingTranscriptionProvider : IAiTranscriptionProvider
     {
         private int callCount;
@@ -1420,6 +1519,18 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         }
     }
 
+    private sealed class PermanentFailureTranscriptionProvider : IAiTranscriptionProvider
+    {
+        private int callCount;
+        public int CallCount => Volatile.Read(ref callCount);
+
+        public Task<AiTranscriptionOutput> TranscribeAsync(AiTranscriptionRequest request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref callCount);
+            throw new AiProviderException("provider_authentication_failed", recoverable: false);
+        }
+    }
+
     private sealed class CountingTranscriptionProvider : IAiTranscriptionProvider
     {
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, int> calls = new();
@@ -1454,7 +1565,7 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
             if (Interlocked.Increment(ref callCount) <= failures)
                 throw new TimeoutException("Simulated transient provider failure.");
             return Task.FromResult(new AiExtractionOutput(
-                "deterministic retry succeeded.", ["source order retained"], "test", "retry-v1"));
+                "deterministic retry succeeded.", ["source order retained"], [], "test-extraction-v1", "test", "retry-v1"));
         }
     }
 }
