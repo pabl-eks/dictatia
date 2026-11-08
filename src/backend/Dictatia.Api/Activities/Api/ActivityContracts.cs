@@ -21,6 +21,7 @@ public sealed record Activity(
     string Title,
     ActivityType Type,
     ActivityStatus Status,
+    ActivityCreationOrigin CreationOrigin,
     DateTime StartsAtUtc,
     DateTime? EndsAtUtc,
     string? Notes,

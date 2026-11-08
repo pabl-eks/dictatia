@@ -145,6 +145,54 @@ public sealed class ActivityService(
         }
     }
 
+    /// <summary>
+    /// Stages an Activity for the AI proposal confirmation coordinator inside
+    /// its existing PostgreSQL transaction. Composite confirmation owns
+    /// idempotency at the proposal boundary, so this method reuses Activity
+    /// validation and persistence without opening or committing a nested
+    /// transaction or adding an independent create operation.
+    /// </summary>
+    internal async Task<ActivityCreateResult> CreateForAiProposalAsync(
+        Guid customerId,
+        CreateActivityCommand request,
+        Guid confirmingUserId,
+        CancellationToken cancellationToken)
+    {
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("AI proposal Activity creation requires the caller's transaction.");
+        if (confirmingUserId == Guid.Empty)
+            return ActivityCreateResult.Conflict("activity_reference_conflict");
+
+        var errors = ValidateValues(request.Title, request.Type, request.Status, request.StartsAtUtc, request.EndsAtUtc,
+            request.Notes, request.Summary, request.Location, request.ResponsibleUserId, request.ContactIds, out var contacts);
+        if (errors.Count > 0) return ActivityCreateResult.Validation(errors);
+
+        if (await customers.LockCustomerForContactAsync(customerId, cancellationToken) is null)
+            return ActivityCreateResult.Conflict("not_found");
+
+        var referenceErrors = await ValidateReferencesAsync(
+            customerId, contacts, request.ResponsibleUserId, null, cancellationToken);
+        if (referenceErrors.Count > 0) return ActivityCreateResult.Validation(referenceErrors);
+        if (request.ResponsibleUserId is { } responsibleUserId &&
+            await LockActiveMemberReferenceAsync(responsibleUserId, cancellationToken) is null)
+            return ActivityCreateResult.Validation(new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["responsibleUserId"] = ["The responsible user must be an active member."]
+            });
+
+        var now = DateTime.UtcNow;
+        var activity = new Activity(customerId, request.Title!, request.Type, request.Status, request.StartsAtUtc,
+            request.EndsAtUtc, request.Notes, request.Summary, request.Location, request.ResponsibleUserId,
+            now, confirmingUserId, integrationId: null,
+            creationOrigin: ActivityCreationOrigin.HUMAN_CONFIRMED_AI_PROPOSAL);
+        db.Activities.Add(activity);
+        foreach (var contactId in contacts)
+            db.ActivityContacts.Add(ActivityContact.ForCustomer(activity.Id, contactId, customerId, customerId));
+
+        await db.SaveChangesAsync(cancellationToken);
+        return ActivityCreateResult.Success(activity, replayed: false);
+    }
+
     public Task<Activity?> GetAsync(Guid customerId, Guid activityId, CancellationToken cancellationToken) =>
         LoadAsync(activityId, customerId, cancellationToken);
 
@@ -251,6 +299,16 @@ public sealed class ActivityService(
             errors["responsibleUserId"] = ["The responsible user must be an active member."];
         return errors;
     }
+
+    private Task<Membership?> LockActiveMemberReferenceAsync(Guid userId, CancellationToken cancellationToken) =>
+        db.Memberships.FromSqlInterpolated($"""
+                SELECT * FROM "dictatia"."Memberships"
+                WHERE "InstanceId" = {Dictatia.Api.Identity.Domain.Instance.SingletonId}
+                  AND "UserId" = {userId}
+                  AND "IsActive" = TRUE
+                FOR SHARE
+                """)
+            .SingleOrDefaultAsync(cancellationToken);
 
     private static Dictionary<string, string[]> ValidateValues(string? title, ActivityType type, ActivityStatus status, DateTime startsAtUtc,
         DateTime? endsAtUtc, string? notes, string? summary, string? location, Guid? responsibleUserId,

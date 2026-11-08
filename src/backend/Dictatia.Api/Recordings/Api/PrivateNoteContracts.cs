@@ -5,7 +5,8 @@ namespace Dictatia.Api.Recordings.Api;
 public sealed record PrivateNoteCreateRequest(
     [property: StringLength(20_000)] string? Text,
     Guid? CustomerId,
-    IReadOnlyList<Stream>? Audio);
+    IReadOnlyList<Stream>? Audio,
+    IReadOnlyList<DateTimeOffset?>? RecordedAtUtc = null);
 
 public sealed record PrivateNoteMergePatch(
     [property: StringLength(20_000)] string? Text = null,
@@ -15,7 +16,8 @@ public sealed record PrivateNoteMergePatch(
 public sealed record PrivateNoteAudio(
     [property: StringLength(100)] string ContentType,
     [property: Range(1, 26_214_400)] long ByteLength,
-    [property: Range(0, 600)] double DurationSeconds);
+    [property: Range(0, 600)] double DurationSeconds,
+    DateTimeOffset? RecordedAtUtc);
 
 public sealed record PrivateNoteAudioClip(
     Guid Id,
@@ -23,14 +25,16 @@ public sealed record PrivateNoteAudioClip(
     [property: StringLength(100, MinimumLength = 1)] string ContentType,
     [property: Range(1, 26_214_400)] long ByteLength,
     [property: Range(0, 600)] double DurationSeconds,
-    DateTime CreatedAtUtc);
+    DateTime CreatedAtUtc,
+    DateTimeOffset? RecordedAtUtc);
 
-public sealed record PrivateNoteAudioUploadRequest(Stream Audio);
+public sealed record PrivateNoteAudioUploadRequest(Stream Audio, DateTimeOffset? RecordedAtUtc = null);
 
 public sealed record PrivateNoteClipOperations(
     [property: StringLength(20_000)] string? Text,
     Guid? CustomerId,
-    IReadOnlyList<Guid>? RemoveClipIds);
+    IReadOnlyList<Guid>? RemoveClipIds,
+    IReadOnlyList<DateTimeOffset?>? RecordedAtUtc);
 
 public sealed record PrivateNoteMultipartSaveRequest(
     PrivateNoteClipOperations Operations,

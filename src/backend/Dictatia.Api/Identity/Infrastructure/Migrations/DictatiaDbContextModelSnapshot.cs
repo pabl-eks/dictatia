@@ -36,6 +36,13 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("CreationOrigin")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasDefaultValue("STANDARD");
+
                     b.Property<Guid?>("CreatedByIntegrationId")
                         .HasColumnType("uuid");
 
@@ -118,6 +125,8 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         {
                             t.HasCheckConstraint("CK_Activities_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
 
+                            t.HasCheckConstraint("CK_Activities_CreationOrigin", "\"CreationOrigin\" IN ('STANDARD', 'HUMAN_CONFIRMED_AI_PROPOSAL')");
+
                             t.HasCheckConstraint("CK_Activities_EndsAtAfterStart", "\"EndsAtUtc\" IS NULL OR \"EndsAtUtc\" >= \"StartsAtUtc\"");
 
                             t.HasCheckConstraint("CK_Activities_Status", "\"Status\" IN ('PLANNED', 'COMPLETED', 'CANCELLED')");
@@ -174,6 +183,13 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
 
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreationOrigin")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasDefaultValue("STANDARD");
 
                     b.Property<Guid?>("CreatedByIntegrationId")
                         .HasColumnType("uuid");
@@ -243,6 +259,8 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                             t.HasCheckConstraint("CK_Commitments_Category", "\"Category\" IN ('TASK', 'FOLLOW_UP', 'DELIVERABLE', 'OTHER')");
 
                             t.HasCheckConstraint("CK_Commitments_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
+
+                            t.HasCheckConstraint("CK_Commitments_CreationOrigin", "\"CreationOrigin\" IN ('STANDARD', 'HUMAN_CONFIRMED_AI_PROPOSAL')");
 
                             t.HasCheckConstraint("CK_Commitments_Status", "\"Status\" IN ('OPEN', 'COMPLETED', 'CANCELLED')");
 
@@ -1249,6 +1267,9 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("RecordedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<double>("DurationSeconds")
                         .HasColumnType("double precision");
 
@@ -1393,11 +1414,114 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
 
                             t.HasCheckConstraint("CK_AIJobs_AttemptCounters", "\"ExecutionNumber\" >= 1 AND \"AutomaticAttemptsInExecution\" BETWEEN 0 AND 3 AND \"TotalAutomaticAttempts\" >= \"AutomaticAttemptsInExecution\"");
 
-                            t.HasCheckConstraint("CK_AIJobs_FailureCode", "\"LastFailureCode\" IS NULL OR \"LastFailureCode\" IN ('provider_failure', 'provider_timeout', 'worker_interrupted', 'source_unavailable', 'source_incompatible', 'owner_inactive', 'partial_result_invalid', 'provider_output_invalid', 'result_too_large', 'provider_rate_limited', 'provider_authentication_failed', 'provider_request_rejected', 'provider_audio_limit_exceeded')");
+                            t.HasCheckConstraint("CK_AIJobs_FailureCode", "\"LastFailureCode\" IS NULL OR \"LastFailureCode\" IN ('provider_failure', 'provider_timeout', 'worker_interrupted', 'source_unavailable', 'source_incompatible', 'owner_inactive', 'partial_result_invalid', 'provider_output_invalid', 'result_too_large', 'provider_rate_limited', 'provider_authentication_failed', 'provider_request_rejected', 'provider_audio_limit_exceeded', 'ai_job_source_duration_exceeded')");
 
                             t.HasCheckConstraint("CK_AIJobs_NextAttemptState", "\"NextAttemptAtUtc\" IS NULL OR \"Status\" = 'PENDING'");
 
                             t.HasCheckConstraint("CK_AIJobs_FailureRecoverability", "\"LastFailureCode\" IS NOT NULL OR \"LastFailureRecoverable\" = FALSE");
+                        });
+                });
+
+            modelBuilder.Entity("Dictatia.Api.AIProcessing.Domain.AiProposal", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AiJobId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ConfirmedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ConfirmedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ConfirmationIdempotencyKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("ConfirmationReceiptJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("ConfirmationRequestFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("CreationIdempotencyKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTime?>("CreationIdempotencyExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreationRequestFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ConcurrencyToken")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("DraftJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<int>("ExtractionSchemaVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("OwnerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ProposalSchemaVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasDefaultValue(1)
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ResultSchemaVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SourceItemIdsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTime?>("DiscardedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConfirmedByUserId");
+
+                    b.HasIndex("AiJobId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_AIProposals_AiJobId");
+
+                    b.HasIndex("OwnerUserId", "State", "UpdatedAtUtc", "Id")
+                        .HasDatabaseName("IX_AIProposals_OwnerStateUpdatedId");
+
+                    b.HasIndex("OwnerUserId", "CreationIdempotencyKey")
+                        .IsUnique()
+                        .HasDatabaseName("UX_AIProposals_OwnerCreateIdempotency")
+                        .HasFilter("\"CreationIdempotencyKey\" IS NOT NULL");
+
+                    b.ToTable("AIProposals", "dictatia", t =>
+                        {
+                            t.HasCheckConstraint("CK_AIProposals_State", "\"State\" IN ('DRAFT', 'DISCARDED', 'CONFIRMED')");
+                            t.HasCheckConstraint("CK_AIProposals_SchemaVersions", "\"ProposalSchemaVersion\" = 1 AND \"ResultSchemaVersion\" IN (1, 2) AND \"ExtractionSchemaVersion\" IN (1, 2, 3)");
+                            t.HasCheckConstraint("CK_AIProposals_CreationIdempotencyMetadata", "((\"CreationIdempotencyKey\" IS NULL AND \"CreationRequestFingerprint\" IS NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NULL) OR (\"CreationIdempotencyKey\" IS NOT NULL AND \"CreationRequestFingerprint\" IS NOT NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NOT NULL))");
+                            t.HasCheckConstraint("CK_AIProposals_ConfirmationMetadata", "((\"State\" = 'CONFIRMED' AND \"ConfirmationIdempotencyKey\" IS NOT NULL AND \"ConfirmationRequestFingerprint\" IS NOT NULL AND \"ConfirmationReceiptJson\" IS NOT NULL AND \"ConfirmedAtUtc\" IS NOT NULL AND \"ConfirmedByUserId\" IS NOT NULL) OR (\"State\" <> 'CONFIRMED' AND \"ConfirmationIdempotencyKey\" IS NULL AND \"ConfirmationRequestFingerprint\" IS NULL AND \"ConfirmationReceiptJson\" IS NULL AND \"ConfirmedAtUtc\" IS NULL AND \"ConfirmedByUserId\" IS NULL))");
+                            t.HasCheckConstraint("CK_AIProposals_DiscardedState", "((\"State\" = 'DISCARDED' AND \"DiscardedAtUtc\" IS NOT NULL) OR (\"State\" <> 'DISCARDED' AND \"DiscardedAtUtc\" IS NULL))");
                         });
                 });
 
@@ -1512,6 +1636,26 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .WithMany()
                         .HasForeignKey("ContactId", "CustomerId")
                         .HasPrincipalKey("Id", "CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Dictatia.Api.AIProcessing.Domain.AiProposal", b =>
+                {
+                    b.HasOne("Dictatia.Api.AIProcessing.Domain.AiJob", null)
+                        .WithMany()
+                        .HasForeignKey("AiJobId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Dictatia.Api.Identity.Domain.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("ConfirmedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Dictatia.Api.Identity.Domain.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

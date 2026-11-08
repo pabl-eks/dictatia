@@ -165,6 +165,208 @@ public sealed class AiJobResultValidatorTests
     }
 
     [Fact]
+    public void Extraction_v3_preserves_items_and_normalizes_invalid_optional_semantics()
+    {
+        var clipId = Guid.NewGuid();
+        const string transcript = "El 5 de noviembre de 2026 visité a Talleres Mengano. Acordamos enviar una oferta el 9 de noviembre de 2026.";
+        var lease = CreateLease([clipId]);
+        var validator = CreateValidator();
+        var partial = validator.CreateEmptyPartial(lease);
+        Assert.True(validator.TryAppendTranscription(partial, lease, clipId,
+            new AiTranscriptionOutput(transcript, "fake", "fake-model"), out var completePrefix, out _));
+        var action = new AiExtractedCommercialItem("PENDING_ACTION", "enviar una oferta",
+            "Acordamos enviar una oferta el 9 de noviembre de 2026.", "EXPLICIT", clipId,
+            new AiCommercialInterpretation(null, null, "SELF", "AGREED", "DELIVERABLE", null, null));
+        var date = new AiExtractedCommercialItem("DATE", "9 de noviembre de 2026",
+            "Acordamos enviar una oferta el 9 de noviembre de 2026.", "EXPLICIT", clipId,
+            new AiCommercialInterpretation(null, null, "NOT_APPLICABLE", "NOT_APPLICABLE", null, null,
+                new AiTemporalInterpretation("ABSOLUTE_DATE", "COMMITMENT", "EXACT", "2026-11-09", null,
+                    null, null, null, null, null, null, "NOT_APPLICABLE", 0, null)));
+        var output = new AiExtractionOutput("Visit summary", ["Offer agreed"], [action, date],
+            "private-visit-extraction-v3", "fake", "fake-model", 3);
+
+        Assert.True(validator.TryComplete(completePrefix!, lease, output, out var completed, out var json));
+        Assert.Equal(3, completed!.Extraction!.SchemaVersion);
+        Assert.Equal("SELF", completed.Extraction.Items[0].Interpretation!.ActorRole);
+        Assert.Equal(0, completed.Extraction.Items[1].Interpretation!.Temporal!.RelatedItemIndex);
+        Assert.Contains("\"interpretation\"", json, StringComparison.Ordinal);
+
+        Assert.True(validator.TryComplete(completePrefix!, lease,
+            output with { Items = [action, date with { Interpretation = date.Interpretation! with { Temporal = date.Interpretation.Temporal! with { RelatedItemIndex = 2 } } }] },
+            out var invalidLinkCompleted, out _, out _, out var invalidLinkReason));
+        Assert.Null(invalidLinkReason);
+        var unresolvedDate = invalidLinkCompleted!.Extraction!.Items[1].Interpretation!.Temporal!;
+        Assert.Equal("UNRESOLVED", unresolvedDate.Target);
+        Assert.Null(unresolvedDate.RelatedItemIndex);
+        Assert.Equal("9 de noviembre de 2026", invalidLinkCompleted.Extraction.Items[1].Text);
+
+        Assert.True(validator.TryComplete(completePrefix!, lease,
+            output with { Items = [action with { Interpretation = action.Interpretation! with { ActorRole = "CRM_OWNER" } }, date] },
+            out var invalidInterpretationCompleted, out _, out _, out var invalidInterpretationReason));
+        Assert.Null(invalidInterpretationReason);
+        Assert.Equal("NOT_APPLICABLE", invalidInterpretationCompleted!.Extraction!.Items[0].Interpretation!.ActorRole);
+        Assert.False(validator.TryComplete(completePrefix!, lease,
+            output with { Items = [action with { Certainty = "MAYBE" }, date] }, out _, out _));
+    }
+
+    [Fact]
+    public void Extraction_v3_clears_an_invalid_normalized_date_but_keeps_the_reviewable_source_item()
+    {
+        const string transcript = "Acordamos enviar la oferta el 9 de noviembre de 2026.";
+        var clipId = Guid.NewGuid();
+        var lease = CreateLease([clipId]);
+        var validator = CreateValidator();
+        var partial = validator.CreateEmptyPartial(lease);
+        Assert.True(validator.TryAppendTranscription(partial, lease, clipId,
+            new AiTranscriptionOutput(transcript, "fake", "fake-model"), out var completePrefix, out _));
+        var temporal = new AiTemporalInterpretation("ABSOLUTE_DATE", "COMMITMENT", "EXACT", "2026-02-30",
+            null, null, null, null, null, null, null, "NOT_APPLICABLE", null, null);
+        var action = new AiExtractedCommercialItem("PENDING_ACTION", "enviar la oferta el 9 de noviembre de 2026",
+            transcript, "EXPLICIT", clipId,
+            new AiCommercialInterpretation(null, null, "SELF", "AGREED", "DELIVERABLE", null, temporal));
+        var output = new AiExtractionOutput("Fictional visit", ["Offer agreed"], [action],
+            "private-visit-extraction-v3.2", "fake", "fake-model", 3);
+
+        Assert.True(validator.TryComplete(completePrefix!, lease, output, out var completed, out _, out var failureCode, out var reason));
+
+        Assert.Null(failureCode);
+        Assert.Null(reason);
+        var persisted = Assert.Single(completed!.Extraction!.Items);
+        Assert.Equal(action.Text, persisted.Text);
+        Assert.Equal(action.Evidence, persisted.Evidence);
+        Assert.Null(persisted.Interpretation!.Temporal!.LocalDate);
+    }
+
+    [Fact]
+    public void Extraction_v3_keeps_incomplete_relative_temporal_data_for_manual_resolution()
+    {
+        const string transcript = "Acordamos enviar la oferta mañana.";
+        var clipId = Guid.NewGuid();
+        var lease = CreateLease([clipId]);
+        var validator = CreateValidator();
+        var partial = validator.CreateEmptyPartial(lease);
+        Assert.True(validator.TryAppendTranscription(partial, lease, clipId,
+            new AiTranscriptionOutput(transcript, "fake", "fake-model"), out var completePrefix, out _));
+        var temporal = new AiTemporalInterpretation("RELATIVE_DAY", "COMMITMENT", "EXACT", null,
+            null, null, null, null, null, null, null, "NOT_APPLICABLE", null, null);
+        var action = new AiExtractedCommercialItem("PENDING_ACTION", "enviar la oferta mañana",
+            transcript, "UNCERTAIN", clipId,
+            new AiCommercialInterpretation(null, null, "SELF", "AGREED", "DELIVERABLE", null, temporal));
+        var output = new AiExtractionOutput("Fictional visit", [], [action],
+            "private-visit-extraction-v3.2", "fake", "fake-model", 3);
+
+        Assert.True(validator.TryComplete(completePrefix!, lease, output, out var completed, out _, out var failureCode, out var reason));
+
+        Assert.Null(failureCode);
+        Assert.Null(reason);
+        var persisted = Assert.Single(completed!.Extraction!.Items);
+        Assert.Equal(action.Text, persisted.Text);
+        Assert.Equal(action.Evidence, persisted.Evidence);
+        Assert.Null(persisted.Interpretation!.Temporal!.RelativeOffsetDays);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    public void Extraction_v3_accepts_a_temporal_reference_nested_on_its_matching_action(int relatedItemIndex)
+    {
+        const string transcript = "Acordamos enviar la oferta el 9 de noviembre de 2026.";
+        var clipId = Guid.NewGuid();
+        var lease = CreateLease([clipId]);
+        var validator = CreateValidator();
+        var partial = validator.CreateEmptyPartial(lease);
+        Assert.True(validator.TryAppendTranscription(partial, lease, clipId,
+            new AiTranscriptionOutput(transcript, "fake", "fake-model"), out var completePrefix, out _));
+
+        var temporal = new AiTemporalInterpretation("ABSOLUTE_DATE", "COMMITMENT", "EXACT", "2026-11-09",
+            null, null, null, null, null, null, null, "NOT_APPLICABLE",
+            relatedItemIndex < 0 ? null : relatedItemIndex, null);
+        var action = new AiExtractedCommercialItem("PENDING_ACTION", "enviar la oferta el 9 de noviembre de 2026",
+            transcript, "EXPLICIT", clipId,
+            new AiCommercialInterpretation(null, null, "SELF", "AGREED", "DELIVERABLE", null, temporal));
+        var output = new AiExtractionOutput("Fictional visit", [], [action],
+            "private-visit-extraction-v3.2", "fake", "fake-model", 3);
+
+        Assert.True(validator.TryComplete(completePrefix!, lease, output, out var completed, out _, out _, out var reason));
+        Assert.Null(reason);
+        var persistedTemporal = Assert.Single(completed!.Extraction!.Items).Interpretation!.Temporal;
+        Assert.NotNull(persistedTemporal);
+        Assert.Equal(relatedItemIndex < 0 ? null : relatedItemIndex, persistedTemporal.RelatedItemIndex);
+
+        var invalidSelfLink = action with
+        {
+            Interpretation = action.Interpretation! with
+            {
+                Temporal = temporal with { Target = "ACTIVITY", RelatedItemIndex = 0 }
+            }
+        };
+        Assert.True(validator.TryComplete(completePrefix!, lease, output with { Items = [invalidSelfLink] },
+            out var normalizedSelfLink, out _, out _, out reason));
+        Assert.Null(reason);
+        var unresolvedTemporal = Assert.Single(normalizedSelfLink!.Extraction!.Items).Interpretation!.Temporal!;
+        Assert.Equal("UNRESOLVED", unresolvedTemporal.Target);
+        Assert.Null(unresolvedTemporal.RelatedItemIndex);
+    }
+
+    [Fact]
+    public void Extraction_v3_preserves_items_when_optional_semantic_interpretation_is_unavailable()
+    {
+        const string transcript = "I visited the fictional workshop. We agreed to follow up next Friday.";
+        var clipId = Guid.NewGuid();
+        var lease = CreateLease([clipId]);
+        var validator = CreateValidator();
+        var partial = validator.CreateEmptyPartial(lease);
+        Assert.True(validator.TryAppendTranscription(partial, lease, clipId,
+            new AiTranscriptionOutput(transcript, "fake", "fake-model"), out var completePrefix, out _));
+
+        var activity = new AiExtractedCommercialItem(
+            "ACTIVITY", "visit", "I visited the fictional workshop.", "INFERRED", clipId, null);
+        var unresolvedDate = new AiExtractedCommercialItem(
+            "DATE", "next Friday", "We agreed to follow up next Friday.", "UNCERTAIN", clipId,
+            new AiCommercialInterpretation(null, null, "NOT_APPLICABLE", "NOT_APPLICABLE", null, null, null));
+        var output = new AiExtractionOutput("Fictional visit", [], [activity, unresolvedDate],
+            "private-visit-extraction-v3.2", "fake", "fake-model", 3);
+
+        Assert.True(validator.TryComplete(completePrefix!, lease, output,
+            out var completed, out var json, out var failureCode, out var failureReason));
+        Assert.Null(failureCode);
+        Assert.Null(failureReason);
+        var persistedExtraction = completed!.Extraction!;
+        Assert.Equal("NOT_APPLICABLE", persistedExtraction.Items[0].Interpretation!.ActorRole);
+        Assert.Null(persistedExtraction.Items[0].Interpretation!.Temporal);
+        Assert.Equal("next Friday", persistedExtraction.Items[1].Text);
+        Assert.Null(persistedExtraction.Items[1].Interpretation!.Temporal);
+
+        using var result = JsonDocument.Parse(json!);
+        var persistedItems = result.RootElement.GetProperty("extraction").GetProperty("items");
+        Assert.True(persistedItems[0].TryGetProperty("interpretation", out var normalizedInterpretation));
+        Assert.Equal("NOT_APPLICABLE", normalizedInterpretation.GetProperty("actorRole").GetString());
+        Assert.Equal(JsonValueKind.Null, persistedItems[1].GetProperty("interpretation").GetProperty("temporal").ValueKind);
+    }
+
+    [Fact]
+    public void Extraction_validation_reports_a_safe_reason_without_echoing_private_evidence()
+    {
+        const string transcript = "A fictional source sentence.";
+        var clipId = Guid.NewGuid();
+        var lease = CreateLease([clipId]);
+        var validator = CreateValidator();
+        var partial = validator.CreateEmptyPartial(lease);
+        Assert.True(validator.TryAppendTranscription(partial, lease, clipId,
+            new AiTranscriptionOutput(transcript, "fake", "fake-model"), out var completePrefix, out _));
+        var invalidItem = new AiExtractedCommercialItem(
+            "ACTIVITY", "private detail", "private detail absent from transcript", "EXPLICIT", clipId, null);
+
+        Assert.False(validator.TryComplete(completePrefix!, lease,
+            new AiExtractionOutput("Fictional summary", [], [invalidItem], "test-v3", "fake", "fake-model", 3),
+            out _, out _, out var failureCode, out var failureReason));
+
+        Assert.Equal("provider_output_invalid", failureCode);
+        Assert.Equal("item_evidence_not_in_transcript", failureReason);
+        Assert.DoesNotContain("private detail", failureReason, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Persisted_json_limit_is_checked_before_returning_a_serializable_result()
     {
         var lease = CreateLease([Guid.NewGuid()]);

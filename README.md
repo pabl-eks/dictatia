@@ -2,7 +2,7 @@
 
 > **A CRM that remembers for you.** Open-source, voice-first customer visit management with privacy-conscious AI.
 
-**Status:** MVP-010 Persistent AI Jobs is `DONE`; MVP-011 First Real AI Provider is `IN_REVIEW`. See the [backlog](docs/planning/BACKLOG.md) for increment status. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
+**Status:** MVP-011 Real AI Provider and MVP-012 Editable AI Proposals & Human-Confirmed CRM Writes are `DONE`. See the [backlog](docs/planning/BACKLOG.md) for increment status. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
 
 ## Why
 Traditional CRMs require manual data entry after every customer interaction. Dictatia aims to capture a visit in seconds: dictate or upload audio, review a structured AI-generated summary, and save reliable follow-ups and customer context in a shared team workspace.
@@ -33,11 +33,12 @@ See [SPECS.md](SPECS.md) for detailed requirements, acceptance criteria and phas
 - **Deployment:** Docker Compose, no Kubernetes requirement.
 
 ## Example workflow
-1. Select an existing customer or choose one after transcription.
-2. Dictate a post-visit note or upload a supported audio file.
-3. Receive transcript, summary, contacts, needs and proposed commitments.
-4. Correct any extraction mistakes and explicitly approve.
-5. Save the visit and view it on the customer timeline, calendar and map.
+1. Record a Private Note or upload a supported audio clip.
+2. Process it and receive a transcript plus an editable, owner-private proposal.
+3. Review and edit the proposal, select an existing Customer and Contacts, and explicitly confirm the records to create.
+4. Save the confirmed Activity and selected Commitments to the shared workspace and view them on the customer timeline, calendar and map.
+
+MVP-012 keeps extraction results and edits private until the owner confirms them. Confirmation creates one Activity and the selected Commitments in one transaction; it never creates or edits Customers or Contacts. Owners can explicitly reprocess terminal AI Jobs from the same saved clips; each run gets a separate job while prior results and proposals remain available. See the [MVP-012 plan](docs/planning/MVP-012-EDITABLE-AI-PROPOSALS.md) for date interpretation, deletion and privacy constraints.
 
 ## Repository layout
 ```text
@@ -81,8 +82,10 @@ Invitations and password recovery require SMTP configuration in the deployment e
 
 AI jobs use fake providers by default. To enable OpenAI processing, set
 `DICTATIA_AI_JOB_PROVIDER=OpenAI` and inject `DICTATIA_AI_JOB_API_KEY` through
-the deployment's secret mechanism. Model, timeout, audio-byte and output-token
-limits are documented in `.env.example`. This sends private recording audio and
+the deployment's secret mechanism. Extraction output is capped at 15,000 tokens,
+persisted extraction JSON at 256 KiB, and selected source audio at ten minutes
+total per AI job by default; all three limits can be configured through the
+variables in `.env.example`. This sends private recording audio and
 transcript text to OpenAI; review the [MVP-011 provider and retention notes](docs/planning/MVP-011-REAL-AI-PROVIDER.md)
 before enabling it. Automated tests use simulated HTTP responses and never call
 the paid provider.

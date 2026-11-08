@@ -16,6 +16,7 @@ public sealed record Commitment(
     [property: Required, StringLength(2_000, MinimumLength = 1)] string Description,
     CommitmentCategory Category,
     CommitmentStatus Status,
+    CommitmentCreationOrigin CreationOrigin,
     Guid AssignedUserId,
     string? AssignedUserDisplayName,
     DateOnly? DueDate,

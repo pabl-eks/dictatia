@@ -678,12 +678,21 @@ public sealed class OpenApiContractTests
         Assert.Contains(createParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/AiJobIdempotencyKey");
         Assert.Contains("exactly the order supplied in clipIds", Scalar(create, "description"), StringComparison.Ordinal);
         Assert.Contains("Reordering the clips with the same key conflicts", Scalar(create, "description"), StringComparison.Ordinal);
+        Assert.Contains("A distinct idempotency key may intentionally create a separate job", Scalar(create, "description"), StringComparison.Ordinal);
+        Assert.Contains("previous job results and proposals unchanged", Scalar(create, "description"), StringComparison.Ordinal);
+        Assert.Contains("ai_job_source_already_processing", Scalar(create, "description"), StringComparison.Ordinal);
+        Assert.Contains("600 seconds by default", Scalar(create, "description"), StringComparison.Ordinal);
+        Assert.Contains("ai_job_source_duration_exceeded", Scalar(create, "description"), StringComparison.Ordinal);
         var createResponses = Mapping(create, "responses");
         Assert.Contains(createResponses.Children.Keys, key => key.ToString() == "202");
         Assert.Contains(createResponses.Children.Keys, key => key.ToString() == "200");
         Assert.Contains(createResponses.Children.Keys, key => key.ToString() == "429");
         Assert.DoesNotContain(Mapping(list, "responses").Children.Keys, key => key.ToString() == "429");
         Assert.DoesNotContain(Mapping(get, "responses").Children.Keys, key => key.ToString() == "429");
+        AssertNoStoreHeader(list, "200");
+        AssertNoStoreHeader(create, "202");
+        AssertNoStoreHeader(create, "200");
+        AssertNoStoreHeader(get, "200");
 
         var retryParameters = Sequence(retry, "parameters");
         Assert.Contains(retryParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CsrfHeader");
@@ -691,11 +700,16 @@ public sealed class OpenApiContractTests
         var retryRequest = Mapping(schemas, "AiJobRetryRequest");
         Assert.Contains("expectedExecutionNumber", Sequence(retryRequest, "required").Children.Select(node => node.ToString()));
         Assert.Contains("three total automatic claims", Scalar(retry, "description"), StringComparison.Ordinal);
+        Assert.Contains("ai_job_source_duration_exceeded", Scalar(retry, "description"), StringComparison.Ordinal);
+        Assert.Contains("without queuing another execution", Scalar(retry, "description"), StringComparison.Ordinal);
+        Assert.Contains("ai_job_source_already_processing", Scalar(retry, "description"), StringComparison.Ordinal);
         var retryResponses = Mapping(retry, "responses");
         Assert.Contains(retryResponses.Children.Keys, key => key.ToString() == "202");
         Assert.Contains(retryResponses.Children.Keys, key => key.ToString() == "200");
         Assert.Contains(retryResponses.Children.Keys, key => key.ToString() == "409");
         Assert.Contains(retryResponses.Children.Keys, key => key.ToString() == "429");
+        AssertNoStoreHeader(retry, "202");
+        AssertNoStoreHeader(retry, "200");
 
         var request = Mapping(schemas, "AiJobCreateRequest");
         Assert.Contains("privateNoteId", Sequence(request, "required").Children.Select(node => node.ToString()));
@@ -734,6 +748,8 @@ public sealed class OpenApiContractTests
             Scalar(Assert.IsType<YamlMappingNode>(variant), "$ref") == "#/components/schemas/AiJobStructuredExtractionV1");
         Assert.Contains(extractionVariants.Children, variant =>
             Scalar(Assert.IsType<YamlMappingNode>(variant), "$ref") == "#/components/schemas/AiJobStructuredExtractionV2");
+        Assert.Contains(extractionVariants.Children, variant =>
+            Scalar(Assert.IsType<YamlMappingNode>(variant), "$ref") == "#/components/schemas/AiJobStructuredExtractionV3");
 
         var historicalExtraction = Mapping(schemas, "AiJobStructuredExtractionV1");
         Assert.Equal("1", Sequence(Mapping(Mapping(historicalExtraction, "properties"), "schemaVersion"), "enum")
@@ -754,6 +770,69 @@ public sealed class OpenApiContractTests
         Assert.Contains("CUSTOMER_NEED", kinds);
         Assert.Contains("PRODUCT_MENTION", kinds);
         Assert.Contains("COMPETITOR_MENTION", kinds);
+
+        var currentSemanticExtraction = Mapping(schemas, "AiJobStructuredExtractionV3");
+        var semanticProperties = Mapping(currentSemanticExtraction, "properties");
+        Assert.Equal("3", Sequence(Mapping(semanticProperties, "schemaVersion"), "enum").Children.Single().ToString());
+        var semanticItem = Mapping(schemas, "AiJobExtractedCommercialItemV3");
+        var semanticItemProperties = Mapping(semanticItem, "properties");
+        Assert.Contains("interpretation", Sequence(semanticItem, "required").Children.Select(node => node.ToString()));
+        Assert.Contains("INFERRED", Sequence(Mapping(semanticItemProperties, "certainty"), "enum").Children.Select(node => node.ToString()));
+        Assert.Contains("COMMERCIAL_SIGNAL", Sequence(Mapping(semanticItemProperties, "kind"), "enum").Children.Select(node => node.ToString()));
+        Assert.Contains("relatedItemIndex", Mapping(Mapping(schemas, "AiJobTemporalInterpretation"), "properties").Children.Keys.Select(key => key.ToString()));
+        Assert.Contains("actorRole", Mapping(Mapping(schemas, "AiJobCommercialInterpretation"), "properties").Children.Keys.Select(key => key.ToString()));
+        var proposalTemporal = Mapping(schemas, "AiProposalTemporalSuggestion");
+        var proposalTemporalProperties = Mapping(proposalTemporal, "properties");
+        Assert.Contains("timeRole", proposalTemporalProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.Contains("confirmedDateLocal", proposalTemporalProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.Contains("confirmedLocalTime", proposalTemporalProperties.Children.Keys.Select(key => key.ToString()));
+        var confirmationReceipt = Mapping(schemas, "AiProposalConfirmationReceipt");
+        Assert.Contains("confirmedTemporalValues", Mapping(confirmationReceipt, "properties").Children.Keys.Select(key => key.ToString()));
+        Assert.Contains("sourceItemId", Mapping(Mapping(schemas, "AiProposalConfirmedTemporalValue"), "properties").Children.Keys.Select(key => key.ToString()));
+    }
+
+    [Fact]
+    public void Mvp012_contract_defines_private_proposal_lifecycle_and_read_only_creation_origin()
+    {
+        var document = LoadContract();
+        var paths = Mapping(document, "paths");
+        foreach (var path in new[]
+                 {
+                     "/api/v1/ai-jobs/{jobId}/proposal",
+                     "/api/v1/ai-proposals",
+                     "/api/v1/ai-proposals/{proposalId}",
+                     "/api/v1/ai-proposals/{proposalId}/confirm",
+                     "/api/v1/ai-proposals/{proposalId}/discard",
+                     "/api/v1/ai-proposals/{proposalId}/restore"
+                 })
+            Assert.Contains(paths.Children.Keys, key => key.ToString() == path);
+
+        AssertNoStoreHeader(Mapping(Mapping(paths, "/api/v1/ai-jobs/{jobId}/proposal"), "post"), "201");
+        AssertNoStoreHeader(Mapping(Mapping(paths, "/api/v1/ai-proposals"), "get"), "200");
+        var proposalPath = Mapping(paths, "/api/v1/ai-proposals/{proposalId}");
+        AssertNoStoreHeader(Mapping(proposalPath, "get"), "200");
+        AssertNoStoreHeader(Mapping(proposalPath, "patch"), "200");
+        AssertNoStoreHeader(Mapping(Mapping(paths, "/api/v1/ai-proposals/{proposalId}/confirm"), "post"), "200");
+        AssertNoStoreHeader(Mapping(Mapping(paths, "/api/v1/ai-proposals/{proposalId}/discard"), "post"), "200");
+        AssertNoStoreHeader(Mapping(Mapping(paths, "/api/v1/ai-proposals/{proposalId}/restore"), "post"), "200");
+
+        var schemas = Mapping(Mapping(document, "components"), "schemas");
+        Assert.Equal(["STANDARD", "HUMAN_CONFIRMED_AI_PROPOSAL"],
+            Sequence(Mapping(schemas, "CreationOrigin"), "enum").Children.Select(node => node.ToString()));
+        foreach (var schemaName in new[] { "Activity", "Commitment" })
+        {
+            var property = Mapping(Mapping(Mapping(schemas, schemaName), "properties"), "creationOrigin");
+            Assert.Equal("true", Scalar(property, "readOnly"));
+            Assert.Equal("#/components/schemas/CreationOrigin", Scalar(property, "$ref"));
+        }
+
+        var listItems = Mapping(Mapping(Mapping(schemas, "AiProposalListResponse"), "properties"), "items");
+        Assert.Equal("#/components/schemas/AiProposalListItem", Scalar(Mapping(listItems, "items"), "$ref"));
+        var sourceItemProperties = Mapping(Mapping(schemas, "AiProposalSourceItem"), "properties");
+        foreach (var property in new[] { "itemId", "evidence", "certainty", "clipId" })
+            Assert.Contains(sourceItemProperties.Children.Keys, key => key.ToString() == property);
+        Assert.Contains("SAME_SENTENCE_YEAR_INHERITED",
+            Sequence(Mapping(schemas, "AiProposalTemporalBasis"), "enum").Children.Select(node => node.ToString()));
     }
 
     private static YamlMappingNode LoadContract()
@@ -769,6 +848,13 @@ public sealed class OpenApiContractTests
     private static YamlMappingNode Mapping(YamlMappingNode parent, string key)
     {
         return Assert.IsType<YamlMappingNode>(parent[new YamlScalarNode(key)]);
+    }
+
+    private static void AssertNoStoreHeader(YamlMappingNode operation, string status)
+    {
+        var headerSchema = Mapping(Mapping(Mapping(Mapping(operation, "responses"), status), "headers"), "Cache-Control");
+        Assert.Equal("no-store", Scalar(Mapping(headerSchema, "schema"), "enum") ??
+            Sequence(Mapping(headerSchema, "schema"), "enum").Children.Single().ToString());
     }
 
     private static YamlSequenceNode Sequence(YamlMappingNode parent, string key)

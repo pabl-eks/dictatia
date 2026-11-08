@@ -4,6 +4,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dictatia.Api.AIProcessing.Application;
+using Dictatia.Api.Activities.Domain;
+using Dictatia.Api.Commitments.Domain;
+using Dictatia.Api.Customers.Domain;
 using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Identity.Infrastructure;
 using Dictatia.Api.Recordings.Application;
@@ -83,6 +86,175 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
     }
 
     [Fact]
+    public async Task Explicit_reprocessing_creates_a_separate_job_and_preserves_the_completed_result()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 1);
+        var csrf = await GetCsrfAsync(owner);
+
+        var initialResponse = await CreateJobAsync(
+            owner, noteId, clipIds, csrf, "ai-job-reprocess-original-key-01");
+        Assert.Equal(HttpStatusCode.Accepted, initialResponse.StatusCode);
+        var initial = (await initialResponse.Content.ReadFromJsonAsync<AiJobBody>())!;
+        var concurrentReprocess = await CreateJobAsync(
+            owner, noteId, clipIds, csrf, "ai-job-reprocess-active-key-0001");
+        Assert.Equal(HttpStatusCode.Conflict, concurrentReprocess.StatusCode);
+        Assert.Equal("ai_job_source_already_processing", await ReadProblemCodeAsync(concurrentReprocess));
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var processor = scope.ServiceProvider.GetRequiredService<AiJobProcessor>();
+            Assert.True(await processor.ProcessNextAsync(Guid.NewGuid(), CancellationToken.None));
+        }
+
+        var completedBefore = await owner.GetFromJsonAsync<AiJobBody>($"/api/v1/ai-jobs/{initial.Id:D}");
+        Assert.NotNull(completedBefore);
+        Assert.Equal("COMPLETED", completedBefore!.Status);
+        Assert.NotNull(completedBefore.Result);
+
+        var reprocessedResponse = await CreateJobAsync(
+            owner, noteId, clipIds, csrf, "ai-job-reprocess-new-key-0001");
+        Assert.Equal(HttpStatusCode.Accepted, reprocessedResponse.StatusCode);
+        var reprocessed = (await reprocessedResponse.Content.ReadFromJsonAsync<AiJobBody>())!;
+        Assert.NotEqual(initial.Id, reprocessed.Id);
+        Assert.Equal(initial.SourceClipIds, reprocessed.SourceClipIds);
+        Assert.Equal("PENDING", reprocessed.Status);
+
+        var completedAfter = await owner.GetFromJsonAsync<AiJobBody>($"/api/v1/ai-jobs/{initial.Id:D}");
+        Assert.NotNull(completedAfter);
+        Assert.Equal("COMPLETED", completedAfter!.Status);
+        Assert.Equal(completedBefore.Result!.Value.GetRawText(), completedAfter.Result!.Value.GetRawText());
+
+        using var verificationScope = factory.Services.CreateScope();
+        var db = verificationScope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        Assert.Equal(2, await db.AiJobs.CountAsync(job => job.PrivateNoteId == noteId));
+        Assert.Empty(await db.Activities.ToListAsync());
+        Assert.Empty(await db.Commitments.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Manual_retry_is_rejected_while_another_job_processes_the_same_source()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 1);
+        var csrf = await GetCsrfAsync(owner);
+        var failedResponse = await CreateJobAsync(
+            owner, noteId, clipIds, csrf, "ai-job-reprocess-retry-failed-key-01");
+        var failed = (await failedResponse.Content.ReadFromJsonAsync<AiJobBody>())!;
+        await MarkJobFailedAsync(factory, failed.Id, "provider_failure", recoverable: true);
+
+        var activeResponse = await CreateJobAsync(
+            owner, noteId, clipIds, csrf, "ai-job-reprocess-retry-active-key-01");
+        Assert.Equal(HttpStatusCode.Accepted, activeResponse.StatusCode);
+
+        var retry = await RetryJobAsync(
+            owner, failed.Id, failed.ExecutionNumber, csrf, "ai-job-reprocess-retry-key-01");
+
+        Assert.Equal(HttpStatusCode.Conflict, retry.StatusCode);
+        Assert.Equal("ai_job_source_already_processing", await ReadProblemCodeAsync(retry));
+        var unchanged = await owner.GetFromJsonAsync<AiJobBody>($"/api/v1/ai-jobs/{failed.Id:D}");
+        Assert.NotNull(unchanged);
+        Assert.Equal("FAILED", unchanged!.Status);
+        Assert.Equal(1, unchanged.ExecutionNumber);
+    }
+
+    [Fact]
+    public async Task Creation_rejects_selected_audio_over_ten_minutes_and_accepts_the_boundary()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 2);
+        await SetClipDurationAsync(factory, clipIds[0], 300);
+        await SetClipDurationAsync(factory, clipIds[1], 300);
+
+        var boundary = await CreateJobAsync(
+            owner, noteId, clipIds, await GetCsrfAsync(owner), "ai-job-duration-boundary-key-01");
+        Assert.Equal(HttpStatusCode.Accepted, boundary.StatusCode);
+
+        await SetClipDurationAsync(factory, clipIds[1], 301);
+        var overLimit = await CreateJobAsync(
+            owner, noteId, clipIds, await GetCsrfAsync(owner), "ai-job-duration-over-limit-key-01");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, overLimit.StatusCode);
+        Assert.Equal("ai_job_source_duration_exceeded", await ReadProblemCodeAsync(overLimit));
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        Assert.Single(await db.AiJobs.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Worker_fails_legacy_over_limit_jobs_before_transmitting_audio()
+    {
+        await postgres.ResetAsync();
+        var transcriptionProvider = new CountingTranscriptionProvider();
+        using var factory = CreateFactory(configureServices: services =>
+        {
+            services.RemoveAll<IAiTranscriptionProvider>();
+            services.AddSingleton<IAiTranscriptionProvider>(transcriptionProvider);
+        });
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 2);
+        var created = await CreateJobAsync(
+            owner, noteId, clipIds, await GetCsrfAsync(owner), "ai-job-duration-worker-guard-key-01");
+        Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
+        var jobId = (await created.Content.ReadFromJsonAsync<AiJobBody>())!.Id;
+        await SetClipDurationAsync(factory, clipIds[0], 300);
+        await SetClipDurationAsync(factory, clipIds[1], 301);
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var processor = scope.ServiceProvider.GetRequiredService<AiJobProcessor>();
+            Assert.True(await processor.ProcessNextAsync(Guid.NewGuid(), CancellationToken.None));
+        }
+
+        var failed = await owner.GetFromJsonAsync<AiJobBody>($"/api/v1/ai-jobs/{jobId:D}");
+        Assert.NotNull(failed);
+        Assert.Equal("FAILED", failed!.Status);
+        Assert.Equal("ai_job_source_duration_exceeded", failed.LastFailureCode);
+        Assert.False(failed.LastFailureRecoverable);
+        Assert.Equal(1, failed.TotalAutomaticAttempts);
+        Assert.Equal(0, transcriptionProvider.CallCountFor(clipIds[0]));
+        Assert.Equal(0, transcriptionProvider.CallCountFor(clipIds[1]));
+    }
+
+    [Fact]
+    public async Task Manual_retry_rejects_a_source_that_exceeds_the_audio_duration_limit()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 2);
+        var created = await CreateJobAsync(
+            owner, noteId, clipIds, await GetCsrfAsync(owner), "ai-job-duration-retry-create-key-01");
+        var jobId = (await created.Content.ReadFromJsonAsync<AiJobBody>())!.Id;
+        await MarkJobFailedAsync(factory, jobId, "provider_failure", recoverable: true);
+        await SetClipDurationAsync(factory, clipIds[0], 300);
+        await SetClipDurationAsync(factory, clipIds[1], 301);
+
+        var retry = await RetryJobAsync(
+            owner, jobId, 1, await GetCsrfAsync(owner), "ai-job-duration-retry-over-limit-key-01");
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, retry.StatusCode);
+        Assert.Equal("ai_job_source_duration_exceeded", await ReadProblemCodeAsync(retry));
+        var unchanged = await owner.GetFromJsonAsync<AiJobBody>($"/api/v1/ai-jobs/{jobId:D}");
+        Assert.NotNull(unchanged);
+        Assert.Equal("FAILED", unchanged!.Status);
+        Assert.Equal(1, unchanged.ExecutionNumber);
+        Assert.Equal("provider_failure", unchanged.LastFailureCode);
+        Assert.True(unchanged.LastFailureRecoverable);
+    }
+
+    [Fact]
     public async Task The_same_idempotency_key_is_independent_between_owners()
     {
         await postgres.ResetAsync();
@@ -122,29 +294,29 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         using var factory = CreateFactory();
         using var owner = factory.CreateClient();
         var ownerId = await BootstrapAsync(factory, owner);
-        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 1);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 6);
         var csrf = await GetCsrfAsync(owner);
 
-        var missingCsrf = await CreateJobAsync(owner, noteId, clipIds, null, "ai-job-create-rate-missing-csrf");
+        var missingCsrf = await CreateJobAsync(owner, noteId, [clipIds[0]], null, "ai-job-create-rate-missing-csrf");
         Assert.Equal(HttpStatusCode.Forbidden, missingCsrf.StatusCode);
 
         AiJobBody? firstJob = null;
         for (var requestNumber = 0; requestNumber < 5; requestNumber++)
         {
             var created = await CreateJobAsync(
-                owner, noteId, clipIds, csrf, $"ai-job-create-rate-key-{requestNumber:D2}");
+                owner, noteId, [clipIds[requestNumber]], csrf, $"ai-job-create-rate-key-{requestNumber:D2}");
             Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
             var job = await created.Content.ReadFromJsonAsync<AiJobBody>();
             Assert.NotNull(job);
             firstJob ??= job;
         }
 
-        var rateLimited = await CreateJobAsync(owner, noteId, clipIds, csrf, "ai-job-create-rate-key-05");
+        var rateLimited = await CreateJobAsync(owner, noteId, [clipIds[5]], csrf, "ai-job-create-rate-key-05");
         Assert.Equal(HttpStatusCode.TooManyRequests, rateLimited.StatusCode);
         Assert.Equal("rate_limited", await ReadProblemCodeAsync(rateLimited));
         Assert.True(rateLimited.Headers.RetryAfter?.Delta is { } retryAfter && retryAfter >= TimeSpan.FromSeconds(1));
 
-        var rateLimitedReplay = await CreateJobAsync(owner, noteId, clipIds, csrf, "ai-job-create-rate-key-00");
+        var rateLimitedReplay = await CreateJobAsync(owner, noteId, [clipIds[0]], csrf, "ai-job-create-rate-key-00");
         Assert.Equal(HttpStatusCode.TooManyRequests, rateLimitedReplay.StatusCode);
         Assert.Equal("rate_limited", await ReadProblemCodeAsync(rateLimitedReplay));
         var original = await owner.GetFromJsonAsync<AiJobBody>($"/api/v1/ai-jobs/{firstJob!.Id:D}");
@@ -159,7 +331,7 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         {
             Assert.Equal(HttpStatusCode.NoContent, await LoginAsync(laterOwner, "ai-job-owner@example.com"));
             var replay = await CreateJobAsync(
-                laterOwner, noteId, clipIds, await GetCsrfAsync(laterOwner), "ai-job-create-rate-key-00");
+                laterOwner, noteId, [clipIds[0]], await GetCsrfAsync(laterOwner), "ai-job-create-rate-key-00");
             Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
             Assert.Equal(firstJob.Id, (await replay.Content.ReadFromJsonAsync<AiJobBody>())!.Id);
         }
@@ -276,10 +448,16 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         Assert.True(paths.TryGetProperty("/api/v1/ai-jobs", out var collection));
         Assert.True(paths.TryGetProperty("/api/v1/ai-jobs/{jobId}", out var detail));
         Assert.True(paths.TryGetProperty("/api/v1/ai-jobs/{jobId}/retry", out var retryPath));
+        Assert.True(paths.TryGetProperty("/api/v1/ai-jobs/{jobId}/proposal", out var proposalCreate));
+        Assert.True(paths.TryGetProperty("/api/v1/ai-proposals/{proposalId}/confirm", out var proposalConfirm));
         Assert.Equal("listAiJobs", collection.GetProperty("get").GetProperty("operationId").GetString());
         Assert.Equal("createAiJob", collection.GetProperty("post").GetProperty("operationId").GetString());
         Assert.Equal("getAiJob", detail.GetProperty("get").GetProperty("operationId").GetString());
         Assert.Equal("retryAiJob", retryPath.GetProperty("post").GetProperty("operationId").GetString());
+        Assert.Equal("createAiProposalFromJob", proposalCreate.GetProperty("post").GetProperty("operationId").GetString());
+        Assert.Equal("confirmAiProposal", proposalConfirm.GetProperty("post").GetProperty("operationId").GetString());
+        Assert.Equal("no-store", proposalCreate.GetProperty("post").GetProperty("responses").GetProperty("201").GetProperty("headers").GetProperty("Cache-Control").GetProperty("schema").GetProperty("enum")[0].GetString());
+        Assert.Equal("no-store", proposalConfirm.GetProperty("post").GetProperty("responses").GetProperty("200").GetProperty("headers").GetProperty("Cache-Control").GetProperty("schema").GetProperty("enum")[0].GetString());
         var listResponses = collection.GetProperty("get").GetProperty("responses");
         var createResponses = collection.GetProperty("post").GetProperty("responses");
         var getResponses = detail.GetProperty("get").GetProperty("responses");
@@ -290,11 +468,19 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         Assert.True(retryResponses.TryGetProperty("429", out var retryRateLimited));
         Assert.True(createRateLimited.GetProperty("headers").TryGetProperty("Retry-After", out _));
         Assert.True(retryRateLimited.GetProperty("headers").TryGetProperty("Retry-After", out _));
+        Assert.Equal("no-store", listResponses.GetProperty("200").GetProperty("headers").GetProperty("Cache-Control").GetProperty("schema").GetProperty("enum")[0].GetString());
+        Assert.Equal("no-store", createResponses.GetProperty("202").GetProperty("headers").GetProperty("Cache-Control").GetProperty("schema").GetProperty("enum")[0].GetString());
+        Assert.Equal("no-store", getResponses.GetProperty("200").GetProperty("headers").GetProperty("Cache-Control").GetProperty("schema").GetProperty("enum")[0].GetString());
+        Assert.Equal("no-store", retryResponses.GetProperty("202").GetProperty("headers").GetProperty("Cache-Control").GetProperty("schema").GetProperty("enum")[0].GetString());
         AssertCookieOnly(collection.GetProperty("get"));
         AssertCookieOnly(collection.GetProperty("post"));
         AssertCookieOnly(detail.GetProperty("get"));
         AssertCookieOnly(retryPath.GetProperty("post"));
         var schemas = openApi.RootElement.GetProperty("components").GetProperty("schemas");
+        var creationOrigins = schemas.GetProperty("CreationOrigin").GetProperty("enum").EnumerateArray().Select(value => value.GetString()!).ToArray();
+        Assert.Equal(["STANDARD", "HUMAN_CONFIRMED_AI_PROPOSAL"], creationOrigins);
+        Assert.True(schemas.GetProperty("Activity").GetProperty("properties").GetProperty("creationOrigin").GetProperty("readOnly").GetBoolean());
+        Assert.True(schemas.GetProperty("Commitment").GetProperty("properties").GetProperty("creationOrigin").GetProperty("readOnly").GetBoolean());
         var responseSchema = schemas.GetProperty("AiJobResponse");
         var statuses = responseSchema.GetProperty("properties").GetProperty("status").GetProperty("enum").EnumerateArray()
             .Select(value => value.GetString()).ToArray();
@@ -307,10 +493,18 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
             .Select(variant => variant.GetProperty("$ref").GetString()).ToArray();
         Assert.Contains("#/components/schemas/AiJobStructuredExtractionV1", extractionVariants);
         Assert.Contains("#/components/schemas/AiJobStructuredExtractionV2", extractionVariants);
+        Assert.Contains("#/components/schemas/AiJobStructuredExtractionV3", extractionVariants);
         Assert.Equal(2, schemas.GetProperty("AiJobStructuredExtractionV2").GetProperty("properties")
             .GetProperty("schemaVersion").GetProperty("enum")[0].GetInt32());
         Assert.True(schemas.GetProperty("AiJobStructuredExtractionV2").GetProperty("properties").TryGetProperty("items", out _));
         Assert.True(schemas.GetProperty("AiJobStructuredExtractionV2").GetProperty("properties").TryGetProperty("promptVersion", out _));
+        Assert.Equal(3, schemas.GetProperty("AiJobStructuredExtractionV3").GetProperty("properties")
+            .GetProperty("schemaVersion").GetProperty("enum")[0].GetInt32());
+        Assert.True(schemas.GetProperty("AiJobExtractedCommercialItemV3").GetProperty("properties").TryGetProperty("interpretation", out _));
+        Assert.True(schemas.GetProperty("AiJobTemporalInterpretation").GetProperty("properties").TryGetProperty("relatedItemIndex", out _));
+        Assert.True(schemas.GetProperty("AiProposalSourceItem").GetProperty("properties").TryGetProperty("interpretation", out _));
+        Assert.True(schemas.GetProperty("AiProposalTemporalSuggestion").GetProperty("properties").TryGetProperty("confirmedDateLocal", out _));
+        Assert.True(schemas.GetProperty("AiProposalConfirmationReceipt").GetProperty("properties").TryGetProperty("confirmedTemporalValues", out _));
         Assert.Equal("^[a-f0-9]{64}$", schemas.GetProperty("AiJobMultiClipSource")
             .GetProperty("properties").GetProperty("sourceFingerprint").GetProperty("pattern").GetString());
         Assert.True(schemas.GetProperty("AiJobRetryRequest").GetProperty("properties")
@@ -513,6 +707,74 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         Assert.Equal("PARTIAL", result.RootElement.GetProperty("status").GetString());
         Assert.Equal(2, result.RootElement.GetProperty("transcriptions").GetArrayLength());
         Assert.Equal(JsonValueKind.Null, result.RootElement.GetProperty("extraction").ValueKind);
+    }
+
+    [Fact]
+    public async Task Embedded_action_temporal_data_completes_the_job_and_projects_for_manual_review()
+    {
+        await postgres.ResetAsync();
+        const string transcript = "Visité el taller ficticio. Acordamos enviar la oferta el 9 de noviembre de 2026. También acordamos hacer seguimiento el próximo viernes.";
+        using var factory = CreateFactory(configureServices: services =>
+        {
+            services.RemoveAll<IAiTranscriptionProvider>();
+            services.AddSingleton<IAiTranscriptionProvider>(new FixedTranscriptionProvider(transcript));
+            services.RemoveAll<IAiExtractionProvider>();
+            services.AddSingleton<IAiExtractionProvider>(new OptionalSemanticExtractionProvider());
+        });
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 1);
+        var csrf = await GetCsrfAsync(owner);
+        var created = await CreateJobAsync(owner, noteId, clipIds, csrf, "ai-job-optional-semantics-key-01");
+        var jobId = (await created.Content.ReadFromJsonAsync<AiJobBody>())!.Id;
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var processor = scope.ServiceProvider.GetRequiredService<AiJobProcessor>();
+            Assert.True(await processor.ProcessNextAsync(Guid.NewGuid(), CancellationToken.None));
+        }
+
+        var completed = await owner.GetFromJsonAsync<AiJobBody>($"/api/v1/ai-jobs/{jobId:D}");
+        Assert.NotNull(completed);
+        Assert.Equal("COMPLETED", completed!.Status);
+        var extraction = completed.Result!.Value.GetProperty("extraction");
+        Assert.Equal(3, extraction.GetProperty("schemaVersion").GetInt32());
+        var persistedActivity = extraction.GetProperty("items")[0].GetProperty("interpretation");
+        Assert.Equal("NOT_APPLICABLE", persistedActivity.GetProperty("actorRole").GetString());
+        var persistedAction = extraction.GetProperty("items")[1];
+        Assert.Equal("PENDING_ACTION", persistedAction.GetProperty("kind").GetString());
+        Assert.Equal(JsonValueKind.Null, persistedAction.GetProperty("interpretation").GetProperty("temporal")
+            .GetProperty("localDate").ValueKind);
+        var persistedDate = extraction.GetProperty("items")[2];
+        Assert.Equal("el próximo viernes", persistedDate.GetProperty("text").GetString());
+        Assert.Equal(JsonValueKind.Null, persistedDate.GetProperty("interpretation").GetProperty("temporal").ValueKind);
+
+        var proposalResponse = await SendJsonAsync(owner, HttpMethod.Post,
+            $"/api/v1/ai-jobs/{jobId:D}/proposal", "{\"timeZoneId\":\"Europe/Madrid\"}",
+            csrf, "ai-proposal-optional-semantics-key-01");
+        Assert.Equal(HttpStatusCode.Created, proposalResponse.StatusCode);
+        using var proposal = JsonDocument.Parse(await proposalResponse.Content.ReadAsStringAsync());
+        var sourceDate = Assert.Single(proposal.RootElement.GetProperty("sourceItems").EnumerateArray(),
+            item => item.GetProperty("text").GetString() == "el próximo viernes");
+        Assert.Equal(JsonValueKind.Null, sourceDate.GetProperty("interpretation").GetProperty("temporal").ValueKind);
+        var suggestions = proposal.RootElement.GetProperty("draft").GetProperty("temporalSuggestions").EnumerateArray().ToArray();
+        Assert.Equal(2, suggestions.Length);
+        var suggestion = Assert.Single(suggestions, item => item.GetProperty("originalText").GetString() == "el próximo viernes");
+        Assert.Equal("el próximo viernes", suggestion.GetProperty("originalText").GetString());
+        Assert.Equal(JsonValueKind.Null, suggestion.GetProperty("target").ValueKind);
+        Assert.Equal("UNRESOLVED", suggestion.GetProperty("status").GetString());
+        var embeddedSuggestion = Assert.Single(suggestions,
+            item => item.GetProperty("originalText").GetString() == "enviar la oferta el 9 de noviembre de 2026");
+        Assert.Equal("COMMITMENT", embeddedSuggestion.GetProperty("target").GetString());
+        Assert.Equal("2026-11-09", embeddedSuggestion.GetProperty("proposedDateLocal").GetString());
+        var commitment = Assert.Single(proposal.RootElement.GetProperty("draft").GetProperty("commitments").EnumerateArray());
+        Assert.Equal("2026-11-09", commitment.GetProperty("dueDate").GetString());
+        Assert.Equal(commitment.GetProperty("itemId").GetGuid(), embeddedSuggestion.GetProperty("targetItemId").GetGuid());
+
+        using var verificationScope = factory.Services.CreateScope();
+        var db = verificationScope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        Assert.Empty(await db.Activities.ToListAsync());
+        Assert.Empty(await db.Commitments.ToListAsync());
     }
 
     [Fact]
@@ -1224,6 +1486,388 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         Assert.False(job.LastFailureRecoverable);
     }
 
+    [Fact]
+    public async Task Current_extraction_v3_projects_commercial_semantics_and_separately_linked_dates_into_a_private_draft()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 1);
+        var csrf = await GetCsrfAsync(owner);
+        var createdJob = await CreateJobAsync(owner, noteId, clipIds, csrf, "mvp012-v3-job-create-01");
+        Assert.Equal(HttpStatusCode.Accepted, createdJob.StatusCode);
+        var job = (await createdJob.Content.ReadFromJsonAsync<AiJobBody>())!;
+        const string transcript = "El 5 de noviembre de 2026 visité a Talleres Mengano. La clienta necesita 40 válvulas y compara con Acero Norte. Acordamos enviar una oferta de 40 válvulas el 9 de noviembre de 2026; su equipo confirmará internamente.";
+
+        AiCommercialInterpretation Meaning(string? activityType = null, string? activityStatus = null,
+            string actorRole = "NOT_APPLICABLE", string actionIntent = "NOT_APPLICABLE",
+            string? category = null, string? signal = null, AiTemporalInterpretation? temporal = null) =>
+            new(activityType, activityStatus, actorRole, actionIntent, category, signal, temporal);
+
+        AiTemporalInterpretation Date(string target, string localDate, int relatedIndex) =>
+            new("ABSOLUTE_DATE", target, "EXACT", localDate, null, null, null, null, null, null,
+                null, "NOT_APPLICABLE", relatedIndex, null);
+
+        var items = new[]
+        {
+            new AiExtractedCommercialItem("CUSTOMER_MENTION", "Talleres Mengano", transcript, "EXPLICIT", clipIds[0], Meaning()),
+            new AiExtractedCommercialItem("ACTIVITY", "visité a Talleres Mengano", transcript, "INFERRED", clipIds[0], Meaning("VISIT", "COMPLETED")),
+            new AiExtractedCommercialItem("CUSTOMER_NEED", "necesita 40 válvulas", transcript, "EXPLICIT", clipIds[0], Meaning(signal: "NEED")),
+            new AiExtractedCommercialItem("PRODUCT_MENTION", "40 válvulas", transcript, "EXPLICIT", clipIds[0], Meaning(signal: "PRODUCT")),
+            new AiExtractedCommercialItem("COMMERCIAL_SIGNAL", "40 válvulas", transcript, "EXPLICIT", clipIds[0], Meaning(signal: "QUANTITY")),
+            new AiExtractedCommercialItem("COMPETITOR_MENTION", "Acero Norte", transcript, "EXPLICIT", clipIds[0], Meaning(signal: "COMPETITOR")),
+            new AiExtractedCommercialItem("PENDING_ACTION", "enviar una oferta de 40 válvulas", transcript, "EXPLICIT", clipIds[0], Meaning(actorRole: "SELF", actionIntent: "AGREED", category: "DELIVERABLE")),
+            new AiExtractedCommercialItem("PENDING_ACTION", "su equipo confirmará internamente", transcript, "EXPLICIT", clipIds[0], Meaning(actorRole: "CUSTOMER", actionIntent: "UNCONFIRMED")),
+            new AiExtractedCommercialItem("DATE", "5 de noviembre de 2026", transcript, "EXPLICIT", clipIds[0], Meaning(temporal: Date("ACTIVITY", "2026-11-05", 1))),
+            new AiExtractedCommercialItem("DATE", "9 de noviembre de 2026", transcript, "EXPLICIT", clipIds[0], Meaning(temporal: Date("COMMITMENT", "2026-11-09", 6)))
+        };
+        var result = new AiJobMultiClipResult(2,
+            new AiJobMultiClipSource(noteId, clipIds, await ReadJobFingerprintAsync(factory, job.Id)), "COMPLETED",
+            [new AiJobClipTranscript(clipIds[0], transcript, "Fake", "Fake")],
+            new AiJobStructuredExtraction(3, "Visita y oferta", ["Necesidad de 40 válvulas", "Oferta acordada"], items,
+                "private-visit-extraction-v3", "Fake", "Fake"));
+        var json = JsonSerializer.Serialize(result, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"dictatia\".\"AIJobs\" SET \"Status\" = 'COMPLETED', \"ResultJson\" = {json}::jsonb WHERE \"Id\" = {job.Id}");
+        }
+
+        using var createProposal = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/ai-jobs/{job.Id:D}/proposal")
+        {
+            Content = JsonContent.Create(new { timeZoneId = "Europe/Madrid" })
+        };
+        createProposal.Headers.Add("X-CSRF-TOKEN", csrf);
+        createProposal.Headers.Add("Idempotency-Key", "mvp012-v3-proposal-create-01");
+        var response = await owner.SendAsync(createProposal);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var proposal = (await response.Content.ReadFromJsonAsync<AiProposalResponse>())!;
+
+        Assert.Equal(3, proposal.ExtractionSchemaVersion);
+        Assert.Equal("DRAFT", proposal.State);
+        Assert.Null(proposal.Receipt);
+        Assert.Equal("VISIT", proposal.Draft.Activity.Type);
+        Assert.Equal("COMPLETED", proposal.Draft.Activity.Status);
+        Assert.Equal(new DateOnly(2026, 11, 5), proposal.Draft.Activity.ActivityDateLocal);
+        Assert.Equal("INFERRED", Assert.Single(proposal.SourceItems, item => item.Kind == "ACTIVITY").Certainty);
+        Assert.Equal("QUANTITY", Assert.Single(proposal.SourceItems, item => item.Kind == "COMMERCIAL_SIGNAL").Interpretation!.CommercialSignal);
+        Assert.Contains(proposal.SourceItems, item => item.Kind == "CUSTOMER_NEED" && item.Text == "necesita 40 válvulas");
+        Assert.Contains(proposal.SourceItems, item => item.Kind == "PRODUCT_MENTION" && item.Text == "40 válvulas");
+        Assert.Contains(proposal.SourceItems, item => item.Kind == "COMPETITOR_MENTION" && item.Text == "Acero Norte");
+
+        var commitment = Assert.Single(proposal.Draft.Commitments);
+        Assert.Equal("enviar una oferta de 40 válvulas", commitment.Description);
+        Assert.Equal("DELIVERABLE", commitment.Category);
+        Assert.False(commitment.Selected);
+        Assert.Null(commitment.AssignedUserId);
+        Assert.Equal(new DateOnly(2026, 11, 9), commitment.DueDate);
+        var activityTemporal = Assert.Single(proposal.Draft.TemporalSuggestions, item => item.OriginalText == "5 de noviembre de 2026");
+        Assert.Equal("ACTIVITY", activityTemporal.Target);
+        Assert.Equal(new DateOnly(2026, 11, 5), activityTemporal.ProposedDateLocal);
+        Assert.Equal(new DateOnly(2026, 11, 9), Assert.Single(proposal.Draft.TemporalSuggestions, item => item.OriginalText == "9 de noviembre de 2026").ProposedDateLocal);
+        Assert.DoesNotContain(proposal.Draft.Commitments, item => item.Description.Contains("su equipo", StringComparison.Ordinal));
+
+        var persisted = await owner.GetFromJsonAsync<AiProposalResponse>($"/api/v1/ai-proposals/{proposal.Id:D}");
+        Assert.Equal(3, persisted!.ExtractionSchemaVersion);
+        Assert.Equal("INFERRED", Assert.Single(persisted.SourceItems, item => item.Kind == "ACTIVITY").Certainty);
+        Assert.Equal(new DateOnly(2026, 11, 5), persisted.Draft.Activity.ActivityDateLocal);
+        Assert.Equal(new DateOnly(2026, 11, 9), Assert.Single(persisted.Draft.Commitments).DueDate);
+    }
+
+    [Fact]
+    public async Task Owner_can_generate_edit_confirm_replay_and_delete_source_without_losing_crm_records()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 1);
+        var csrf = await GetCsrfAsync(owner);
+        var createdJob = await CreateJobAsync(owner, noteId, clipIds, csrf, "mvp012-job-create-key-01");
+        Assert.Equal(HttpStatusCode.Accepted, createdJob.StatusCode);
+        var job = (await createdJob.Content.ReadFromJsonAsync<AiJobBody>())!;
+
+        var transcript = "El 5 de noviembre de 2026 visité Industrias Metalúrgicas del Centro a las diez de la mañana y terminé a las 11:30. El lunes 9 de noviembre haremos seguimiento de la decisión del cliente; enviaremos una oferta antes del 12 de noviembre de 2026; el 16 de noviembre consultaremos logística; confirmaremos la respuesta antes del 20 de noviembre de 2026. La primera semana de diciembre revisaremos disponibilidad. Laura revisará internamente nuestra propuesta económica.";
+        var sourceFingerprint = await ReadJobFingerprintAsync(factory, job.Id);
+        var items = new[]
+        {
+            new AiExtractedCommercialItem("CUSTOMER_MENTION", "Industrias Metalúrgicas del Centro", transcript, "EXPLICIT", clipIds[0]),
+            new AiExtractedCommercialItem("ACTIVITY", "visité Industrias Metalúrgicas del Centro", transcript, "EXPLICIT", clipIds[0]),
+            new AiExtractedCommercialItem("DATE", "5 de noviembre de 2026", transcript, "EXPLICIT", clipIds[0]),
+            new AiExtractedCommercialItem("PENDING_ACTION", "hacer seguimiento de la decisión del cliente", transcript, "EXPLICIT", clipIds[0]),
+            new AiExtractedCommercialItem("FOLLOW_UP", "lunes 9 de noviembre", transcript, "EXPLICIT", clipIds[0]),
+            new AiExtractedCommercialItem("PENDING_ACTION", "enviar una oferta", transcript, "EXPLICIT", clipIds[0]),
+            new AiExtractedCommercialItem("FOLLOW_UP", "antes del 12 de noviembre de 2026", transcript, "EXPLICIT", clipIds[0]),
+            new AiExtractedCommercialItem("PENDING_ACTION", "consultar logística", transcript, "EXPLICIT", clipIds[0]),
+            new AiExtractedCommercialItem("DATE", "16 de noviembre", transcript, "EXPLICIT", clipIds[0]),
+            new AiExtractedCommercialItem("PENDING_ACTION", "confirmar la respuesta del cliente", transcript, "EXPLICIT", clipIds[0]),
+            new AiExtractedCommercialItem("FOLLOW_UP", "antes del 20 de noviembre de 2026", transcript, "EXPLICIT", clipIds[0]),
+            new AiExtractedCommercialItem("PENDING_ACTION", "revisar disponibilidad", transcript, "EXPLICIT", clipIds[0]),
+            new AiExtractedCommercialItem("FOLLOW_UP", "primera semana de diciembre", transcript, "EXPLICIT", clipIds[0]),
+            new AiExtractedCommercialItem("PENDING_ACTION", "Laura revisará internamente nuestra propuesta económica", transcript, "EXPLICIT", clipIds[0])
+        };
+        var result = new AiJobMultiClipResult(2,
+            new AiJobMultiClipSource(noteId, clipIds, sourceFingerprint), "COMPLETED",
+            [new AiJobClipTranscript(clipIds[0], transcript, "Fake", "Fake")],
+            new AiJobStructuredExtraction(2, "Visit and offer", ["Discussed the offer."], items, "test-v1", "Fake", "Fake"));
+        var json = JsonSerializer.Serialize(result, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"dictatia\".\"AIJobs\" SET \"Status\" = 'COMPLETED', \"ResultJson\" = {json}::jsonb WHERE \"Id\" = {job.Id}");
+        }
+
+        var createProposal = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/ai-jobs/{job.Id:D}/proposal")
+        {
+            Content = JsonContent.Create(new { timeZoneId = "Europe/Madrid" })
+        };
+        using (var missingCsrf = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/ai-jobs/{job.Id:D}/proposal")
+        {
+            Content = JsonContent.Create(new { timeZoneId = "Europe/Madrid" })
+        })
+        {
+            missingCsrf.Headers.Add("Idempotency-Key", "mvp012-no-csrf-create-key");
+            Assert.Equal(HttpStatusCode.Forbidden, (await owner.SendAsync(missingCsrf)).StatusCode);
+        }
+        createProposal.Headers.Add("X-CSRF-TOKEN", csrf);
+        createProposal.Headers.Add("Idempotency-Key", "mvp012-proposal-create-01");
+        var proposalResponse = await owner.SendAsync(createProposal);
+        Assert.Equal(HttpStatusCode.Created, proposalResponse.StatusCode);
+        var proposal = (await proposalResponse.Content.ReadFromJsonAsync<AiProposalResponse>())!;
+        Assert.Equal("DRAFT", proposal.State);
+        Assert.Equal("VISIT", proposal.Draft.Activity.Type);
+        Assert.Equal("COMPLETED", proposal.Draft.Activity.Status);
+        Assert.Equal("Visita comercial a Industrias Metalúrgicas del Centro", proposal.Draft.Activity.Title);
+        Assert.Equal(new DateOnly(2026, 11, 5), proposal.Draft.Activity.ActivityDateLocal);
+        Assert.Equal(new TimeOnly(10, 0), proposal.Draft.Activity.ActivityTimeLocal);
+        Assert.Equal(new TimeOnly(11, 30), proposal.Draft.Activity.ActivityEndTimeLocal);
+        var commitmentDraft = Assert.Single(proposal.Draft.Commitments, item => item.Description == "enviar una oferta");
+        Assert.Equal("DELIVERABLE", commitmentDraft.Category);
+        Assert.Null(commitmentDraft.AssignedUserId);
+        var sendDeadline = Assert.Single(proposal.Draft.TemporalSuggestions, item => item.OriginalText == "antes del 12 de noviembre de 2026");
+        Assert.Equal("COMMITMENT", sendDeadline.Target);
+        Assert.Equal(commitmentDraft.ItemId, sendDeadline.TargetItemId);
+        Assert.Equal(new DateOnly(2026, 11, 11), commitmentDraft.DueDate);
+        Assert.Equal(new DateOnly(2026, 11, 9), Assert.Single(proposal.Draft.Commitments, item => item.Description == "hacer seguimiento de la decisión del cliente").DueDate);
+        Assert.Equal(new DateOnly(2026, 11, 16), Assert.Single(proposal.Draft.Commitments, item => item.Description == "consultar logística").DueDate);
+        Assert.Equal(new DateOnly(2026, 11, 19), Assert.Single(proposal.Draft.Commitments, item => item.Description == "confirmar la respuesta del cliente").DueDate);
+        var periodCommitment = Assert.Single(proposal.Draft.Commitments, item => item.Description == "revisar disponibilidad");
+        Assert.Null(periodCommitment.DueDate);
+        var clientAction = Assert.Single(proposal.Draft.Commitments, item => item.Description.StartsWith("Laura ", StringComparison.Ordinal));
+        Assert.Equal("OTHER", clientAction.Category);
+        Assert.Null(clientAction.AssignedUserId);
+        Assert.False(clientAction.Selected);
+        Assert.Equal("5 de noviembre de 2026", Assert.Single(proposal.SourceItems, item => item.Kind == "DATE" && item.Text == "5 de noviembre de 2026").Text);
+        var activityDateSuggestion = Assert.Single(proposal.Draft.TemporalSuggestions, item => item.OriginalText == "5 de noviembre de 2026");
+        Assert.Equal(new DateOnly(2026, 11, 5), activityDateSuggestion.ProposedDateLocal);
+        var inheritedDate = Assert.Single(proposal.Draft.TemporalSuggestions, item => item.OriginalText == "lunes 9 de noviembre");
+        Assert.Equal(new DateOnly(2026, 11, 9), inheritedDate.ProposedDateLocal);
+        Assert.Equal("SAME_SENTENCE_YEAR_INHERITED", inheritedDate.ResolutionBasis);
+        var commitmentDeadline = Assert.Single(proposal.Draft.TemporalSuggestions, item => item.OriginalText == "antes del 12 de noviembre de 2026");
+        Assert.Equal("BEFORE", commitmentDeadline.Interpretation);
+        Assert.Equal(new DateOnly(2026, 11, 12), commitmentDeadline.BoundaryDateLocal);
+        Assert.Equal(new DateOnly(2026, 11, 11), commitmentDeadline.ProposedDateLocal);
+        Assert.Equal("APPROXIMATE_PERIOD", Assert.Single(proposal.Draft.TemporalSuggestions, item => item.OriginalText == "primera semana de diciembre").Interpretation);
+        var proposalId = proposal.Id;
+        var proposalEtag = proposalResponse.Headers.ETag!.Tag;
+
+        await CreateMemberAsync(factory, "mvp012-proposal-foreign@example.com");
+        using (var member = factory.CreateClient())
+        {
+            Assert.Equal(HttpStatusCode.NoContent, await LoginAsync(member, "mvp012-proposal-foreign@example.com"));
+            Assert.Equal(HttpStatusCode.NotFound, (await member.GetAsync($"/api/v1/ai-proposals/{proposalId:D}")).StatusCode);
+        }
+        using (var appOnly = factory.CreateClient())
+        {
+            var credentialResponse = await SendJsonAsync(owner, HttpMethod.Post, "/api/v1/admin/integrations",
+                "{\"identifier\":\"mvp012-proposal-app\",\"name\":\"MVP proposal app\",\"credentialName\":\"MVP proposal app\",\"permissions\":[\"private-notes.read\"],\"expiresInDays\":365}",
+                csrf, "mvp012-proposal-app-key-01");
+            Assert.Equal(HttpStatusCode.Created, credentialResponse.StatusCode);
+            var secret = (await credentialResponse.Content.ReadFromJsonAsync<IntegrationCredentialSecret>())!.Secret;
+            appOnly.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+            Assert.Equal(HttpStatusCode.Forbidden, (await appOnly.GetAsync($"/api/v1/ai-proposals/{proposalId:D}")).StatusCode);
+        }
+
+        var repeatCreate = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/ai-jobs/{job.Id:D}/proposal")
+        {
+            Content = JsonContent.Create(new { timeZoneId = "Europe/Madrid" })
+        };
+        repeatCreate.Headers.Add("X-CSRF-TOKEN", csrf);
+        repeatCreate.Headers.Add("Idempotency-Key", "mvp012-proposal-create-02");
+        var repeatedProposal = await owner.SendAsync(repeatCreate);
+        Assert.Equal(HttpStatusCode.OK, repeatedProposal.StatusCode);
+        Assert.Equal(proposalId, (await repeatedProposal.Content.ReadFromJsonAsync<AiProposalResponse>())!.Id);
+
+        var legacyJobResponse = await CreateJobAsync(owner, noteId, clipIds, csrf, "mvp012-legacy-job-create-01");
+        Assert.Equal(HttpStatusCode.Accepted, legacyJobResponse.StatusCode);
+        var legacyJob = (await legacyJobResponse.Content.ReadFromJsonAsync<AiJobBody>())!;
+        var legacyResult = new AiJobResult(1, new AiJobResultSource(noteId, clipIds), "COMPLETED", transcript,
+            new AiJobResultExtraction("Legacy summary only", ["Legacy point"]),
+            new AiJobResultProviders("Fake", "Fake", "Fake", "Fake"));
+        var legacyJson = JsonSerializer.Serialize(legacyResult, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"dictatia\".\"AIJobs\" SET \"Status\" = 'COMPLETED', \"ResultJson\" = {legacyJson}::jsonb WHERE \"Id\" = {legacyJob.Id}");
+        }
+        var legacyCreate = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/ai-jobs/{legacyJob.Id:D}/proposal")
+        {
+            Content = JsonContent.Create(new { timeZoneId = "Europe/Madrid" })
+        };
+        legacyCreate.Headers.Add("X-CSRF-TOKEN", csrf);
+        legacyCreate.Headers.Add("Idempotency-Key", "mvp012-legacy-proposal-01");
+        var legacyProposalResponse = await owner.SendAsync(legacyCreate);
+        Assert.Equal(HttpStatusCode.Created, legacyProposalResponse.StatusCode);
+        var legacyProposal = (await legacyProposalResponse.Content.ReadFromJsonAsync<AiProposalResponse>())!;
+        Assert.Equal(1, legacyProposal.ResultSchemaVersion);
+        Assert.Equal(1, legacyProposal.ExtractionSchemaVersion);
+        Assert.Empty(legacyProposal.SourceItems);
+        Assert.Empty(legacyProposal.Draft.Commitments);
+        Assert.Empty(legacyProposal.Draft.TemporalSuggestions);
+
+        var ownerCustomer = new Customer("MVP-012 Fictional Workshop", null, null, "ES", null, null, null, null, null,
+            null, DateTime.UtcNow, ownerId, null);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            db.Customers.Add(ownerCustomer);
+            await db.SaveChangesAsync();
+        }
+
+        var invalidAssignee = Guid.NewGuid();
+        var activityDraft = new
+        {
+            customerId = ownerCustomer.Id,
+            title = "Customer visit",
+            type = "VISIT",
+            status = "COMPLETED",
+            activityDateLocal = "2026-11-05",
+            activityTimeLocal = "10:30:00",
+            activityEndTimeLocal = "11:30:00",
+            notes = proposal.Draft.Activity.Notes,
+            summary = proposal.Draft.Activity.Summary,
+            location = (string?)null,
+            responsibleUserId = (Guid?)null,
+            contactIds = Array.Empty<Guid>()
+        };
+        async Task<HttpResponseMessage> UpdateProposalAsync(Guid assignedUserId, string version)
+        {
+            var body = JsonSerializer.Serialize(new
+            {
+                timeZoneId = "Europe/Madrid",
+                activity = activityDraft,
+                commitments = proposal.Draft.Commitments.Select(item => new
+                {
+                    itemId = item.ItemId,
+                    sourceItemId = item.SourceItemId,
+                    selected = item.ItemId == commitmentDraft.ItemId,
+                    description = item.Description,
+                    category = item.Category,
+                    assignedUserId = item.ItemId == commitmentDraft.ItemId ? (Guid?)assignedUserId : null,
+                    dueDate = item.DueDate?.ToString("yyyy-MM-dd")
+                }).ToArray(),
+                temporalMappings = proposal.Draft.TemporalSuggestions.Select(item => new
+                {
+                    sourceItemId = item.SourceItemId,
+                    target = item.Target,
+                    targetItemId = item.TargetItemId
+                }).ToArray()
+            });
+            using var request = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/ai-proposals/{proposalId:D}")
+            {
+                Content = new StringContent(body, System.Text.Encoding.UTF8, "application/merge-patch+json")
+            };
+            request.Headers.Add("X-CSRF-TOKEN", csrf);
+            request.Headers.Add("If-Match", version);
+            return await owner.SendAsync(request);
+        }
+
+        var updated = await UpdateProposalAsync(invalidAssignee, proposalEtag);
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        proposalEtag = updated.Headers.ETag!.Tag;
+        var staleUpdate = await UpdateProposalAsync(invalidAssignee, proposalResponse.Headers.ETag!.Tag);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, staleUpdate.StatusCode);
+        var failedConfirmRequest = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/ai-proposals/{proposalId:D}/confirm");
+        failedConfirmRequest.Headers.Add("X-CSRF-TOKEN", csrf);
+        failedConfirmRequest.Headers.Add("If-Match", proposalEtag);
+        failedConfirmRequest.Headers.Add("Idempotency-Key", "mvp012-confirm-fail-key-01");
+        var failedConfirm = await owner.SendAsync(failedConfirmRequest);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, failedConfirm.StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            Assert.Empty(await db.Activities.ToListAsync());
+            Assert.Empty(await db.Commitments.ToListAsync());
+            Assert.Equal("DRAFT", (await db.AiProposals.SingleAsync(item => item.Id == proposalId)).State);
+        }
+
+        var corrected = await UpdateProposalAsync(ownerId, proposalEtag);
+        Assert.Equal(HttpStatusCode.OK, corrected.StatusCode);
+        proposalEtag = corrected.Headers.ETag!.Tag;
+        using var confirmOne = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/ai-proposals/{proposalId:D}/confirm");
+        using var confirmTwo = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/ai-proposals/{proposalId:D}/confirm");
+        foreach (var request in new[] { confirmOne, confirmTwo })
+        {
+            request.Headers.Add("X-CSRF-TOKEN", csrf);
+            request.Headers.Add("If-Match", proposalEtag);
+            request.Headers.Add("Idempotency-Key", "mvp012-confirm-once-key-01");
+        }
+        var confirmed = await Task.WhenAll(owner.SendAsync(confirmOne), owner.SendAsync(confirmTwo));
+        foreach (var response in confirmed)
+            Assert.True(response.StatusCode == HttpStatusCode.OK,
+                response.IsSuccessStatusCode ? null : await response.Content.ReadAsStringAsync());
+        var receipts = await Task.WhenAll(confirmed.Select(response => response.Content.ReadFromJsonAsync<AiProposalConfirmationReceipt>()));
+        Assert.NotNull(receipts[0]);
+        Assert.Equal(receipts[0]!.ActivityId, receipts[1]!.ActivityId);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            var activity = await db.Activities.SingleAsync();
+            var createdCommitment = await db.Commitments.SingleAsync();
+            Assert.Equal(ActivityCreationOrigin.HUMAN_CONFIRMED_AI_PROPOSAL, activity.CreationOrigin);
+            Assert.Equal(CommitmentCreationOrigin.HUMAN_CONFIRMED_AI_PROPOSAL, createdCommitment.CreationOrigin);
+            Assert.Equal("Customer visit", activity.Title);
+            Assert.Equal("enviar una oferta", createdCommitment.Description);
+            Assert.Equal(new DateTime(2026, 11, 5, 9, 30, 0, DateTimeKind.Utc), activity.StartsAtUtc);
+            Assert.Equal(new DateTime(2026, 11, 5, 10, 30, 0, DateTimeKind.Utc), activity.EndsAtUtc);
+            Assert.Equal(new DateOnly(2026, 11, 11), createdCommitment.DueDate);
+            Assert.Equal(ownerId, activity.CreatedByUserId);
+            Assert.Equal(ownerId, createdCommitment.CreatedByUserId);
+            var confirmedProposal = await db.AiProposals.SingleAsync(item => item.Id == proposalId);
+            using var savedReceipt = JsonDocument.Parse(confirmedProposal.ConfirmationReceiptJson!);
+            var confirmedActivityDate = Assert.Single(savedReceipt.RootElement.GetProperty("confirmedTemporalValues").EnumerateArray(), item =>
+                item.GetProperty("confirmedDateLocal").GetString() == "2026-11-05");
+            Assert.Equal("ACTIVITY", confirmedActivityDate.GetProperty("target").GetString());
+        }
+        var confirmedProposalResponse = await owner.GetFromJsonAsync<AiProposalResponse>($"/api/v1/ai-proposals/{proposalId:D}");
+        var confirmedActivityDateSuggestion = Assert.Single(confirmedProposalResponse!.Draft.TemporalSuggestions,
+            item => item.OriginalText == "5 de noviembre de 2026");
+        Assert.Equal("USER_CONFIRMED", confirmedActivityDateSuggestion.Status);
+        Assert.Equal(new DateOnly(2026, 11, 5), confirmedActivityDateSuggestion.ConfirmedDateLocal);
+
+        var noteDetail = await owner.GetAsync($"/api/v1/private-notes/{noteId:D}");
+        Assert.Equal(HttpStatusCode.OK, noteDetail.StatusCode);
+        var deleteNote = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/private-notes/{noteId:D}");
+        deleteNote.Headers.Add("X-CSRF-TOKEN", csrf);
+        deleteNote.Headers.Add("If-Match", noteDetail.Headers.ETag!.Tag);
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.SendAsync(deleteNote)).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+            Assert.Equal(1, await db.Activities.CountAsync());
+            Assert.Equal(1, await db.Commitments.CountAsync());
+            Assert.Empty(await db.AiProposals.ToListAsync());
+        }
+    }
+
+    private async Task<string> ReadJobFingerprintAsync(WebApplicationFactory<Program> factory, Guid jobId)
+    {
+        using var scope = factory.Services.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<DictatiaDbContext>().AiJobs
+            .Where(item => item.Id == jobId).Select(item => item.SourceFingerprint).SingleAsync();
+    }
+
     private WebApplicationFactory<Program> CreateFactory(
         bool workerEnabled = false,
         Action<IServiceCollection>? configureServices = null,
@@ -1346,6 +1990,20 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
                 "LastFailureCode" = {failureCode},
                 "LastFailureRecoverable" = {recoverable}
             WHERE "Id" = {jobId}
+            """);
+    }
+
+    private static async Task SetClipDurationAsync(
+        WebApplicationFactory<Program> factory,
+        Guid clipId,
+        double durationSeconds)
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE "dictatia"."PrivateNoteAudioClips"
+            SET "DurationSeconds" = {durationSeconds}
+            WHERE "Id" = {clipId}
             """);
     }
 
@@ -1550,6 +2208,33 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         public Task<AiExtractionOutput> ExtractAsync(AiExtractionRequest request, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(output);
+        }
+    }
+
+    private sealed class OptionalSemanticExtractionProvider : IAiExtractionProvider
+    {
+        public Task<AiExtractionOutput> ExtractAsync(AiExtractionRequest request, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var document = JsonDocument.Parse(request.Transcript);
+            var clipId = document.RootElement[0].GetProperty("clipId").GetGuid();
+            var actionTemporal = new AiTemporalInterpretation("ABSOLUTE_DATE", "COMMITMENT", "EXACT", "2026-02-30",
+                null, null, null, null, null, null, null, "NOT_APPLICABLE", null, null);
+            var output = new AiExtractionOutput(
+                "Fictional workshop visit",
+                [],
+                [
+                    new AiExtractedCommercialItem(
+                        "ACTIVITY", "visité el taller ficticio", "Visité el taller ficticio.", "INFERRED", clipId, null),
+                    new AiExtractedCommercialItem(
+                        "PENDING_ACTION", "enviar la oferta el 9 de noviembre de 2026", "Acordamos enviar la oferta el 9 de noviembre de 2026.",
+                        "EXPLICIT", clipId, new AiCommercialInterpretation(null, null, "SELF", "AGREED", "DELIVERABLE", null, actionTemporal)),
+                    new AiExtractedCommercialItem(
+                        "DATE", "el próximo viernes", "También acordamos hacer seguimiento el próximo viernes.", "UNCERTAIN", clipId,
+                        new AiCommercialInterpretation(null, null, "NOT_APPLICABLE", "NOT_APPLICABLE", null, null, null))
+                ],
+                "private-visit-extraction-v3.2", "fake", "optional-semantics-test", 3);
             return Task.FromResult(output);
         }
     }

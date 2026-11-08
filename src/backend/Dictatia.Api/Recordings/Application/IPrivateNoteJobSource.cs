@@ -1,6 +1,6 @@
 namespace Dictatia.Api.Recordings.Application;
 
-public sealed record PrivateNoteJobSource(Guid PrivateNoteId, IReadOnlyList<Guid> OrderedClipIds);
+public sealed record PrivateNoteJobSource(Guid PrivateNoteId, IReadOnlyList<Guid> OrderedClipIds, double TotalDurationSeconds);
 public sealed record PrivateNoteJobAudioClip(
     Guid PrivateNoteId,
     Guid ClipId,
@@ -8,6 +8,7 @@ public sealed record PrivateNoteJobAudioClip(
     long ByteLength,
     double DurationSeconds,
     Stream Content);
+public sealed record PrivateNoteClipCaptureTime(Guid ClipId, DateTimeOffset? RecordedAtUtc);
 
 public interface IPrivateNoteJobSource
 {
@@ -31,6 +32,16 @@ public interface IPrivateNoteJobSource
         CancellationToken cancellationToken);
 
     /// <summary>
+    /// Reads the total duration of an owner-authorized ordered clip selection
+    /// without opening or returning any audio content.
+    /// </summary>
+    Task<double?> GetJobSourceDurationSecondsAsync(
+        Guid ownerUserId,
+        Guid privateNoteId,
+        IReadOnlyCollection<Guid> selectedClipIds,
+        CancellationToken cancellationToken);
+
+    /// <summary>
     /// Revalidates ownership and opens one original clip for a persisted job.
     /// The returned stream is owned by the caller and no storage key crosses
     /// the Recordings boundary.
@@ -43,6 +54,17 @@ public interface IPrivateNoteJobSource
 
     /// <summary>Locks the note against concurrent source edits while a result is committed.</summary>
     Task<bool> LockJobSourceForResultAsync(
+        Guid ownerUserId,
+        Guid privateNoteId,
+        IReadOnlyCollection<Guid> selectedClipIds,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Reads only owner-authorized, server-validated capture timestamps for
+    /// source clips. Missing/deleted clips and imported audio return null.
+    /// No audio bytes or storage keys cross this boundary.
+    /// </summary>
+    Task<IReadOnlyList<PrivateNoteClipCaptureTime>?> GetJobClipCaptureTimesAsync(
         Guid ownerUserId,
         Guid privateNoteId,
         IReadOnlyCollection<Guid> selectedClipIds,

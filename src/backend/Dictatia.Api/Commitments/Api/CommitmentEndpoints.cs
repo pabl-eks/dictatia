@@ -210,7 +210,7 @@ public static class CommitmentEndpoints
     }
 
     private static Commitment ToResponse(Dictatia.Api.Commitments.Domain.Commitment commitment, string? assignedUserDisplayName) =>
-        new(commitment.Id, commitment.Description, commitment.Category, commitment.Status, commitment.AssignedUserId,
+        new(commitment.Id, commitment.Description, commitment.Category, commitment.Status, commitment.CreationOrigin, commitment.AssignedUserId,
             assignedUserDisplayName, commitment.DueDate, commitment.ActivityId, commitment.CustomerId,
             commitment.CreatedAtUtc, commitment.UpdatedAtUtc, commitment.CreatedByUserId, commitment.CreatedByIntegrationId,
             commitment.UpdatedByUserId, commitment.UpdatedByIntegrationId);

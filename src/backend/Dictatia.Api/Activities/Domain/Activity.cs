@@ -16,6 +16,12 @@ public enum ActivityStatus
     CANCELLED
 }
 
+public enum ActivityCreationOrigin
+{
+    STANDARD,
+    HUMAN_CONFIRMED_AI_PROPOSAL
+}
+
 /// <summary>
 /// A shared, manually recorded customer activity. The entity deliberately
 /// contains no HTTP, persistence or authorization concerns.
@@ -38,13 +44,15 @@ public sealed class Activity
         DateTime nowUtc,
         Guid? userId,
         Guid? integrationId,
-        Guid? id = null)
+        Guid? id = null,
+        ActivityCreationOrigin creationOrigin = ActivityCreationOrigin.STANDARD)
     {
         Id = id ?? Guid.NewGuid();
         CustomerId = RequireIdentifier(customerId, nameof(customerId));
         SetValues(title, type, status, startsAtUtc, endsAtUtc, notes, summary, location, responsibleUserId);
         var createdAt = ToUtc(nowUtc, nameof(nowUtc));
         CreatedAtUtc = UpdatedAtUtc = createdAt;
+        CreationOrigin = RequireCreationOrigin(creationOrigin);
         SetActor(userId, integrationId, nameof(userId));
         CreatedByUserId = UpdatedByUserId = userId;
         CreatedByIntegrationId = UpdatedByIntegrationId = integrationId;
@@ -88,6 +96,7 @@ public sealed class Activity
     public Guid? CreatedByIntegrationId { get; private set; }
     public Guid? UpdatedByUserId { get; private set; }
     public Guid? UpdatedByIntegrationId { get; private set; }
+    public ActivityCreationOrigin CreationOrigin { get; private set; } = ActivityCreationOrigin.STANDARD;
     public Guid ConcurrencyToken { get; private set; }
     public ICollection<ActivityContact> Contacts { get; private set; } = new List<ActivityContact>();
 
@@ -169,6 +178,9 @@ public sealed class Activity
 
     private static Guid RequireIdentifier(Guid value, string parameterName) =>
         value == Guid.Empty ? throw new ArgumentException("The identifier is required.", parameterName) : value;
+
+    private static ActivityCreationOrigin RequireCreationOrigin(ActivityCreationOrigin value) =>
+        Enum.IsDefined(value) ? value : throw new ArgumentOutOfRangeException(nameof(value));
 
     private static string LegacyTitle(ActivityType type, DateTime startsAtUtc) =>
         $"{type} — {startsAtUtc.ToUniversalTime():yyyy-MM-dd HH:mm} UTC";

@@ -88,7 +88,9 @@ public sealed class PrivateNoteService(
             {
                 await audioStorage.FinalizeAsync(stagedUpload.TempPath, stagedUpload.Audio, cancellationToken);
                 finalizedKeys.Add(stagedUpload.Audio.StorageKey);
-                note.AddAudioClip(SanitizeFileName(stagedUpload.Upload.FileName, stagedUpload.Audio.ContentType, note.Id), stagedUpload.Audio.ContentType, stagedUpload.Audio.ByteLength, stagedUpload.Audio.DurationSeconds, stagedUpload.Audio.StorageKey, now);
+                note.AddAudioClip(SanitizeFileName(stagedUpload.Upload.FileName, stagedUpload.Audio.ContentType, note.Id),
+                    stagedUpload.Audio.ContentType, stagedUpload.Audio.ByteLength, stagedUpload.Audio.DurationSeconds,
+                    stagedUpload.Audio.StorageKey, now, stagedUpload.Upload.RecordedAtUtc);
             }
             db.PrivateNotes.Add(note);
             if (note.AudioClips.Count > 0) db.PrivateNoteAudioClips.AddRange(note.AudioClips);
@@ -203,6 +205,8 @@ public sealed class PrivateNoteService(
             if (operation is not null) db.CustomerCreationOperations.Remove(operation);
             var parsed = ParseClipOperations(operations);
             if (parsed.Errors.Count > 0) return PrivateNoteMutationResult.Validation(parsed.Errors);
+            if (parsed.RecordedAtUtc is { } captureTimes && captureTimes.Count != stagedUploads.Count)
+                return PrivateNoteMutationResult.Validation(new() { ["recordedAtUtc"] = ["Provide one capture timestamp for each new audio part or omit the field."] });
             if (!CustomerService.ETagMatches(note.ConcurrencyToken, ifMatch)) return PrivateNoteMutationResult.Conflict("precondition_failed");
 
             var removeIds = parsed.RemoveClipIds;
@@ -236,11 +240,15 @@ public sealed class PrivateNoteService(
                     removedKeys.Add(removed.StorageKey);
                     db.PrivateNoteAudioClips.Remove(removed);
                 }
-                foreach (var stagedUpload in stagedUploads)
+                for (var uploadIndex = 0; uploadIndex < stagedUploads.Count; uploadIndex++)
                 {
+                    var stagedUpload = stagedUploads[uploadIndex];
                     await audioStorage.FinalizeAsync(stagedUpload.TempPath, stagedUpload.Audio, cancellationToken);
                     finalizedKeys.Add(stagedUpload.Audio.StorageKey);
-                    var clip = note.AddAudioClip(SanitizeFileName(stagedUpload.Upload.FileName, stagedUpload.Audio.ContentType, note.Id), stagedUpload.Audio.ContentType, stagedUpload.Audio.ByteLength, stagedUpload.Audio.DurationSeconds, stagedUpload.Audio.StorageKey, now);
+                    var recordedAtUtc = parsed.RecordedAtUtc is { } timestamps ? timestamps[uploadIndex] : stagedUpload.Upload.RecordedAtUtc;
+                    var clip = note.AddAudioClip(SanitizeFileName(stagedUpload.Upload.FileName, stagedUpload.Audio.ContentType, note.Id),
+                        stagedUpload.Audio.ContentType, stagedUpload.Audio.ByteLength, stagedUpload.Audio.DurationSeconds,
+                        stagedUpload.Audio.StorageKey, now, recordedAtUtc);
                     db.PrivateNoteAudioClips.Add(clip);
                 }
                 if (textChanged || customerChanged) note.Update(nextText is null ? null : PrivateNote.NormalizeText(nextText), nextCustomerId, now);
@@ -304,7 +312,10 @@ public sealed class PrivateNoteService(
         var availableClipIds = note.AudioClips.Select(clip => clip.Id).ToHashSet();
         if (requestedClipIds.Any(clipId => !availableClipIds.Contains(clipId))) return null;
 
-        return new PrivateNoteJobSource(note.Id, requestedClipIds);
+        var selectedDuration = requestedClipIds
+            .Select(clipId => note.AudioClips.Single(clip => clip.Id == clipId).DurationSeconds)
+            .Sum();
+        return new PrivateNoteJobSource(note.Id, requestedClipIds, selectedDuration);
     }
 
     public async Task<bool> IsJobSourceAvailableAsync(
@@ -327,6 +338,57 @@ public sealed class PrivateNoteService(
         var availableClipCount = await db.PrivateNoteAudioClips.AsNoTracking()
             .CountAsync(clip => clip.PrivateNoteId == privateNoteId && requestedClipIds.Contains(clip.Id), cancellationToken);
         return availableClipCount == requestedClipIds.Length;
+    }
+
+    public async Task<double?> GetJobSourceDurationSecondsAsync(
+        Guid ownerUserId,
+        Guid privateNoteId,
+        IReadOnlyCollection<Guid> selectedClipIds,
+        CancellationToken cancellationToken)
+    {
+        var requestedClipIds = selectedClipIds.ToArray();
+        if (ownerUserId == Guid.Empty || privateNoteId == Guid.Empty ||
+            requestedClipIds.Length is < 1 or > 12 || requestedClipIds.Any(clipId => clipId == Guid.Empty) ||
+            requestedClipIds.Distinct().Count() != requestedClipIds.Length)
+            return null;
+
+        var ownsNote = await db.PrivateNotes.AsNoTracking().AnyAsync(
+            note => note.Id == privateNoteId && note.OwnerUserId == ownerUserId,
+            cancellationToken);
+        if (!ownsNote) return null;
+
+        var durations = await db.PrivateNoteAudioClips.AsNoTracking()
+            .Where(clip => clip.PrivateNoteId == privateNoteId && requestedClipIds.Contains(clip.Id))
+            .ToDictionaryAsync(clip => clip.Id, clip => clip.DurationSeconds, cancellationToken);
+        if (durations.Count != requestedClipIds.Length) return null;
+
+        return requestedClipIds.Sum(clipId => durations[clipId]);
+    }
+
+    public async Task<IReadOnlyList<PrivateNoteClipCaptureTime>?> GetJobClipCaptureTimesAsync(
+        Guid ownerUserId,
+        Guid privateNoteId,
+        IReadOnlyCollection<Guid> selectedClipIds,
+        CancellationToken cancellationToken)
+    {
+        var requestedClipIds = selectedClipIds.ToArray();
+        if (ownerUserId == Guid.Empty || privateNoteId == Guid.Empty ||
+            requestedClipIds.Length is < 1 or > 12 || requestedClipIds.Any(id => id == Guid.Empty) ||
+            requestedClipIds.Distinct().Count() != requestedClipIds.Length)
+            return null;
+
+        var ownsNote = await db.PrivateNotes.AsNoTracking().AnyAsync(
+            note => note.Id == privateNoteId && note.OwnerUserId == ownerUserId,
+            cancellationToken);
+        if (!ownsNote) return null;
+
+        var captureTimes = await db.PrivateNoteAudioClips.AsNoTracking()
+            .Where(clip => clip.PrivateNoteId == privateNoteId && requestedClipIds.Contains(clip.Id))
+            .ToDictionaryAsync(clip => clip.Id, clip => clip.RecordedAtUtc, cancellationToken);
+
+        return requestedClipIds
+            .Select(clipId => new PrivateNoteClipCaptureTime(clipId, captureTimes.GetValueOrDefault(clipId)))
+            .ToArray();
     }
 
     public async Task<PrivateNoteJobAudioClip?> OpenJobClipAsync(
@@ -521,7 +583,9 @@ public sealed class PrivateNoteService(
             if (note.HasAudio) return PrivateNoteMutationResult.Conflict("private_note_audio_exists");
             await audioStorage.FinalizeAsync(tempPath, staged.Audio, cancellationToken); tempPath = null;
             finalizedKey = staged.Audio.StorageKey;
-            var clip = note.AttachAudio(SanitizeFileName(upload.FileName, staged.Audio.ContentType, note.Id), staged.Audio.ContentType, staged.Audio.ByteLength, staged.Audio.DurationSeconds, staged.Audio.StorageKey, DateTime.UtcNow);
+            var clip = note.AttachAudio(SanitizeFileName(upload.FileName, staged.Audio.ContentType, note.Id),
+                staged.Audio.ContentType, staged.Audio.ByteLength, staged.Audio.DurationSeconds,
+                staged.Audio.StorageKey, DateTime.UtcNow, upload.RecordedAtUtc);
             db.PrivateNoteAudioClips.Add(clip);
             db.CustomerCreationOperations.Add(new CustomerCreationOperation("user", ownerUserId, AudioOperation, idempotencyKey, effectiveFingerprint, note.Id, note.Id, null, DateTime.UtcNow));
             await db.SaveChangesAsync(cancellationToken); await transaction.CommitAsync(cancellationToken); committed = true;
@@ -684,17 +748,20 @@ public sealed class PrivateNoteService(
         return null;
     }
 
-    private static (string? Text, bool TextSpecified, Guid? CustomerId, bool CustomerSpecified, IReadOnlyList<Guid> RemoveClipIds, Dictionary<string, string[]> Errors) ParseClipOperations(JsonObject operations)
+    private static (string? Text, bool TextSpecified, Guid? CustomerId, bool CustomerSpecified,
+        IReadOnlyList<Guid> RemoveClipIds, IReadOnlyList<DateTimeOffset?>? RecordedAtUtc,
+        Dictionary<string, string[]> Errors) ParseClipOperations(JsonObject operations)
     {
         string? text = null;
         Guid? customerId = null;
         var textSpecified = false;
         var customerSpecified = false;
         var removeIds = new List<Guid>();
+        IReadOnlyList<DateTimeOffset?>? recordedAtUtc = null;
         var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
         foreach (var property in operations)
         {
-            if (property.Key is not ("text" or "customerId" or "removeClipIds"))
+            if (property.Key is not ("text" or "customerId" or "removeClipIds" or "recordedAtUtc"))
             {
                 errors[property.Key] = ["The field is not writable."];
                 continue;
@@ -714,7 +781,7 @@ public sealed class PrivateNoteService(
                 else if (property.Value is JsonValue stringValue && stringValue.TryGetValue<string>(out var textValue) && Guid.TryParse(textValue, out var parsedString)) customerId = parsedString;
                 else errors[property.Key] = ["The field must be a UUID or null."];
             }
-            else
+            else if (property.Key == "removeClipIds")
             {
                 if (property.Value is not JsonArray array)
                 {
@@ -733,8 +800,45 @@ public sealed class PrivateNoteService(
                     else errors[property.Key] = ["The field must contain only UUIDs."];
                 }
             }
+            else
+            {
+                if (property.Value is not JsonArray array)
+                {
+                    errors[property.Key] = ["The field must be an array of timestamps or null values."];
+                    continue;
+                }
+                if (array.Count > PrivateNoteAudioStorage.MaxClipsPerNote)
+                {
+                    errors[property.Key] = [$"The field must contain at most {PrivateNoteAudioStorage.MaxClipsPerNote} timestamps."];
+                    continue;
+                }
+                var values = new List<DateTimeOffset?>(array.Count);
+                foreach (var item in array)
+                {
+                    if (item is null || item.GetValueKind() == System.Text.Json.JsonValueKind.Null)
+                    {
+                        values.Add(null);
+                        continue;
+                    }
+                    if (TryReadExplicitOffsetDateTime(item, out var parsed)) values.Add(parsed.ToUniversalTime());
+                    else errors[property.Key] = ["Capture timestamps must be ISO 8601 values with an explicit UTC offset or null."];
+                }
+                recordedAtUtc = values;
+            }
         }
-        return (text, textSpecified, customerId, customerSpecified, removeIds, errors);
+        return (text, textSpecified, customerId, customerSpecified, removeIds, recordedAtUtc, errors);
+    }
+
+    private static bool TryReadExplicitOffsetDateTime(JsonNode node, out DateTimeOffset value)
+    {
+        value = default;
+        if (node is not JsonValue jsonValue || !jsonValue.TryGetValue<string>(out var text) || string.IsNullOrWhiteSpace(text))
+            return false;
+        var offsetIndex = text.Length - 6;
+        var hasExplicitOffset = text.EndsWith('Z') || text.EndsWith('z') ||
+            (offsetIndex >= 0 && (text[offsetIndex] == '+' || text[offsetIndex] == '-') && text[offsetIndex + 3] == ':');
+        return hasExplicitOffset && DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out value);
     }
 
     private static void TryDelete(string path) { try { if (File.Exists(path)) File.Delete(path); } catch { } }

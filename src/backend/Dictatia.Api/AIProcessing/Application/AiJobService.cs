@@ -1,16 +1,18 @@
 using System.Security.Cryptography;
 using System.Text;
 using Dictatia.Api.AIProcessing.Domain;
+using Dictatia.Api.AIProcessing.Infrastructure;
 using Dictatia.Api.Customers.Domain;
 using Dictatia.Api.Identity.Application;
 using Dictatia.Api.Identity.Infrastructure;
 using Dictatia.Api.Recordings.Application;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using Microsoft.Extensions.Options;
 
 namespace Dictatia.Api.AIProcessing.Application;
 
-public sealed record AiJobListQuery(int Page, int PageSize);
+public sealed record AiJobListQuery(int Page, int PageSize, Guid? PrivateNoteId = null);
 public sealed record AiJobListResult(IReadOnlyList<AiJob> Items, int Page, int PageSize, int Total);
 public sealed record AiJobCreateResult(AiJob? Job, bool Replayed, string? ConflictCode)
 {
@@ -28,7 +30,8 @@ public sealed class AiJobService(
     IPrivateNoteJobSource privateNoteJobSource,
     TimeProvider timeProvider,
     ActiveMembershipService memberships,
-    AiJobResultValidator resultValidator)
+    AiJobResultValidator resultValidator,
+    IOptions<AiJobResultLimitsOptions> resultLimits)
 {
     private const string RetryOperation = "ai-job.retry";
 
@@ -60,6 +63,8 @@ public sealed class AiJobService(
             var source = await privateNoteJobSource.ResolveJobSourceAsync(
                 ownerUserId, privateNoteId, requestedClipIds, cancellationToken);
             if (source is null) return AiJobCreateResult.Conflict("not_found");
+            if (!IsSourceDurationWithinLimit(source.TotalDurationSeconds))
+                return AiJobCreateResult.Conflict(AiJobFailureCodes.SourceDurationExceeded);
 
             // The note lock serializes same-source creations and clip edits.
             // Re-read after acquiring it so a concurrent identical request
@@ -72,6 +77,9 @@ public sealed class AiJobService(
 
             var sourceFingerprint = AiJobSourceFingerprint.ToCanonicalHex(
                 AiJobSourceFingerprint.Compute(source.PrivateNoteId, source.OrderedClipIds));
+            if (await HasActiveJobForSourceAsync(ownerUserId, sourceFingerprint, null, cancellationToken))
+                return AiJobCreateResult.Conflict(AiJobConflictCodes.SourceAlreadyProcessing);
+
             var job = new AiJob(
                 ownerUserId,
                 source.PrivateNoteId,
@@ -170,6 +178,8 @@ public sealed class AiJobService(
             await transaction.CommitAsync(cancellationToken);
             return AiJobRetryResult.Conflict("source_unavailable");
         }
+        if (!IsSourceDurationWithinLimit(source.TotalDurationSeconds))
+            return AiJobRetryResult.Conflict(AiJobFailureCodes.SourceDurationExceeded);
 
         var job = await db.AiJobs.FromSqlInterpolated($"""
                 SELECT * FROM "dictatia"."AIJobs"
@@ -195,6 +205,9 @@ public sealed class AiJobService(
             await transaction.CommitAsync(cancellationToken);
             return AiJobRetryResult.Conflict("source_incompatible");
         }
+
+        if (await HasActiveJobForSourceAsync(ownerUserId, currentFingerprint, job.Id, cancellationToken))
+            return AiJobRetryResult.Conflict(AiJobConflictCodes.SourceAlreadyProcessing);
 
         if (job.ResultJson is not null)
         {
@@ -249,6 +262,8 @@ public sealed class AiJobService(
     public async Task<AiJobListResult> ListAsync(Guid ownerUserId, AiJobListQuery query, CancellationToken cancellationToken)
     {
         var ownerJobs = db.AiJobs.AsNoTracking().Where(job => job.OwnerUserId == ownerUserId);
+        if (query.PrivateNoteId is { } privateNoteId)
+            ownerJobs = ownerJobs.Where(job => job.PrivateNoteId == privateNoteId);
         var total = await ownerJobs.CountAsync(cancellationToken);
         var items = await ownerJobs
             .OrderByDescending(job => job.CreatedAtUtc)
@@ -303,5 +318,24 @@ public sealed class AiJobService(
     {
         var payload = $"{jobId:N}|{expectedExecutionNumber}";
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+    }
+
+    private bool IsSourceDurationWithinLimit(double durationSeconds) =>
+        double.IsFinite(durationSeconds) && durationSeconds > 0 &&
+        durationSeconds <= resultLimits.Value.MaxSourceDurationSeconds + 0.001;
+
+    private Task<bool> HasActiveJobForSourceAsync(
+        Guid ownerUserId,
+        string sourceFingerprint,
+        Guid? excludedJobId,
+        CancellationToken cancellationToken)
+    {
+        var activeJobs = db.AiJobs.AsNoTracking().Where(job =>
+            job.OwnerUserId == ownerUserId &&
+            job.SourceFingerprint == sourceFingerprint &&
+            (job.Status == AiJobStatuses.Pending || job.Status == AiJobStatuses.Processing));
+        if (excludedJobId is { } jobId)
+            activeJobs = activeJobs.Where(job => job.Id != jobId);
+        return activeJobs.AnyAsync(cancellationToken);
     }
 }

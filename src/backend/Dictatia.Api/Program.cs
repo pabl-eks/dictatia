@@ -98,6 +98,20 @@ builder.Services.AddOpenApi("v1", options =>
             foreach (var status in statuses) AddResponseHeader(operation, status, "ETag");
         }
 
+        static void AddNoStoreHeader(OpenApiOperation operation, string status)
+        {
+            AddResponseHeader(operation, status, "Cache-Control");
+            if (operation.Responses?.TryGetValue(status, out var response) == true &&
+                response.Headers?.TryGetValue("Cache-Control", out var header) == true && header is OpenApiHeader concreteHeader)
+            {
+                concreteHeader.Schema = new OpenApiSchema
+                {
+                    Type = JsonSchemaType.String,
+                    Enum = [JsonValue.Create("no-store")!]
+                };
+            }
+        }
+
         static OpenApiSchema ObjectSchema(Dictionary<string, IOpenApiSchema> properties, params string[] required) => new()
         {
             Type = JsonSchemaType.Object,
@@ -333,6 +347,25 @@ builder.Services.AddOpenApi("v1", options =>
                         MaxLength = schemaName == "PrivateNoteCreateRequest" ? null : 26_214_400,
                         MaxItems = schemaName == "PrivateNoteCreateRequest" ? 12 : null
                     };
+                    if (schemaName == "PrivateNoteCreateRequest")
+                    {
+                        multipartProperties["recordedAtUtc"] = new OpenApiSchema
+                        {
+                            Type = JsonSchemaType.Array,
+                            MaxItems = 12,
+                            Items = new OpenApiSchema { Type = JsonSchemaType.String | JsonSchemaType.Null, Format = "date-time" },
+                            Description = "Optional per-audio-part client capture timestamps for in-app recordings only."
+                        };
+                    }
+                    else
+                    {
+                        multipartProperties["recordedAtUtc"] = new OpenApiSchema
+                        {
+                            Type = JsonSchemaType.String | JsonSchemaType.Null,
+                            Format = "date-time",
+                            Description = "Optional client capture timestamp for an in-app recording only."
+                        };
+                    }
                 }
 
                 if (schemaName == "PrivateNoteMultipartSaveRequest" && schema.Properties is { } multipartSaveProperties)
@@ -366,6 +399,12 @@ builder.Services.AddOpenApi("v1", options =>
                         operationRemovalsSchema.MaxItems = 12;
                         operationRemovalsSchema.UniqueItems = true;
                         operationRemovalsSchema.Items = new OpenApiSchema { Type = JsonSchemaType.String, Format = "uuid" };
+                    }
+                    if (operationProperties.TryGetValue("recordedAtUtc", out var captureTimes) && captureTimes is OpenApiSchema captureTimesSchema)
+                    {
+                        captureTimesSchema.Type = JsonSchemaType.Array;
+                        captureTimesSchema.MaxItems = 12;
+                        captureTimesSchema.Items = new OpenApiSchema { Type = JsonSchemaType.String | JsonSchemaType.Null, Format = "date-time" };
                     }
                 }
             }
@@ -503,6 +542,125 @@ builder.Services.AddOpenApi("v1", options =>
         {
             if (FindOperation(document, operationId) is { } operation)
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
+        }
+
+        foreach (var operationId in new[] { "createAiProposalFromJob", "confirmAiProposal" })
+        {
+            if (FindOperation(document, operationId) is { } operation)
+                AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
+        }
+        foreach (var (operationId, statuses) in new Dictionary<string, string[]>(StringComparer.Ordinal)
+        {
+            ["listAiJobs"] = ["200"],
+            ["createAiJob"] = ["200", "202"],
+            ["getAiJob"] = ["200"],
+            ["retryAiJob"] = ["200", "202"]
+        })
+        {
+            if (FindOperation(document, operationId) is { } operation)
+                foreach (var status in statuses) AddNoStoreHeader(operation, status);
+        }
+        foreach (var (operationId, statuses) in new Dictionary<string, string[]>(StringComparer.Ordinal)
+        {
+            ["createAiProposalFromJob"] = ["200", "201"],
+            ["listAiProposals"] = ["200"],
+            ["getAiProposal"] = ["200"],
+            ["updateAiProposalDraft"] = ["200"],
+            ["confirmAiProposal"] = ["200"],
+            ["discardAiProposal"] = ["200"],
+            ["restoreAiProposal"] = ["200"]
+        })
+        {
+            if (FindOperation(document, operationId) is { } operation)
+                foreach (var status in statuses) AddNoStoreHeader(operation, status);
+        }
+        foreach (var operationId in new[] { "createAiProposalFromJob", "getAiProposal", "updateAiProposalDraft", "discardAiProposal", "restoreAiProposal" })
+        {
+            if (FindOperation(document, operationId) is { } operation)
+                AddEtag(operation, operationId == "createAiProposalFromJob" ? ["201", "200"] : ["200"]);
+        }
+
+        if (document.Components is { Schemas: { } proposalSchemas })
+        {
+            static void SetProposalEnum(OpenApiSchema schema, params string[] values)
+            {
+                var nullable = schema.Type is { } currentType && currentType.HasFlag(JsonSchemaType.Null);
+                schema.Type = JsonSchemaType.String | (nullable ? JsonSchemaType.Null : 0);
+                var enumValues = values.Select(value => (JsonNode)JsonValue.Create(value)!).ToList();
+                if (nullable) enumValues.Add(JsonValue.Create((string?)null)!);
+                schema.Enum = enumValues;
+            }
+
+            if (!proposalSchemas.TryGetValue("CreationOrigin", out var originComponent) || originComponent is not OpenApiSchema originSchema)
+            {
+                originSchema = new OpenApiSchema();
+                proposalSchemas["CreationOrigin"] = originSchema;
+            }
+            SetProposalEnum(originSchema, "STANDARD", "HUMAN_CONFIRMED_AI_PROPOSAL");
+            foreach (var schemaName in new[] { "Activity", "Commitment" })
+            {
+                if (!proposalSchemas.TryGetValue(schemaName, out var component) || component is not OpenApiSchema schema || schema.Properties is null) continue;
+                if (schema.Properties.ContainsKey("creationOrigin"))
+                    schema.Properties["creationOrigin"] = new OpenApiSchema
+                    {
+                        AllOf = [new OpenApiSchemaReference("CreationOrigin", document)],
+                        ReadOnly = true,
+                        Description = "Server-assigned provenance marker; it is never writable by API clients."
+                    };
+            }
+            var enumShapes = new Dictionary<string, (string Property, string[] Values)[]>(StringComparer.Ordinal)
+            {
+                ["AiProposalResponse"] = [("state", ["DRAFT", "DISCARDED", "CONFIRMED"])],
+                ["AiProposal"] = [],
+                ["AiProposalSourceItem"] = [("kind", ["CUSTOMER_MENTION", "CONTACT_MENTION", "VISIT_PURPOSE", "CUSTOMER_NEED", "PRODUCT_MENTION", "COMPETITOR_MENTION", "ACTIVITY", "PENDING_ACTION", "COMMITMENT", "DATE", "FOLLOW_UP", "COMMERCIAL_SIGNAL"]), ("certainty", ["EXPLICIT", "INFERRED", "UNCERTAIN"])],
+                ["AiProposalTemporalSuggestion"] = [("status", ["UNRESOLVED", "PROPOSED", "USER_CONFIRMED"])],
+                ["AiProposalConfirmedTemporalValue"] = [("target", ["ACTIVITY", "COMMITMENT"])],
+                ["AiProposalActivityDraft"] = [("type", ["VISIT", "CALL", "EMAIL", "MEETING", "MESSAGE"]), ("status", ["PLANNED", "COMPLETED", "CANCELLED"])],
+                ["AiProposalCommitmentDraft"] = [("category", ["TASK", "FOLLOW_UP", "DELIVERABLE", "OTHER"])],
+                ["AiProposalListItem"] = [("state", ["DRAFT", "DISCARDED", "CONFIRMED"])],
+            };
+            foreach (var (schemaName, properties) in enumShapes)
+            {
+                if (!proposalSchemas.TryGetValue(schemaName, out var component) || component is not OpenApiSchema schema || schema.Properties is null) continue;
+                schema.AdditionalPropertiesAllowed = false;
+                foreach (var (propertyName, values) in properties)
+                    if (schema.Properties.TryGetValue(propertyName, out var property) && property is OpenApiSchema propertySchema)
+                        SetProposalEnum(propertySchema, values);
+            }
+            if (proposalSchemas.TryGetValue("AiProposalState", out var stateComponent) && stateComponent is OpenApiSchema stateSchema)
+                SetProposalEnum(stateSchema, "DRAFT", "DISCARDED", "CONFIRMED");
+            if (proposalSchemas.TryGetValue("AiProposalTemporalSuggestion", out var temporalComponent) && temporalComponent is OpenApiSchema temporalSchema && temporalSchema.Properties is { } temporalProperties)
+            {
+                if (temporalProperties.TryGetValue("target", out var targetComponent) && targetComponent is OpenApiSchema targetSchema)
+                {
+                    targetSchema.Type = JsonSchemaType.String | JsonSchemaType.Null;
+                    targetSchema.Enum = [JsonValue.Create("ACTIVITY")!, JsonValue.Create("COMMITMENT")!, JsonValue.Create((string?)null)!];
+                }
+                if (temporalProperties.TryGetValue("resolutionBasis", out var basisComponent) && basisComponent is OpenApiSchema basisSchema)
+                {
+                    basisSchema.Type = JsonSchemaType.String | JsonSchemaType.Null;
+                    basisSchema.Enum = [JsonValue.Create("EXPLICIT_ABSOLUTE")!, JsonValue.Create("SAME_SENTENCE_YEAR_INHERITED")!, JsonValue.Create("CAPTURE_TIMESTAMP_RELATIVE")!, JsonValue.Create("CAPTURE_TIMESTAMP_RELATIVE_DURATION")!, JsonValue.Create("CAPTURE_TIMESTAMP_WEEKDAY")!, JsonValue.Create("EXPLICIT_TIME")!, JsonValue.Create("EXPLICIT_RANGE")!, JsonValue.Create((string?)null)!];
+                }
+                if (temporalProperties.TryGetValue("interpretation", out var interpretationComponent) && interpretationComponent is OpenApiSchema interpretationSchema)
+                    SetProposalEnum(interpretationSchema, "EXACT", "BEFORE", "ON_OR_BEFORE", "AFTER", "ON_OR_AFTER", "APPROXIMATE_PERIOD", "UNRESOLVED", "TIME_OF_DAY", "DATE_RANGE");
+                if (temporalProperties.TryGetValue("certainty", out var certaintyComponent) && certaintyComponent is OpenApiSchema certaintySchema)
+                    SetProposalEnum(certaintySchema, "EXPLICIT", "INFERRED", "UNCERTAIN");
+                if (temporalProperties.TryGetValue("temporalKind", out var kindComponent) && kindComponent is OpenApiSchema temporalKindSchema)
+                {
+                    temporalKindSchema.Type = JsonSchemaType.String | JsonSchemaType.Null;
+                    temporalKindSchema.Enum = [JsonValue.Create("ABSOLUTE_DATE")!, JsonValue.Create("RELATIVE_DAY")!, JsonValue.Create("RELATIVE_DURATION")!, JsonValue.Create("WEEKDAY")!, JsonValue.Create("APPROXIMATE_PERIOD")!, JsonValue.Create("TIME_OF_DAY")!, JsonValue.Create("DATE_RANGE")!, JsonValue.Create((string?)null)!];
+                }
+                if (temporalProperties.TryGetValue("constraint", out var constraintComponent) && constraintComponent is OpenApiSchema constraintSchema)
+                {
+                    constraintSchema.Type = JsonSchemaType.String | JsonSchemaType.Null;
+                    constraintSchema.Enum = [JsonValue.Create("EXACT")!, JsonValue.Create("BEFORE")!, JsonValue.Create("ON_OR_BEFORE")!, JsonValue.Create("AFTER")!, JsonValue.Create("ON_OR_AFTER")!, JsonValue.Create("APPROXIMATE")!, JsonValue.Create("RANGE")!, JsonValue.Create("NOT_APPLICABLE")!, JsonValue.Create((string?)null)!];
+                }
+                if (temporalProperties.TryGetValue("timeRole", out var timeRoleComponent) && timeRoleComponent is OpenApiSchema timeRoleSchema)
+                {
+                    timeRoleSchema.Type = JsonSchemaType.String | JsonSchemaType.Null;
+                    timeRoleSchema.Enum = [JsonValue.Create("START")!, JsonValue.Create("END")!, JsonValue.Create("DEADLINE")!, JsonValue.Create("UNSPECIFIED")!, JsonValue.Create("NOT_APPLICABLE")!, JsonValue.Create((string?)null)!];
+                }
+            }
         }
 
         foreach (var schemaName in new[] { "CreateContactRequest", "Contact", "ContactMergePatch" })
@@ -895,14 +1053,102 @@ builder.Services.AddOpenApi("v1", options =>
                 structuredExtractionV2Schema.Description = "Strict version 2 extraction schema; items are private suggestions and do not represent CRM writes. Encoded size is bounded by configuration.";
                 aiJobSchemas["AiJobStructuredExtractionV2"] = structuredExtractionV2Schema;
 
+                static OpenApiSchema EnumSchema(params string[] values) => new()
+                {
+                    Type = JsonSchemaType.String,
+                    Enum = values.Select(value => (JsonNode)JsonValue.Create(value)!).ToList()
+                };
+                static OpenApiSchema NullableSchema(IOpenApiSchema value) => new()
+                {
+                    OneOf = [value, new OpenApiSchema { Type = JsonSchemaType.Null }]
+                };
+                static OpenApiSchema NullableIntegerSchema(decimal? minimum = null, decimal? maximum = null)
+                {
+                    var integer = new OpenApiSchema
+                    {
+                        Type = JsonSchemaType.Integer,
+                        Minimum = minimum?.ToString(CultureInfo.InvariantCulture),
+                        Maximum = maximum?.ToString(CultureInfo.InvariantCulture)
+                    };
+                    return NullableSchema(integer);
+                }
+
+                var temporalInterpretationSchema = ObjectSchema(
+                    new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                    {
+                        ["kind"] = EnumSchema("ABSOLUTE_DATE", "RELATIVE_DAY", "RELATIVE_DURATION", "WEEKDAY", "APPROXIMATE_PERIOD", "TIME_OF_DAY", "DATE_RANGE"),
+                        ["target"] = EnumSchema("ACTIVITY", "COMMITMENT", "FOLLOW_UP", "UNRESOLVED", "NOT_APPLICABLE"),
+                        ["constraint"] = EnumSchema("EXACT", "BEFORE", "ON_OR_BEFORE", "AFTER", "ON_OR_AFTER", "APPROXIMATE", "RANGE", "NOT_APPLICABLE"),
+                        ["localDate"] = NullableSchema(StringSchema(format: "date")),
+                        ["endLocalDate"] = NullableSchema(StringSchema(format: "date")),
+                        ["relativeOffsetDays"] = NullableIntegerSchema(-3650, 3650),
+                        ["relativeAmount"] = NullableIntegerSchema(1, 10000),
+                        ["relativeUnit"] = NullableSchema(EnumSchema("MINUTE", "HOUR", "DAY", "WEEK", "MONTH")),
+                        ["weekday"] = NullableSchema(EnumSchema("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")),
+                        ["weekdayQualifier"] = NullableSchema(EnumSchema("PREVIOUS", "THIS", "NEXT", "UNSPECIFIED")),
+                        ["localTime"] = NullableSchema(StringSchema(format: "time")),
+                        ["timeRole"] = EnumSchema("START", "END", "DEADLINE", "UNSPECIFIED", "NOT_APPLICABLE"),
+                        ["relatedItemIndex"] = NullableIntegerSchema(0, 49),
+                        ["corroboratingDayOfMonth"] = NullableIntegerSchema(1, 31)
+                    },
+                    "kind", "target", "constraint", "localDate", "endLocalDate", "relativeOffsetDays", "relativeAmount",
+                    "relativeUnit", "weekday", "weekdayQualifier", "localTime", "timeRole", "relatedItemIndex", "corroboratingDayOfMonth");
+                temporalInterpretationSchema.Description = "Evidence-backed temporal reference. Relative dates remain unresolved until a trusted per-clip recording timestamp is applied.";
+                aiJobSchemas["AiJobTemporalInterpretation"] = temporalInterpretationSchema;
+
+                var commercialInterpretationSchema = ObjectSchema(
+                    new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                    {
+                        ["activityType"] = NullableSchema(EnumSchema("VISIT", "CALL", "EMAIL", "MEETING", "MESSAGE")),
+                        ["activityStatus"] = NullableSchema(EnumSchema("PLANNED", "COMPLETED", "CANCELLED")),
+                        ["actorRole"] = EnumSchema("SELF", "TEAM", "CUSTOMER", "THIRD_PARTY", "UNKNOWN", "NOT_APPLICABLE"),
+                        ["actionIntent"] = EnumSchema("AGREED", "REQUESTED", "SUGGESTED", "OPPORTUNITY", "UNCONFIRMED", "NOT_APPLICABLE"),
+                        ["commitmentCategory"] = NullableSchema(EnumSchema("TASK", "FOLLOW_UP", "DELIVERABLE", "OTHER")),
+                        ["commercialSignal"] = NullableSchema(EnumSchema("NEED", "PRODUCT", "QUANTITY", "ISSUE", "COMPETITOR", "CONDITION", "OBJECTION", "DECISION", "OPPORTUNITY", "ESTIMATED_VALUE", "CUSTOMER_REQUEST", "OTHER")),
+                        ["temporal"] = NullableSchema(new OpenApiSchemaReference("AiJobTemporalInterpretation", document))
+                    },
+                    "activityType", "activityStatus", "actorRole", "actionIntent", "commitmentCategory", "commercialSignal", "temporal");
+                commercialInterpretationSchema.Description = "Private, untrusted semantic labels. These are not CRM identities, assignments, or writes.";
+                aiJobSchemas["AiJobCommercialInterpretation"] = commercialInterpretationSchema;
+
+                var extractedCommercialItemV3Schema = ObjectSchema(
+                    new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                    {
+                        ["kind"] = EnumSchema("CUSTOMER_MENTION", "CONTACT_MENTION", "VISIT_PURPOSE", "CUSTOMER_NEED", "PRODUCT_MENTION", "COMPETITOR_MENTION", "ACTIVITY", "PENDING_ACTION", "COMMITMENT", "DATE", "FOLLOW_UP", "COMMERCIAL_SIGNAL"),
+                        ["text"] = StringSchema(minLength: 1, maxLength: 2_000),
+                        ["evidence"] = StringSchema(minLength: 1, maxLength: 1_000),
+                        ["certainty"] = EnumSchema("EXPLICIT", "INFERRED", "UNCERTAIN"),
+                        ["clipId"] = StringSchema(format: "uuid"),
+                        ["interpretation"] = NullableSchema(new OpenApiSchemaReference("AiJobCommercialInterpretation", document))
+                    },
+                    "kind", "text", "evidence", "certainty", "clipId", "interpretation");
+                extractedCommercialItemV3Schema.Description = "Private evidence-backed commercial information and semantic suggestions; never CRM identifiers, assignments, or mutations.";
+                aiJobSchemas["AiJobExtractedCommercialItemV3"] = extractedCommercialItemV3Schema;
+
+                var structuredExtractionV3Schema = ObjectSchema(
+                    new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                    {
+                        ["schemaVersion"] = new OpenApiSchema { Type = JsonSchemaType.Integer, Enum = [JsonValue.Create(3)!] },
+                        ["summary"] = StringSchema(minLength: 1, maxLength: 4_000),
+                        ["keyPoints"] = ArraySchema(StringSchema(minLength: 1, maxLength: 2_000), maxItems: 50),
+                        ["items"] = ArraySchema(new OpenApiSchemaReference("AiJobExtractedCommercialItemV3", document), maxItems: 50),
+                        ["promptVersion"] = StringSchema(minLength: 1, maxLength: 128),
+                        ["provider"] = StringSchema(minLength: 1, maxLength: 128),
+                        ["model"] = StringSchema(minLength: 1, maxLength: 128)
+                    },
+                    "schemaVersion", "summary", "keyPoints", "items", "promptVersion", "provider", "model");
+                structuredExtractionV3Schema.Description = "Version 3 preserves v2 content while adding evidence-backed commercial and temporal interpretation. Values remain private human-review suggestions.";
+                aiJobSchemas["AiJobStructuredExtractionV3"] = structuredExtractionV3Schema;
+
                 var structuredExtractionSchema = new OpenApiSchema
                 {
                     OneOf =
                     [
                         new OpenApiSchemaReference("AiJobStructuredExtractionV1", document),
-                        new OpenApiSchemaReference("AiJobStructuredExtractionV2", document)
+                        new OpenApiSchemaReference("AiJobStructuredExtractionV2", document),
+                        new OpenApiSchemaReference("AiJobStructuredExtractionV3", document)
                     ],
-                    Description = "Versioned extraction schema independent of the enclosing multi-clip result document version. Historical version 1 results remain readable."
+                    Description = "Versioned extraction schema independent of the enclosing multi-clip result document version. Historical versions 1 and 2 remain readable."
                 };
                 aiJobSchemas["AiJobStructuredExtraction"] = structuredExtractionSchema;
                 var completedTranscriptionsSchema = ArraySchema(
@@ -1131,6 +1377,7 @@ app.MapActivitySummaryEndpoints();
 app.MapCommitmentEndpoints();
 app.MapPrivateNoteEndpoints();
 app.MapAiJobEndpoints();
+app.MapAiProposalEndpoints();
 
 if (app.Environment.IsEnvironment("Testing"))
 {

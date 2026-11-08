@@ -50,8 +50,8 @@ The governing product boundaries remain in [SPECS.md](../../SPECS.md), and techn
 ```text
 Completed CRM foundation: MVP-001..009
   -> MVP-009.1 DONE -> MVP-010 DONE (fake-provider jobs)
-      -> MVP-011 DONE (real provider) -> MVP-012 reviewed confirmation
-          -> MVP-012.1 customer resolution and optional creation
+      -> MVP-011 DONE (real provider) -> MVP-012 DONE (editable proposals and human-confirmed CRM writes)
+          -> MVP-012.1 recording-aware proposal dates and Customer resolution/optional creation
   -> MVP-012.2 bounded structured text queries (CRM reads + intent interpretation)
        + MVP-010/011 transcription for real voice queries; no MVP-012.1 dependency
   -> MVP-012.3 progressive Home/dashboard (CRM baseline first)
@@ -127,8 +127,13 @@ identity. Multiple independent audio clips were delivered in MVP-009.1 and
 accepted as `DONE` on 2026-11-01. MVP-010 persistent AI jobs is `DONE` after
 its separate global approval. MVP-011 real-provider integration is `DONE` after
 human approval, automated verification and one isolated fictional-data OpenAI
-functional run. MVP-012 draft confirmation remains planned and is not part of
-MVP-011.
+functional run. MVP-012 is implemented and `DONE` after human approval and final
+automated verification. Its approved semantic extraction v3, deterministic temporal
+projection and confirmation receipt changes remain in the same increment.
+MVP-012.1 remains `PLANNED` and separate: it adds editable recording-date
+defaults and relative-date resolution from per-clip reference timestamps, plus
+private Customer matching/new-Customer drafts with Customer creation only in
+the explicit atomic confirmation transaction.
 
 MVP-009.1 - Multiple Audio Clips is `DONE`; its approved baseline is
 `docs/planning/MVP-009.1-MULTIPLE-AUDIO-CLIPS.md` and its staged authoritative
@@ -145,13 +150,15 @@ historical filename recovery is required.
 MVP-010 is `DONE`: it provides persistent jobs, narrow
 transcription/extraction ports, versioned recoverable results and deterministic
 fake providers without depending on the MVP-011 provider choice. MVP-011 is
-`DONE`; MVP-012 through MVP-012.4 remain `PLANNED`.
+`DONE`; MVP-012 is also `DONE`, while MVP-012.1 through MVP-012.4 remain
+`PLANNED`.
 Owner-private recording jobs require authenticated user ownership; current
 application-only integration credentials cannot access them. MVP-011 adds one
-approved real provider. MVP-012 and MVP-012.1 deliver private, recoverable
-proposals and explicit transactional confirmation for existing and optionally
-new customers. MVP-012.2 queries authorized structured CRM data through a
-bounded intent set; it does not require customer creation by AI. MVP-012.3 may
+approved real provider. MVP-012 delivers private, recoverable proposals and
+explicit transactional confirmation for existing Customers only. MVP-012.1
+is the separate planned increment for resolving unknown/ambiguous Customers
+and optionally creating them. MVP-012.2 queries authorized structured CRM data
+through a bounded intent set; it does not require customer creation by AI. MVP-012.3 may
 deliver a conventional Home/dashboard before full assistant integration.
 MVP-012.4 depends on the recording/upload boundary rather than the entire Home.
 MVP-013 and MVP-014 remain independent CRM-based MVP lines; MVP-015 closes the

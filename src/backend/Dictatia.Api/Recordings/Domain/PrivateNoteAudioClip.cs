@@ -12,7 +12,8 @@ public sealed class PrivateNoteAudioClip
         double durationSeconds,
         string storageKey,
         DateTime createdAtUtc,
-        Guid? id = null)
+        Guid? id = null,
+        DateTimeOffset? recordedAtUtc = null)
     {
         if (privateNoteId == Guid.Empty) throw new ArgumentException("A note reference is required.", nameof(privateNoteId));
         if (string.IsNullOrWhiteSpace(originalFileName) || originalFileName.Length > 255 || originalFileName.Contains('/') || originalFileName.Contains('\\'))
@@ -33,6 +34,7 @@ public sealed class PrivateNoteAudioClip
         DurationSeconds = durationSeconds;
         StorageKey = storageKey;
         CreatedAtUtc = DateTime.SpecifyKind(createdAtUtc, DateTimeKind.Utc);
+        RecordedAtUtc = AcceptRecordedAt(recordedAtUtc, CreatedAtUtc, DurationSeconds);
     }
 
     public Guid Id { get; private set; }
@@ -43,4 +45,20 @@ public sealed class PrivateNoteAudioClip
     public double DurationSeconds { get; private set; }
     public string StorageKey { get; private set; } = null!;
     public DateTime CreatedAtUtc { get; private set; }
+    public DateTimeOffset? RecordedAtUtc { get; private set; }
+
+    private static DateTimeOffset? AcceptRecordedAt(
+        DateTimeOffset? claim,
+        DateTime createdAtUtc,
+        double durationSeconds)
+    {
+        if (claim is null) return null;
+
+        var created = new DateTimeOffset(DateTime.SpecifyKind(createdAtUtc, DateTimeKind.Utc));
+        var recorded = claim.Value.ToUniversalTime();
+        var age = created - recorded;
+        return recorded <= created.AddMinutes(2) && age <= TimeSpan.FromSeconds(durationSeconds + 15 * 60)
+            ? recorded
+            : null;
+    }
 }

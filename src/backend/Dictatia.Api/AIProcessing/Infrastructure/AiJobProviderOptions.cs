@@ -12,7 +12,7 @@ public sealed class AiJobProviderOptions
     public string ExtractionModel { get; set; } = "gpt-6-luna";
     public int TimeoutSeconds { get; set; } = 180;
     public long MaxAudioBytes { get; set; } = 25_000_000;
-    public int MaxOutputTokens { get; set; } = 4_000;
+    public int MaxOutputTokens { get; set; } = 15_000;
 }
 
 public sealed class AiJobProviderOptionsValidator : IValidateOptions<AiJobProviderOptions>
@@ -31,8 +31,8 @@ public sealed class AiJobProviderOptionsValidator : IValidateOptions<AiJobProvid
         if (options.MaxAudioBytes is < 1 or > 25_000_000)
             failures.Add("AIProcessing:Provider:MaxAudioBytes must be between 1 and 25000000.");
 
-        if (options.MaxOutputTokens is < 256 or > 4_000)
-            failures.Add("AIProcessing:Provider:MaxOutputTokens must be between 256 and 4000.");
+        if (options.MaxOutputTokens is < 256 or > 15_000)
+            failures.Add("AIProcessing:Provider:MaxOutputTokens must be between 256 and 15000.");
 
         if (string.Equals(provider, "OpenAI", StringComparison.OrdinalIgnoreCase))
         {

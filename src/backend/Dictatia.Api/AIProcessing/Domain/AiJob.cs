@@ -18,11 +18,17 @@ public static class AiJobFailureCodes
     public const string ProviderAudioLimitExceeded = "provider_audio_limit_exceeded";
     public const string WorkerInterrupted = "worker_interrupted";
     public const string SourceUnavailable = "source_unavailable";
+    public const string SourceDurationExceeded = "ai_job_source_duration_exceeded";
     public const string SourceIncompatible = "source_incompatible";
     public const string OwnerInactive = "owner_inactive";
     public const string PartialResultInvalid = "partial_result_invalid";
     public const string ProviderOutputInvalid = "provider_output_invalid";
     public const string ResultTooLarge = "result_too_large";
+}
+
+public static class AiJobConflictCodes
+{
+    public const string SourceAlreadyProcessing = "ai_job_source_already_processing";
 }
 
 public sealed class AiJob

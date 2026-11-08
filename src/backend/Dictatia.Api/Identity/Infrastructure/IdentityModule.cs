@@ -146,6 +146,7 @@ public static class IdentityModule
         services.AddScoped<Dictatia.Api.Recordings.Application.IPrivateNoteJobSource>(serviceProvider =>
             serviceProvider.GetRequiredService<Dictatia.Api.Recordings.Application.PrivateNoteService>());
         services.AddScoped<Dictatia.Api.AIProcessing.Application.AiJobService>();
+        services.AddScoped<Dictatia.Api.AIProcessing.Application.AiProposalService>();
         services.AddScoped<Dictatia.Api.AIProcessing.Application.AiJobProcessor>();
         services.AddScoped<Dictatia.Api.AIProcessing.Application.AiJobResultValidator>();
         services.AddOptions<Dictatia.Api.AIProcessing.Infrastructure.AiJobProviderOptions>()
@@ -191,8 +192,10 @@ public static class IdentityModule
                     options.MaxTotalTranscriptBytes <= 4_194_304 &&
                     options.MaxExtractionBytes is >= 1 and <= 1_048_576 &&
                     options.MaxPersistedResultBytes is >= 1 and <= 8_388_608 &&
-                    options.MaxPersistedResultBytes >= options.MaxTotalTranscriptBytes + options.MaxExtractionBytes + 4_096,
-                "AI job result byte limits must be positive, bounded, and leave room for the configured transcript and extraction limits.")
+                    options.MaxPersistedResultBytes >= options.MaxTotalTranscriptBytes + options.MaxExtractionBytes + 4_096 &&
+                    double.IsFinite(options.MaxSourceDurationSeconds) &&
+                    options.MaxSourceDurationSeconds is > 0 and <= 3_600,
+                "AI job result byte and source-duration limits must be positive, bounded, and leave room for the configured transcript and extraction limits.")
             .ValidateOnStart();
         services.AddHostedService<Dictatia.Api.AIProcessing.Infrastructure.AiJobBackgroundService>();
         services.AddSingleton<Dictatia.Api.Recordings.Application.IPrivateNoteAudioStorage, Dictatia.Api.Recordings.Application.PrivateNoteAudioStorage>();

@@ -113,6 +113,12 @@ public sealed class AuthRateLimiter(IMemoryCache cache)
             ipLimit: 30,
             identityLimit: 5);
 
+    public RateLimitDecision TryConsumeAiProposalCreation(string remoteIp, string identity) =>
+        TryConsumeWindow("ai-proposal-create", remoteIp, identity, TimeSpan.FromMinutes(1), ipLimit: 30, identityLimit: 10);
+
+    public RateLimitDecision TryConsumeAiProposalConfirmation(string remoteIp, string identity) =>
+        TryConsumeWindow("ai-proposal-confirm", remoteIp, identity, TimeSpan.FromMinutes(1), ipLimit: 30, identityLimit: 5);
+
     private RateLimitDecision TryConsumeWindow(
         string operation,
         string remoteIp,
