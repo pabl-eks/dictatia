@@ -1,7 +1,7 @@
 # Dictatia Roadmap
 
 **Status:** Approved plan, incremental execution
-**Updated:** 2026-11-02
+**Updated:** 2026-11-08
 
 Dictatia is delivered through small vertical slices, normally one focused Codex task and one pull request. Completion of an increment never authorizes the next increment automatically; a human review moves only the next selected item to `READY`.
 
@@ -51,7 +51,7 @@ The governing product boundaries remain in [SPECS.md](../../SPECS.md), and techn
 Completed CRM foundation: MVP-001..009
   -> MVP-009.1 DONE -> MVP-010 DONE (fake-provider jobs)
       -> MVP-011 DONE (real provider) -> MVP-012 DONE (editable proposals and human-confirmed CRM writes)
-          -> MVP-012.1 recording-aware proposal dates and Customer resolution/optional creation
+          -> MVP-012.1 READY (approved plan: recording-aware dates and Customer resolution/creation)
   -> MVP-012.2 bounded structured text queries (CRM reads + intent interpretation)
        + MVP-010/011 transcription for real voice queries; no MVP-012.1 dependency
   -> MVP-012.3 progressive Home/dashboard (CRM baseline first)
@@ -130,10 +130,11 @@ human approval, automated verification and one isolated fictional-data OpenAI
 functional run. MVP-012 is implemented and `DONE` after human approval and final
 automated verification. Its approved semantic extraction v3, deterministic temporal
 projection and confirmation receipt changes remain in the same increment.
-MVP-012.1 remains `PLANNED` and separate: it adds editable recording-date
-defaults and relative-date resolution from per-clip reference timestamps, plus
-private Customer matching/new-Customer drafts with Customer creation only in
-the explicit atomic confirmation transaction.
+MVP-012.1 is `READY` following approval of its detailed plan. It adds editable
+recording-date defaults and relative-date resolution from per-clip reference
+timestamps, private Customer matching/new-Customer drafts and source-of-truth
+preservation for manual choices. Customer creation remains part of the
+explicit atomic confirmation transaction. Implementation has not started.
 
 MVP-009.1 - Multiple Audio Clips is `DONE`; its approved baseline is
 `docs/planning/MVP-009.1-MULTIPLE-AUDIO-CLIPS.md` and its staged authoritative
