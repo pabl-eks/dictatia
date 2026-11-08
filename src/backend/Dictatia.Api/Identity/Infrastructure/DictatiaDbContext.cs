@@ -33,6 +33,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
     public DbSet<PrivateNote> PrivateNotes => Set<PrivateNote>();
     public DbSet<PrivateNoteAudioClip> PrivateNoteAudioClips => Set<PrivateNoteAudioClip>();
     public DbSet<AiJob> AiJobs => Set<AiJob>();
+    public DbSet<AiProposal> AiProposals => Set<AiProposal>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -388,12 +389,15 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 table.HasCheckConstraint("CK_Activities_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
                 table.HasCheckConstraint("CK_Activities_Type", "\"Type\" IN ('VISIT', 'CALL', 'EMAIL', 'MEETING', 'MESSAGE')");
                 table.HasCheckConstraint("CK_Activities_Status", "\"Status\" IN ('PLANNED', 'COMPLETED', 'CANCELLED')");
+                table.HasCheckConstraint("CK_Activities_CreationOrigin", "\"CreationOrigin\" IN ('STANDARD', 'HUMAN_CONFIRMED_AI_PROPOSAL')");
                 table.HasCheckConstraint("CK_Activities_EndsAtAfterStart", "\"EndsAtUtc\" IS NULL OR \"EndsAtUtc\" >= \"StartsAtUtc\"");
             });
             entity.HasKey(activity => activity.Id);
             entity.Property(activity => activity.Title).HasMaxLength(200).IsRequired();
             entity.Property(activity => activity.Type).HasConversion<string>().HasMaxLength(16).IsRequired();
             entity.Property(activity => activity.Status).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(activity => activity.CreationOrigin).HasConversion<string>().HasMaxLength(40)
+                .HasDefaultValue(ActivityCreationOrigin.STANDARD).IsRequired();
             entity.Property(activity => activity.StartsAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(activity => activity.EndsAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(activity => activity.Notes).HasMaxLength(20_000);
@@ -440,12 +444,15 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 table.HasCheckConstraint("CK_Commitments_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
                 table.HasCheckConstraint("CK_Commitments_Category", "\"Category\" IN ('TASK', 'FOLLOW_UP', 'DELIVERABLE', 'OTHER')");
                 table.HasCheckConstraint("CK_Commitments_Status", "\"Status\" IN ('OPEN', 'COMPLETED', 'CANCELLED')");
+                table.HasCheckConstraint("CK_Commitments_CreationOrigin", "\"CreationOrigin\" IN ('STANDARD', 'HUMAN_CONFIRMED_AI_PROPOSAL')");
                 table.HasCheckConstraint("CK_Commitments_ActivityRequiresCustomer", "\"ActivityId\" IS NULL OR \"CustomerId\" IS NOT NULL");
             });
             entity.HasKey(commitment => commitment.Id);
             entity.Property(commitment => commitment.Description).HasMaxLength(2_000).IsRequired();
             entity.Property(commitment => commitment.Category).HasConversion<string>().HasMaxLength(16).IsRequired();
             entity.Property(commitment => commitment.Status).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(commitment => commitment.CreationOrigin).HasConversion<string>().HasMaxLength(40)
+                .HasDefaultValue(CommitmentCreationOrigin.STANDARD).IsRequired();
             entity.Property(commitment => commitment.DueDate).HasColumnType("date");
             entity.Property(commitment => commitment.CreatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(commitment => commitment.UpdatedAtUtc).HasColumnType("timestamp with time zone");
@@ -499,6 +506,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.Property(clip => clip.DurationSeconds).IsRequired();
             entity.Property(clip => clip.StorageKey).HasMaxLength(200).IsRequired();
             entity.Property(clip => clip.CreatedAtUtc).HasColumnType("timestamp with time zone").IsRequired();
+            entity.Property(clip => clip.RecordedAtUtc).HasColumnType("timestamp with time zone");
             entity.HasIndex(clip => clip.StorageKey).IsUnique().HasDatabaseName("UX_PrivateNoteAudioClips_StorageKey");
             entity.HasIndex(clip => new { clip.PrivateNoteId, clip.CreatedAtUtc, clip.Id })
                 .HasDatabaseName("IX_PrivateNoteAudioClips_NoteCreatedId");
@@ -518,7 +526,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 table.HasCheckConstraint("CK_AIJobs_LeaseState", "((\"Status\" = 'PROCESSING' AND \"LeaseOwnerId\" IS NOT NULL AND \"LeaseExpiresAtUtc\" IS NOT NULL) OR (\"Status\" <> 'PROCESSING' AND \"LeaseOwnerId\" IS NULL AND \"LeaseExpiresAtUtc\" IS NULL))");
                 table.HasCheckConstraint("CK_AIJobs_LeaseGeneration", "\"LeaseGeneration\" >= 0");
                 table.HasCheckConstraint("CK_AIJobs_AttemptCounters", "\"ExecutionNumber\" >= 1 AND \"AutomaticAttemptsInExecution\" BETWEEN 0 AND 3 AND \"TotalAutomaticAttempts\" >= \"AutomaticAttemptsInExecution\"");
-                table.HasCheckConstraint("CK_AIJobs_FailureCode", "\"LastFailureCode\" IS NULL OR \"LastFailureCode\" IN ('provider_failure', 'provider_timeout', 'worker_interrupted', 'source_unavailable', 'source_incompatible', 'owner_inactive', 'partial_result_invalid', 'provider_output_invalid', 'result_too_large', 'provider_rate_limited', 'provider_authentication_failed', 'provider_request_rejected', 'provider_audio_limit_exceeded')");
+                table.HasCheckConstraint("CK_AIJobs_FailureCode", "\"LastFailureCode\" IS NULL OR \"LastFailureCode\" IN ('provider_failure', 'provider_timeout', 'worker_interrupted', 'source_unavailable', 'source_incompatible', 'owner_inactive', 'partial_result_invalid', 'provider_output_invalid', 'result_too_large', 'provider_rate_limited', 'provider_authentication_failed', 'provider_request_rejected', 'provider_audio_limit_exceeded', 'ai_job_source_duration_exceeded')");
                 table.HasCheckConstraint("CK_AIJobs_NextAttemptState", "\"NextAttemptAtUtc\" IS NULL OR \"Status\" = 'PENDING'");
                 table.HasCheckConstraint("CK_AIJobs_FailureRecoverability", "\"LastFailureCode\" IS NOT NULL OR \"LastFailureRecoverable\" = FALSE");
             });
@@ -553,6 +561,48 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 .IsUnique();
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(job => job.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<PrivateNote>().WithMany().HasForeignKey(job => job.PrivateNoteId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<AiProposal>(entity =>
+        {
+            entity.ToTable("AIProposals", table =>
+            {
+                table.HasCheckConstraint("CK_AIProposals_State", "\"State\" IN ('DRAFT', 'DISCARDED', 'CONFIRMED')");
+                table.HasCheckConstraint("CK_AIProposals_SchemaVersions", "\"ProposalSchemaVersion\" = 1 AND \"ResultSchemaVersion\" IN (1, 2) AND \"ExtractionSchemaVersion\" IN (1, 2, 3)");
+                table.HasCheckConstraint("CK_AIProposals_CreationIdempotencyMetadata", "((\"CreationIdempotencyKey\" IS NULL AND \"CreationRequestFingerprint\" IS NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NULL) OR (\"CreationIdempotencyKey\" IS NOT NULL AND \"CreationRequestFingerprint\" IS NOT NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NOT NULL))");
+                table.HasCheckConstraint("CK_AIProposals_ConfirmationMetadata", "((\"State\" = 'CONFIRMED' AND \"ConfirmationIdempotencyKey\" IS NOT NULL AND \"ConfirmationRequestFingerprint\" IS NOT NULL AND \"ConfirmationReceiptJson\" IS NOT NULL AND \"ConfirmedAtUtc\" IS NOT NULL AND \"ConfirmedByUserId\" IS NOT NULL) OR (\"State\" <> 'CONFIRMED' AND \"ConfirmationIdempotencyKey\" IS NULL AND \"ConfirmationRequestFingerprint\" IS NULL AND \"ConfirmationReceiptJson\" IS NULL AND \"ConfirmedAtUtc\" IS NULL AND \"ConfirmedByUserId\" IS NULL))");
+                table.HasCheckConstraint("CK_AIProposals_DiscardedState", "((\"State\" = 'DISCARDED' AND \"DiscardedAtUtc\" IS NOT NULL) OR (\"State\" <> 'DISCARDED' AND \"DiscardedAtUtc\" IS NULL))");
+            });
+            entity.HasKey(proposal => proposal.Id);
+            entity.Property(proposal => proposal.OwnerUserId).IsRequired();
+            entity.Property(proposal => proposal.AiJobId).IsRequired();
+            entity.Property(proposal => proposal.ProposalSchemaVersion).HasDefaultValue(AiProposal.CurrentSchemaVersion).IsRequired();
+            entity.Property(proposal => proposal.ResultSchemaVersion).IsRequired();
+            entity.Property(proposal => proposal.ExtractionSchemaVersion).IsRequired();
+            entity.Property(proposal => proposal.SourceItemIdsJson).HasColumnType("jsonb").IsRequired();
+            entity.Property(proposal => proposal.DraftJson).HasColumnType("jsonb").IsRequired();
+            entity.Property(proposal => proposal.State).HasMaxLength(16).IsRequired();
+            entity.Property(proposal => proposal.CreationIdempotencyKey).HasMaxLength(128);
+            entity.Property(proposal => proposal.CreationRequestFingerprint).HasMaxLength(64);
+            entity.Property(proposal => proposal.CreationIdempotencyExpiresAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(proposal => proposal.ConfirmationIdempotencyKey).HasMaxLength(128);
+            entity.Property(proposal => proposal.ConfirmationRequestFingerprint).HasMaxLength(64);
+            entity.Property(proposal => proposal.ConfirmationReceiptJson).HasColumnType("jsonb");
+            entity.Property(proposal => proposal.DiscardedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(proposal => proposal.ConfirmedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(proposal => proposal.CreatedAtUtc).HasColumnType("timestamp with time zone").IsRequired();
+            entity.Property(proposal => proposal.UpdatedAtUtc).HasColumnType("timestamp with time zone").IsRequired();
+            entity.Property(proposal => proposal.ConcurrencyToken).IsConcurrencyToken();
+            entity.HasIndex(proposal => proposal.AiJobId).IsUnique().HasDatabaseName("UX_AIProposals_AiJobId");
+            entity.HasIndex(proposal => new { proposal.OwnerUserId, proposal.State, proposal.UpdatedAtUtc, proposal.Id })
+                .HasDatabaseName("IX_AIProposals_OwnerStateUpdatedId");
+            entity.HasIndex(proposal => new { proposal.OwnerUserId, proposal.CreationIdempotencyKey })
+                .HasDatabaseName("UX_AIProposals_OwnerCreateIdempotency")
+                .HasFilter("\"CreationIdempotencyKey\" IS NOT NULL")
+                .IsUnique();
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(proposal => proposal.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<AiJob>().WithMany().HasForeignKey(proposal => proposal.AiJobId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(proposal => proposal.ConfirmedByUserId).OnDelete(DeleteBehavior.SetNull);
         });
 
         builder.Entity<CustomerDeletionAudit>(entity =>

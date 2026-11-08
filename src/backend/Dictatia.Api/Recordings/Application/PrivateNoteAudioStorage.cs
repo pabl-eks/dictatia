@@ -6,7 +6,11 @@ using Microsoft.Extensions.Options;
 
 namespace Dictatia.Api.Recordings.Application;
 
-public sealed record PrivateNoteAudioUpload(Stream Content, string? DeclaredContentType, string? FileName);
+public sealed record PrivateNoteAudioUpload(
+    Stream Content,
+    string? DeclaredContentType,
+    string? FileName,
+    DateTimeOffset? RecordedAtUtc = null);
 
 public sealed record ValidatedAudio(string ContentType, long ByteLength, double DurationSeconds, string Sha256, string StorageKey);
 

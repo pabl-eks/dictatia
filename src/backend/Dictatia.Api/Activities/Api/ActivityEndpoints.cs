@@ -342,7 +342,8 @@ public static class ActivityEndpoints
     }
 
     private static Activity ToResponse(Dictatia.Api.Activities.Domain.Activity activity, string? responsibleUserDisplayName = null) => new(
-        activity.Id, activity.CustomerId, activity.Title, activity.Type, activity.Status, activity.StartsAtUtc, activity.EndsAtUtc,
+        activity.Id, activity.CustomerId, activity.Title, activity.Type, activity.Status, activity.CreationOrigin,
+        activity.StartsAtUtc, activity.EndsAtUtc,
         activity.Notes, activity.Summary, activity.Location, activity.ResponsibleUserId,
         responsibleUserDisplayName, activity.Contacts.Select(link => link.ContactId).OrderBy(id => id).ToArray(), activity.CreatedAtUtc,
         activity.UpdatedAtUtc, activity.CreatedByUserId, activity.CreatedByIntegrationId,

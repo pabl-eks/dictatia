@@ -166,6 +166,63 @@ public sealed class CommitmentService(
         }
     }
 
+    /// <summary>
+    /// Stages a Commitment for the AI proposal confirmation coordinator inside
+    /// its existing PostgreSQL transaction. The proposal owns idempotency for
+    /// the composite operation; this method reuses Commitment validation and
+    /// domain rules without starting/committing a nested transaction or
+    /// persisting a separate create-operation record.
+    /// </summary>
+    internal async Task<CommitmentCreateResult> CreateForAiProposalAsync(
+        CreateCommitmentCommand request,
+        Guid customerId,
+        Guid activityId,
+        Guid confirmingUserId,
+        CancellationToken cancellationToken)
+    {
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("AI proposal Commitment creation requires the caller's transaction.");
+        if (confirmingUserId == Guid.Empty || customerId == Guid.Empty || activityId == Guid.Empty)
+            return CommitmentCreateResult.Conflict("commitment_reference_not_found");
+
+        var errors = ValidateValues(request.Description, request.Category, request.AssignedUserId,
+            request.DueDate, activityId, customerId);
+        if (errors.Count > 0) return CommitmentCreateResult.Validation(errors);
+
+        var activityCustomerId = await activityReferences.GetCustomerIdAsync(activityId, cancellationToken);
+        if (activityCustomerId is null || activityCustomerId.Value != customerId ||
+            !await customers.CustomerExistsAsync(customerId, cancellationToken))
+            return CommitmentCreateResult.Conflict("commitment_customer_mismatch");
+
+        if (await customers.LockCustomerForContactAsync(customerId, cancellationToken) is null)
+            return CommitmentCreateResult.Conflict("commitment_reference_not_found");
+        if (await LockActiveMemberReferenceAsync(request.AssignedUserId, cancellationToken) is null)
+            return CommitmentCreateResult.Validation(new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["assignedUserId"] = ["The assigned user must be an active member."]
+            });
+
+        Commitment commitment;
+        try
+        {
+            commitment = new Commitment(request.Description!, request.Category, request.AssignedUserId,
+                request.DueDate, activityId, customerId, DateTime.UtcNow, confirmingUserId,
+                integrationId: null,
+                creationOrigin: CommitmentCreationOrigin.HUMAN_CONFIRMED_AI_PROPOSAL);
+        }
+        catch (ArgumentException exception)
+        {
+            return CommitmentCreateResult.Validation(new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["description"] = [exception.Message]
+            });
+        }
+
+        db.Commitments.Add(commitment);
+        await db.SaveChangesAsync(cancellationToken);
+        return CommitmentCreateResult.Success(commitment, replayed: false);
+    }
+
     public async Task<CommitmentListResult> ListAsync(CommitmentListQuery request, CancellationToken cancellationToken)
     {
         var query = db.Commitments.AsNoTracking().AsQueryable();
@@ -238,6 +295,16 @@ public sealed class CommitmentService(
 
     private Task<bool> IsActiveMemberAsync(Guid userId, CancellationToken cancellationToken) =>
         db.Memberships.AsNoTracking().AnyAsync(item => item.InstanceId == Instance.SingletonId && item.UserId == userId && item.IsActive, cancellationToken);
+
+    private Task<Membership?> LockActiveMemberReferenceAsync(Guid userId, CancellationToken cancellationToken) =>
+        db.Memberships.FromSqlInterpolated($"""
+                SELECT * FROM "dictatia"."Memberships"
+                WHERE "InstanceId" = {Instance.SingletonId}
+                  AND "UserId" = {userId}
+                  AND "IsActive" = TRUE
+                FOR SHARE
+                """)
+            .SingleOrDefaultAsync(cancellationToken);
 
     private static Dictionary<string, string[]> ValidateValues(string? description, CommitmentCategory category, Guid assignedUserId,
         DateOnly? dueDate, Guid? activityId, Guid? customerId)

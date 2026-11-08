@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Dictatia.Api.AIProcessing.Application;
 
 public sealed record AiTranscriptionRequest(
@@ -14,14 +16,47 @@ public interface IAiTranscriptionProvider
 }
 
 public sealed record AiExtractionRequest(string Transcript);
-public sealed record AiExtractedCommercialItem(string Kind, string Text, string Evidence, string Certainty, Guid ClipId);
+public sealed record AiExtractedCommercialItem(
+    string Kind,
+    string Text,
+    string Evidence,
+    string Certainty,
+    Guid ClipId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    AiCommercialInterpretation? Interpretation = null);
+
+public sealed record AiCommercialInterpretation(
+    string? ActivityType,
+    string? ActivityStatus,
+    string ActorRole,
+    string ActionIntent,
+    string? CommitmentCategory,
+    string? CommercialSignal,
+    AiTemporalInterpretation? Temporal);
+
+public sealed record AiTemporalInterpretation(
+    string Kind,
+    string Target,
+    string Constraint,
+    string? LocalDate,
+    string? EndLocalDate,
+    int? RelativeOffsetDays,
+    int? RelativeAmount,
+    string? RelativeUnit,
+    string? Weekday,
+    string? WeekdayQualifier,
+    string? LocalTime,
+    string TimeRole,
+    int? RelatedItemIndex,
+    int? CorroboratingDayOfMonth);
 public sealed record AiExtractionOutput(
     string Summary,
     IReadOnlyList<string> KeyPoints,
     IReadOnlyList<AiExtractedCommercialItem> Items,
     string PromptVersion,
     string Provider,
-    string Model);
+    string Model,
+    int ExtractionSchemaVersion = 2);
 
 public sealed class AiProviderException(string failureCode, bool recoverable, Exception? innerException = null)
     : Exception(failureCode, innerException)

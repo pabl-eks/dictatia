@@ -894,7 +894,7 @@ describe('PrivateNotesPage', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save note' }))
 
     await waitFor(() => expect(patchBody).toBeInstanceOf(FormData))
-    expect(JSON.parse(String(patchBody?.get('operations')))).toEqual({ text: 'Multiple audio note', customerId: null, removeClipIds: [`${firstNoteId}-clip-2`] })
+    expect(JSON.parse(String(patchBody?.get('operations')))).toEqual({ text: 'Multiple audio note', customerId: null, removeClipIds: [`${firstNoteId}-clip-2`], recordedAtUtc: [null] })
     expect(patchBody?.getAll('audio')).toHaveLength(1)
     expect(patchHeaders).toMatchObject({ 'X-CSRF-TOKEN': 'csrf-token', 'If-Match': '"note-1"' })
     expect((patchHeaders as Record<string, string>)['Idempotency-Key']).toBeTruthy()

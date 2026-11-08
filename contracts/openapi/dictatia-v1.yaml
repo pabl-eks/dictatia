@@ -1643,8 +1643,11 @@ paths:
         require private-notes.write and an unambiguous user identity.
         Idempotency-Key is scoped to user, operation, optional customer and
         the ordered canonical payload of every clip for seven days; raw audio
-        is never stored in the idempotency record. This is a staged MVP-009.1
-        contract and is not runtime-available yet.
+        is never stored in the idempotency record. Optional recordedAtUtc
+        values are ordered with the repeated audio parts and accepted only
+        when plausible for an in-app capture against server receipt time and
+        measured duration. Imported-file metadata is not treated as capture
+        time; unavailable or implausible timestamps are stored as null.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -1661,6 +1664,8 @@ paths:
               audio:
                 contentType: audio/mpeg, audio/wav, audio/mp4, audio/webm
                 # Repeated audio parts are accepted; audio/webm parameters such as codecs=opus are accepted; .webm and .weba are equivalent filename extensions.
+              recordedAtUtc:
+                contentType: text/plain
       responses:
         '201':
           description: The private note was created.
@@ -1746,8 +1751,7 @@ paths:
       summary: Update owner-private note text, Customer and audio clips
       description: >-
         The existing application/merge-patch+json representation remains
-        available for compatible text and Customer operations. The staged
-        multipart/form-data representation adds or removes clips in the same
+        available for compatible text and Customer operations. The multipart/form-data representation adds or removes clips in the same
         Save operation. Omitted fields are preserved; text null is allowed
         only while audio remains, otherwise the meaningful-content invariant
         returns private_note_empty. customerId may be replaced or cleared.
@@ -1757,7 +1761,9 @@ paths:
         validated before any metadata mutation. Cookie callers require CSRF
         and Bearer callers require private-notes.write plus an unambiguous user
         identity. If-Match and Idempotency-Key are mandatory for multipart
-        Save. This extension is staged and not runtime-available yet.
+        Save. Optional recordedAtUtc values in operations align by index with
+        repeated new audio parts and follow the plausibility rules used by
+        multipart create.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -2097,16 +2103,23 @@ paths:
         Returns a bounded page of jobs
         owned by the active authenticated user, ordered by createdAtUtc
         descending and job UUID descending, including private results after
-        successful processing. App-only integration Bearer credentials cannot
+        successful processing. `privateNoteId` optionally limits results to
+        one owner-private note. App-only integration Bearer credentials cannot
         access private jobs.
       security:
         - cookieAuth: []
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/AiJobPrivateNoteIdFilter'
       responses:
         '200':
           description: A deterministic owner-scoped page of AI jobs.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
           content:
             application/json:
               schema:
@@ -2132,6 +2145,18 @@ paths:
         the clips with the same key conflicts, as does a different note or clip
         selection. Creation is limited to five requests per authenticated user
         and thirty requests per source IP in each one-minute window.
+        A distinct idempotency key may intentionally create a separate job for
+        the same note and ordered clip selection. This supports explicit
+        reprocessing while keeping previous job results and proposals
+        unchanged; retrying the same key replays the original creation. A new
+        request for the same source is rejected with HTTP 409 and code
+        `ai_job_source_already_processing` while another job is pending or
+        processing it.
+        The total duration of all selected clips must be within the configured
+        AI job source-duration limit (600 seconds by default). A selection over
+        this limit is rejected with HTTP 422 and code
+        `ai_job_source_duration_exceeded`; the server checks the limit again
+        before the worker transmits any clip.
         Cookie authentication and X-CSRF-TOKEN are required. App-only
         integration credentials are not supported.
       security:
@@ -2153,6 +2178,10 @@ paths:
               schema:
                 type: string
                 format: uri-reference
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
           content:
             application/json:
               schema:
@@ -2164,6 +2193,10 @@ paths:
               schema:
                 type: string
                 format: uri-reference
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
           content:
             application/json:
               schema:
@@ -2204,6 +2237,11 @@ paths:
       responses:
         '200':
           description: The owner-private AI job.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
           content:
             application/json:
               schema:
@@ -2230,7 +2268,13 @@ paths:
         to the user, this operation and the job for seven days; reusing a key
         with a different expected execution conflicts. Cookie authentication,
         active membership and X-CSRF-TOKEN are required. App-only integration
-        credentials are denied.
+        credentials are denied. The selected source's total duration must be
+        within the configured AI job source-duration limit (600 seconds by
+        default); otherwise the retry is rejected with HTTP 422 and code
+        `ai_job_source_duration_exceeded` without queuing another execution. A
+        retry is rejected with HTTP 409 and code
+        `ai_job_source_already_processing` if another job is already processing
+        the same ordered source.
       security:
         - cookieAuth: []
       parameters:
@@ -2251,6 +2295,10 @@ paths:
               schema:
                 type: string
                 format: uri-reference
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
           content:
             application/json:
               schema:
@@ -2262,6 +2310,10 @@ paths:
               schema:
                 type: string
                 format: uri-reference
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
           content:
             application/json:
               schema:
@@ -2282,6 +2334,326 @@ paths:
           $ref: '#/components/responses/ValidationProblem'
         '429':
           $ref: '#/components/responses/RateLimited'
+
+  /api/v1/ai-jobs/{jobId}/proposal:
+    post:
+      operationId: createAiProposalFromJob
+      tags: [AIProposals]
+      summary: Create or retrieve the owner's proposal for a completed AI Job
+      description: >-
+        Projects the stored completed Job result into one persistent private
+        editable proposal. This operation does not call an AI provider. A
+        unique source-job constraint means repeated requests return the same
+        proposal; a discarded proposal remains discarded until the owner uses
+        the restore operation. The validated IANA time-zone ID is persisted as
+        interpretation context. Owner identity, source note and clip
+        authorization are rechecked server-side. App-only integration
+        credentials are denied.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AiJobId'
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/AiProposalCreateIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiProposalCreateRequest'
+      responses:
+        '201':
+          description: A private proposal was created from the completed job.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiProposal'
+        '200':
+          description: The existing proposal was returned idempotently.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiProposal'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/AiProposalConflict'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/ai-proposals:
+    get:
+      operationId: listAiProposals
+      tags: [AIProposals]
+      summary: List the authenticated owner's private AI proposals
+      description: >-
+        Returns a bounded owner-scoped page ordered by updatedAtUtc descending
+        then proposal UUID descending. App-only integration credentials cannot
+        access proposals. Drafts are never placed in shared server caches.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/AiProposalPrivateNoteIdFilter'
+        - $ref: '#/components/parameters/AiProposalStateFilter'
+      responses:
+        '200':
+          description: A deterministic page of owner-private proposals.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiProposalListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+
+  /api/v1/ai-proposals/{proposalId}:
+    get:
+      operationId: getAiProposal
+      tags: [AIProposals]
+      summary: Get an owner-private AI proposal
+      description: >-
+        Returns the editable draft and source-backed extraction items only to
+        the active owner. Foreign and missing IDs are indistinguishable. The
+        representation is private and is never shared with CRM collaborators.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AiProposalId'
+      responses:
+        '200':
+          description: The owner-private proposal.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiProposal'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateAiProposalDraft
+      tags: [AIProposals]
+      summary: Save editable fields and selections in a private AI proposal
+      description: >-
+        Updates only the draft fields, temporal target/date and selections.
+        Source text, evidence, owner, Job references and proposal state are
+        server-owned. If-Match prevents overwriting a newer draft. This writes
+        no CRM records.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AiProposalId'
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/AiProposalIfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/AiProposalDraftMergePatch'
+      responses:
+        '200':
+          description: The updated proposal draft.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiProposal'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/AiProposalConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+
+  /api/v1/ai-proposals/{proposalId}/confirm:
+    post:
+      operationId: confirmAiProposal
+      tags: [AIProposals]
+      summary: Confirm one saved proposal and atomically create CRM records
+      description: >-
+        Requires a fresh ETag and an Idempotency-Key. The server revalidates
+        owner, membership, Customer/Contact references, active assignees and
+        date fields, then creates one Activity and selected Commitments in a
+        single PostgreSQL transaction with the confirmation receipt. No
+        provider or integration credential can confirm. A repeated key and
+        payload returns the same receipt; a confirmed proposal is terminal.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AiProposalId'
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/AiProposalIfMatch'
+        - $ref: '#/components/parameters/AiProposalConfirmIdempotencyKey'
+      responses:
+        '200':
+          description: The Activity and selected Commitments were created atomically, or the original receipt was replayed idempotently.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiProposalConfirmationReceipt'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/AiProposalConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/ai-proposals/{proposalId}/discard:
+    post:
+      operationId: discardAiProposal
+      tags: [AIProposals]
+      summary: Discard a private AI proposal without CRM writes
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AiProposalId'
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/AiProposalIfMatch'
+      responses:
+        '200':
+          description: The proposal is discarded and can later be restored while its source Job exists.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiProposal'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/AiProposalConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+
+  /api/v1/ai-proposals/{proposalId}/restore:
+    post:
+      operationId: restoreAiProposal
+      tags: [AIProposals]
+      summary: Restore a discarded private proposal without reprocessing
+      description: >-
+        Restores the existing proposal row and draft while its source Job is
+        available. The operation is idempotent, does not call an AI provider
+        and cannot restore a confirmed proposal.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AiProposalId'
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/AiProposalIfMatch'
+      responses:
+        '200':
+          description: The proposal is restored to DRAFT or was already DRAFT.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiProposal'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/AiProposalConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
 
   /api/v1/ai/activity-summary:
     post:
@@ -3324,6 +3696,60 @@ components:
       schema:
         type: string
         format: uuid
+    AiJobPrivateNoteIdFilter:
+      name: privateNoteId
+      in: query
+      required: false
+      description: Optional owner-private filter used by the Private Notes processing view.
+      schema:
+        type: string
+        format: uuid
+    AiProposalId:
+      name: proposalId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    AiProposalPrivateNoteIdFilter:
+      name: privateNoteId
+      in: query
+      required: false
+      schema:
+        type: string
+        format: uuid
+    AiProposalStateFilter:
+      name: state
+      in: query
+      required: false
+      schema:
+        $ref: '#/components/schemas/AiProposalState'
+    AiProposalCreateIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Key scoped to the authenticated owner, proposal.create operation, source Job and time-zone request; retained for seven days.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+    AiProposalConfirmIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Key scoped to the authenticated owner and proposal confirmation; the committed receipt is persisted on the terminal proposal for safe replay.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+    AiProposalIfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: Strong ETag of the current owner-private proposal.
+      schema:
+        type: string
+        minLength: 1
     PrivateNoteIfMatch:
       name: If-Match
       in: header
@@ -3722,6 +4148,20 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+    AiProposalConflict:
+      description: >-
+        The source Job is not completed, the proposal is discarded or terminal,
+        an idempotency key was reused with another payload, or a CRM reference
+        changed while confirming. Stable codes include ai_job_not_completed,
+        ai_job_result_unsupported, proposal_already_confirmed,
+        proposal_discarded, idempotency_conflict, crm_reference_conflict,
+        activity_reference_conflict, commitment_reference_not_found and
+        commitment_customer_mismatch. No private source content or resource
+        identifiers are included in Problem Details.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
     PrivateNoteStorageFailure:
       description: Storage consistency failure (`private_note_storage_failure`). No partial note or audio is exposed, and the caller receives a safe retryable Problem Details response.
       content:
@@ -4024,7 +4464,7 @@ components:
     PrivateNoteAudioClip:
       type: object
       additionalProperties: false
-      required: [id, originalFileName, contentType, byteLength, durationSeconds, createdAtUtc]
+      required: [id, originalFileName, contentType, byteLength, durationSeconds, recordedAtUtc, createdAtUtc]
       properties:
         id:
           type: string
@@ -4047,6 +4487,13 @@ components:
           format: double
           minimum: 0
           maximum: 600
+        recordedAtUtc:
+          type: [string, 'null']
+          format: date-time
+          readOnly: true
+          description: >-
+            Plausible device capture-start timestamp for an in-app recording.
+            Null for imported files, older clips or untrusted/missing timestamps.
         createdAtUtc:
           type: string
           format: date-time
@@ -4144,6 +4591,18 @@ components:
             format: binary
             maxLength: 26214400
           description: Repeated audio parts; each is limited to 25 MiB and 10 minutes, and the final note is limited to 60 aggregate minutes and 200 MiB. Actual container and duration metadata are validated server-side. WebM/Opus accepts .webm and .weba filenames and audio/webm MIME parameters such as codecs=opus.
+        recordedAtUtc:
+          type: array
+          maxItems: 12
+          items:
+            type: [string, 'null']
+            format: date-time
+          description: >-
+            Optional client capture-start timestamps aligned by index with the
+            repeated audio parts. Only in-app MediaRecorder capture supplies a
+            value. The server stores it only when plausible against receipt
+            time and measured duration; otherwise it stores null. File metadata
+            is never used as a recording timestamp.
     AiJobCreateRequest:
       type: object
       additionalProperties: false
@@ -4365,9 +4824,10 @@ components:
       oneOf:
         - $ref: '#/components/schemas/AiJobStructuredExtractionV1'
         - $ref: '#/components/schemas/AiJobStructuredExtractionV2'
+        - $ref: '#/components/schemas/AiJobStructuredExtractionV3'
       description: >-
         Versioned extraction schema independent of the enclosing multi-clip
-        result document version. Historical version 1 results remain readable.
+        result document version. Historical version 1 and 2 results remain readable.
     AiJobStructuredExtractionV1:
       type: object
       additionalProperties: false
@@ -4442,8 +4902,12 @@ components:
       additionalProperties: false
       description: >-
         A private, untrusted commercial detail extracted from one source clip.
-        Evidence is a short verbatim transcript excerpt; certainty describes
-        whether the detail was explicit or uncertain in the conversation.
+        Evidence is a short verbatim transcript excerpt; for activities and
+        temporal references it should retain enough adjacent wording to
+        distinguish the activity date, action owner, time, deadline boundary
+        or approximate period when the transcript states them. The service
+        never treats this wording as a normalized date or CRM assignment.
+        Certainty describes whether the detail was explicit or uncertain.
       required: [kind, text, evidence, certainty, clipId]
       properties:
         kind:
@@ -4463,6 +4927,163 @@ components:
         clipId:
           type: string
           format: uuid
+    AiJobStructuredExtractionV3:
+      type: object
+      additionalProperties: false
+      description: >-
+        Version 3 preserves the v2 summary and key points while adding bounded
+        semantic suggestions and conservative temporal references. All model
+        interpretations are untrusted, private, evidence-backed proposals and
+        never CRM identifiers, assignments or writes.
+      required: [schemaVersion, summary, keyPoints, items, promptVersion, provider, model]
+      properties:
+        schemaVersion:
+          type: integer
+          enum: [3]
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        keyPoints:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            minLength: 1
+            maxLength: 2000
+        items:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/AiJobExtractedCommercialItemV3'
+        promptVersion:
+          type: string
+          minLength: 1
+          maxLength: 128
+        provider:
+          type: string
+          minLength: 1
+          maxLength: 128
+        model:
+          type: string
+          minLength: 1
+          maxLength: 128
+    AiJobExtractedCommercialItemV3:
+      type: object
+      additionalProperties: false
+      description: >-
+        Private evidence-backed commercial information. Interpretation is a
+        suggestion that must be validated against evidence and reviewed by a
+        human. It contains no CRM identity or assignment.
+      required: [kind, text, evidence, certainty, clipId, interpretation]
+      properties:
+        kind:
+          type: string
+          enum: [CUSTOMER_MENTION, CONTACT_MENTION, VISIT_PURPOSE, CUSTOMER_NEED, PRODUCT_MENTION, COMPETITOR_MENTION, ACTIVITY, PENDING_ACTION, COMMITMENT, DATE, FOLLOW_UP, COMMERCIAL_SIGNAL]
+        text:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        evidence:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        certainty:
+          type: string
+          enum: [EXPLICIT, INFERRED, UNCERTAIN]
+        clipId:
+          type: string
+          format: uuid
+        interpretation:
+          oneOf:
+            - $ref: '#/components/schemas/AiJobCommercialInterpretation'
+            - type: 'null'
+    AiJobCommercialInterpretation:
+      type: object
+      additionalProperties: false
+      description: >-
+        Bounded semantic labels derived from the same cited text. Null means
+        that a field does not apply or cannot be determined conservatively.
+      required: [activityType, activityStatus, actorRole, actionIntent, commitmentCategory, commercialSignal, temporal]
+      properties:
+        activityType:
+          type: [string, 'null']
+          enum: [VISIT, CALL, EMAIL, MEETING, MESSAGE, null]
+        activityStatus:
+          type: [string, 'null']
+          enum: [PLANNED, COMPLETED, CANCELLED, null]
+        actorRole:
+          type: string
+          enum: [SELF, TEAM, CUSTOMER, THIRD_PARTY, UNKNOWN, NOT_APPLICABLE]
+        actionIntent:
+          type: string
+          enum: [AGREED, REQUESTED, SUGGESTED, OPPORTUNITY, UNCONFIRMED, NOT_APPLICABLE]
+        commitmentCategory:
+          type: [string, 'null']
+          enum: [TASK, FOLLOW_UP, DELIVERABLE, OTHER, null]
+        commercialSignal:
+          type: [string, 'null']
+          enum: [NEED, PRODUCT, QUANTITY, ISSUE, COMPETITOR, CONDITION, OBJECTION, DECISION, OPPORTUNITY, ESTIMATED_VALUE, CUSTOMER_REQUEST, OTHER, null]
+        temporal:
+          oneOf:
+            - $ref: '#/components/schemas/AiJobTemporalInterpretation'
+            - type: 'null'
+    AiJobTemporalInterpretation:
+      type: object
+      additionalProperties: false
+      description: >-
+        A literal evidence-backed temporal reference. Local dates are returned
+        only for explicit, unambiguous absolute dates; relative expressions
+        retain their offset/weekday and must be resolved against a trusted
+        per-clip recording timestamp in the proposal service.
+      required: [kind, target, constraint, localDate, endLocalDate, relativeOffsetDays, relativeAmount, relativeUnit, weekday, weekdayQualifier, localTime, timeRole, relatedItemIndex, corroboratingDayOfMonth]
+      properties:
+        kind:
+          type: string
+          enum: [ABSOLUTE_DATE, RELATIVE_DAY, RELATIVE_DURATION, WEEKDAY, APPROXIMATE_PERIOD, TIME_OF_DAY, DATE_RANGE]
+        target:
+          type: string
+          enum: [ACTIVITY, COMMITMENT, FOLLOW_UP, UNRESOLVED, NOT_APPLICABLE]
+        constraint:
+          type: string
+          enum: [EXACT, BEFORE, ON_OR_BEFORE, AFTER, ON_OR_AFTER, APPROXIMATE, RANGE, NOT_APPLICABLE]
+        localDate:
+          type: [string, 'null']
+          format: date
+        endLocalDate:
+          type: [string, 'null']
+          format: date
+        relativeOffsetDays:
+          type: [integer, 'null']
+          minimum: -3650
+          maximum: 3650
+        relativeAmount:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 10000
+        relativeUnit:
+          type: [string, 'null']
+          enum: [MINUTE, HOUR, DAY, WEEK, MONTH, null]
+        weekday:
+          type: [string, 'null']
+          enum: [MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY, SATURDAY, SUNDAY, null]
+        weekdayQualifier:
+          type: [string, 'null']
+          enum: [PREVIOUS, THIS, NEXT, UNSPECIFIED, null]
+        localTime:
+          type: [string, 'null']
+          format: time
+        timeRole:
+          type: string
+          enum: [START, END, DEADLINE, UNSPECIFIED, NOT_APPLICABLE]
+        relatedItemIndex:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 49
+        corroboratingDayOfMonth:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 31
     AiJobListResponse:
       type: object
       additionalProperties: false
@@ -4485,6 +5106,457 @@ components:
           type: integer
           format: int32
           minimum: 0
+    AiProposalState:
+      type: string
+      enum: [DRAFT, DISCARDED, CONFIRMED]
+    AiProposalTemporalStatus:
+      type: string
+      enum: [UNRESOLVED, PROPOSED, USER_CONFIRMED]
+    AiProposalTemporalTarget:
+      type: string
+      enum: [ACTIVITY, COMMITMENT]
+    AiProposalTemporalBasis:
+      type: [string, 'null']
+      enum: [EXPLICIT_ABSOLUTE, SAME_SENTENCE_YEAR_INHERITED, CAPTURE_TIMESTAMP_RELATIVE, CAPTURE_TIMESTAMP_RELATIVE_DURATION, CAPTURE_TIMESTAMP_WEEKDAY, EXPLICIT_TIME, EXPLICIT_RANGE, null]
+    AiProposalTemporalInterpretation:
+      type: string
+      enum: [EXACT, BEFORE, ON_OR_BEFORE, AFTER, ON_OR_AFTER, APPROXIMATE_PERIOD, UNRESOLVED, TIME_OF_DAY, DATE_RANGE]
+    AiProposalCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [timeZoneId]
+      properties:
+        timeZoneId:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: IANA time-zone identifier used to interpret and display local temporal suggestions.
+    AiProposalSourceItem:
+      type: object
+      additionalProperties: false
+      required: [itemId, kind, text, evidence, certainty, clipId, interpretation]
+      properties:
+        itemId:
+          type: string
+          format: uuid
+          description: Stable proposal-local item identifier; not a CRM identifier.
+        kind:
+          type: string
+          enum: [CUSTOMER_MENTION, CONTACT_MENTION, VISIT_PURPOSE, CUSTOMER_NEED, PRODUCT_MENTION, COMPETITOR_MENTION, ACTIVITY, PENDING_ACTION, COMMITMENT, DATE, FOLLOW_UP, COMMERCIAL_SIGNAL]
+        text:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        evidence:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        certainty:
+          type: string
+          enum: [EXPLICIT, INFERRED, UNCERTAIN]
+        clipId:
+          type: string
+          format: uuid
+        interpretation:
+          oneOf:
+            - $ref: '#/components/schemas/AiJobCommercialInterpretation'
+            - type: 'null'
+    AiProposalTemporalSuggestion:
+      type: object
+      additionalProperties: false
+      required: [sourceItemId, target, targetItemId, originalText, evidence, certainty, clipId, proposedDateLocal, interpretation, boundaryDateLocal, resolutionBasis, status, temporalKind, constraint, timeRole, relativeAmount, relativeUnit, weekday, weekdayQualifier, proposedLocalTime, confirmedDateLocal, confirmedLocalTime]
+      properties:
+        sourceItemId:
+          type: string
+          format: uuid
+        target:
+          oneOf:
+            - $ref: '#/components/schemas/AiProposalTemporalTarget'
+            - type: 'null'
+        targetItemId:
+          type: [string, 'null']
+          format: uuid
+          description: Proposal-local Commitment item ID when target is COMMITMENT; never a CRM ID.
+        originalText:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        evidence:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        certainty:
+          type: string
+          enum: [EXPLICIT, INFERRED, UNCERTAIN]
+        clipId:
+          type: string
+          format: uuid
+        proposedDateLocal:
+          type: [string, 'null']
+          format: date
+          description: Exact date written to a target field when safely resolved. For BEFORE, this is the last safe date before the boundary. Approximate periods never populate this field.
+        interpretation:
+          $ref: '#/components/schemas/AiProposalTemporalInterpretation'
+        boundaryDateLocal:
+          type: [string, 'null']
+          format: date
+          description: Original exclusive or inclusive deadline boundary when interpretation is BEFORE or ON_OR_BEFORE.
+        resolutionBasis:
+          $ref: '#/components/schemas/AiProposalTemporalBasis'
+        status:
+          $ref: '#/components/schemas/AiProposalTemporalStatus'
+        temporalKind:
+          type: [string, 'null']
+          enum: [ABSOLUTE_DATE, RELATIVE_DAY, RELATIVE_DURATION, WEEKDAY, APPROXIMATE_PERIOD, TIME_OF_DAY, DATE_RANGE, null]
+        constraint:
+          type: [string, 'null']
+          enum: [EXACT, BEFORE, ON_OR_BEFORE, AFTER, ON_OR_AFTER, APPROXIMATE, RANGE, NOT_APPLICABLE, null]
+        timeRole:
+          type: [string, 'null']
+          enum: [START, END, DEADLINE, UNSPECIFIED, NOT_APPLICABLE, null]
+        relativeAmount:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 10000
+        relativeUnit:
+          type: [string, 'null']
+          enum: [MINUTE, HOUR, DAY, WEEK, MONTH, null]
+        weekday:
+          type: [string, 'null']
+          enum: [MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY, SATURDAY, SUNDAY, null]
+        weekdayQualifier:
+          type: [string, 'null']
+          enum: [PREVIOUS, THIS, NEXT, UNSPECIFIED, null]
+        proposedLocalTime:
+          type: [string, 'null']
+          format: time
+          description: Editable time proposal for an Activity; confirmed separately by the human review action.
+        confirmedDateLocal:
+          type: [string, 'null']
+          format: date
+          description: User-confirmed local date written to the selected CRM target; null for unresolved or unselected items.
+        confirmedLocalTime:
+          type: [string, 'null']
+          format: time
+          description: User-confirmed local time written to the Activity; null unless the user confirmed an extracted time.
+    AiProposalTemporalMapping:
+      type: object
+      additionalProperties: false
+      required: [sourceItemId, target, targetItemId]
+      properties:
+        sourceItemId:
+          type: string
+          format: uuid
+        target:
+          oneOf:
+            - $ref: '#/components/schemas/AiProposalTemporalTarget'
+            - type: 'null'
+        targetItemId:
+          type: [string, 'null']
+          format: uuid
+          description: Proposal-local Commitment item ID; null when target is ACTIVITY.
+    AiProposalActivityDraft:
+      type: object
+      additionalProperties: false
+      required: [customerId, title, type, status, activityDateLocal, activityTimeLocal, activityEndTimeLocal, notes, summary, location, responsibleUserId, contactIds]
+      properties:
+        customerId:
+          type: [string, 'null']
+          format: uuid
+        title:
+          type: string
+          maxLength: 200
+        type:
+          oneOf:
+            - $ref: '#/components/schemas/ActivityType'
+            - type: 'null'
+        status:
+          oneOf:
+            - $ref: '#/components/schemas/ActivityStatus'
+            - type: 'null'
+        activityDateLocal:
+          type: [string, 'null']
+          format: date
+        activityTimeLocal:
+          type: [string, 'null']
+          format: time
+          description: Required before confirmation because the CRM Activity stores a UTC instant.
+        activityEndTimeLocal:
+          type: [string, 'null']
+          format: time
+          description: Optional local end time; converted using the same time zone and date as the Activity start.
+        notes:
+          type: [string, 'null']
+          maxLength: 20000
+        summary:
+          type: [string, 'null']
+          maxLength: 2000
+        location:
+          type: [string, 'null']
+          maxLength: 500
+        responsibleUserId:
+          type: [string, 'null']
+          format: uuid
+        contactIds:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+    AiProposalCommitmentDraft:
+      type: object
+      additionalProperties: false
+      required: [itemId, sourceItemId, selected, description, category, assignedUserId, dueDate]
+      properties:
+        itemId:
+          type: string
+          format: uuid
+        sourceItemId:
+          type: string
+          format: uuid
+        selected:
+          type: boolean
+        description:
+          type: string
+          maxLength: 2000
+        category:
+          $ref: '#/components/schemas/CommitmentCategory'
+        assignedUserId:
+          type: [string, 'null']
+          format: uuid
+        dueDate:
+          type: [string, 'null']
+          format: date
+    AiProposalDraft:
+      type: object
+      additionalProperties: false
+      required: [timeZoneId, activity, commitments, temporalSuggestions]
+      properties:
+        timeZoneId:
+          type: string
+          minLength: 1
+          maxLength: 100
+        activity:
+          $ref: '#/components/schemas/AiProposalActivityDraft'
+        commitments:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/AiProposalCommitmentDraft'
+        temporalSuggestions:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/AiProposalTemporalSuggestion'
+    AiProposalActivityDraftPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        customerId:
+          type: [string, 'null']
+          format: uuid
+        title:
+          type: string
+          maxLength: 200
+        type:
+          oneOf:
+            - $ref: '#/components/schemas/ActivityType'
+            - type: 'null'
+        status:
+          oneOf:
+            - $ref: '#/components/schemas/ActivityStatus'
+            - type: 'null'
+        activityDateLocal:
+          type: [string, 'null']
+          format: date
+        activityTimeLocal:
+          type: [string, 'null']
+          format: time
+        activityEndTimeLocal:
+          type: [string, 'null']
+          format: time
+        notes:
+          type: [string, 'null']
+          maxLength: 20000
+        summary:
+          type: [string, 'null']
+          maxLength: 2000
+        location:
+          type: [string, 'null']
+          maxLength: 500
+        responsibleUserId:
+          type: [string, 'null']
+          format: uuid
+        contactIds:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+    AiProposalDraftMergePatch:
+      type: object
+      additionalProperties: false
+      description: RFC 7396 merge patch. Source items/evidence, owner, Job reference, state and confirmation receipt are read-only.
+      properties:
+        timeZoneId:
+          type: string
+          minLength: 1
+          maxLength: 100
+        activity:
+          $ref: '#/components/schemas/AiProposalActivityDraftPatch'
+        commitments:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/AiProposalCommitmentDraft'
+        temporalMappings:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/AiProposalTemporalMapping'
+    AiProposalConfirmationReceipt:
+      type: object
+      additionalProperties: false
+      required: [activityId, commitmentIds, confirmedAtUtc, confirmedByUserId, confirmedTemporalValues]
+      properties:
+        activityId:
+          type: string
+          format: uuid
+        commitmentIds:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            format: uuid
+        confirmedAtUtc:
+          type: string
+          format: date-time
+        confirmedByUserId:
+          type: string
+          format: uuid
+        confirmedTemporalValues:
+          oneOf:
+            - type: array
+              maxItems: 50
+              items:
+                $ref: '#/components/schemas/AiProposalConfirmedTemporalValue'
+            - type: 'null'
+          description: Private review receipt of final human-confirmed local dates/times; source item IDs remain owner-private.
+    AiProposalConfirmedTemporalValue:
+      type: object
+      additionalProperties: false
+      required: [sourceItemId, target, confirmedDateLocal, confirmedLocalTime]
+      properties:
+        sourceItemId:
+          type: string
+          format: uuid
+          description: Proposal-local temporal item identifier; never exposed on shared CRM records.
+        target:
+          type: string
+          enum: [ACTIVITY, COMMITMENT]
+        confirmedDateLocal:
+          type: [string, 'null']
+          format: date
+        confirmedLocalTime:
+          type: [string, 'null']
+          format: time
+    AiProposal:
+      type: object
+      additionalProperties: false
+      required: [id, aiJobId, privateNoteId, proposalSchemaVersion, resultSchemaVersion, extractionSchemaVersion, state, createdAtUtc, updatedAtUtc, discardedAtUtc, confirmedAtUtc, confirmedByUserId, sourceItems, draft, receipt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        aiJobId:
+          type: string
+          format: uuid
+        privateNoteId:
+          type: string
+          format: uuid
+        proposalSchemaVersion:
+          type: integer
+          enum: [1]
+        resultSchemaVersion:
+          type: integer
+          enum: [1, 2]
+        extractionSchemaVersion:
+          type: integer
+          enum: [1, 2]
+        state:
+          $ref: '#/components/schemas/AiProposalState'
+        createdAtUtc:
+          type: string
+          format: date-time
+        updatedAtUtc:
+          type: string
+          format: date-time
+        discardedAtUtc:
+          type: [string, 'null']
+          format: date-time
+        confirmedAtUtc:
+          type: [string, 'null']
+          format: date-time
+        confirmedByUserId:
+          type: [string, 'null']
+          format: uuid
+        sourceItems:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/AiProposalSourceItem'
+        draft:
+          $ref: '#/components/schemas/AiProposalDraft'
+        receipt:
+          oneOf:
+            - $ref: '#/components/schemas/AiProposalConfirmationReceipt'
+            - type: 'null'
+    AiProposalListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AiProposalListItem'
+        page:
+          type: integer
+          format: int32
+          minimum: 1
+        pageSize:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          format: int32
+          minimum: 0
+    AiProposalListItem:
+      type: object
+      additionalProperties: false
+      required: [id, aiJobId, privateNoteId, state, summary, updatedAtUtc]
+      properties:
+        id:
+          type: string
+          format: uuid
+        aiJobId:
+          type: string
+          format: uuid
+        privateNoteId:
+          type: string
+          format: uuid
+        state:
+          $ref: '#/components/schemas/AiProposalState'
+        summary:
+          type: string
+          maxLength: 4000
+        updatedAtUtc:
+          type: string
+          format: date-time
     PrivateNoteAudioUploadRequest:
       type: object
       additionalProperties: false
@@ -4495,6 +5567,10 @@ components:
           format: binary
           maxLength: 26214400
           description: Maximum 25 MiB (26,214,400 bytes); actual container and duration metadata are validated server-side, up to 10 minutes. WebM/Opus accepts .webm and .weba filenames and audio/webm MIME parameters such as codecs=opus. Audio replacement is not supported.
+        recordedAtUtc:
+          type: [string, 'null']
+          format: date-time
+          description: Optional client capture timestamp for an in-app recording only. The server may discard implausible values. Imported uploads should omit it.
     PrivateNoteMergePatch:
       type: object
       additionalProperties: false
@@ -4530,6 +5606,13 @@ components:
             type: string
             format: uuid
           description: Explicit existing clip IDs to remove. Empty removes nothing; duplicate IDs are invalid.
+        recordedAtUtc:
+          type: array
+          maxItems: 12
+          items:
+            type: [string, 'null']
+            format: date-time
+          description: Optional capture-start timestamps aligned by index with repeated new audio parts. Omit for file uploads and older clients.
     PrivateNoteMultipartSaveRequest:
       type: object
       additionalProperties: false
@@ -4552,6 +5635,11 @@ components:
     CommitmentStatus:
       type: string
       enum: [OPEN, COMPLETED, CANCELLED]
+    CreationOrigin:
+      type: string
+      enum: [STANDARD, HUMAN_CONFIRMED_AI_PROPOSAL]
+      readOnly: true
+      description: Non-sensitive creation path only; contains no private proposal or AI Job identifier.
     Commitment:
       type: object
       additionalProperties: false
@@ -4560,6 +5648,7 @@ components:
         - description
         - category
         - status
+        - creationOrigin
         - assignedUserId
         - assignedUserDisplayName
         - dueDate
@@ -4584,6 +5673,9 @@ components:
           $ref: '#/components/schemas/CommitmentCategory'
         status:
           $ref: '#/components/schemas/CommitmentStatus'
+        creationOrigin:
+          $ref: '#/components/schemas/CreationOrigin'
+          readOnly: true
         assignedUserId:
           type: string
           format: uuid
@@ -4745,6 +5837,7 @@ components:
         - title
         - type
         - status
+        - creationOrigin
         - startsAtUtc
         - endsAtUtc
         - notes
@@ -4776,6 +5869,9 @@ components:
           $ref: '#/components/schemas/ActivityType'
         status:
           $ref: '#/components/schemas/ActivityStatus'
+        creationOrigin:
+          $ref: '#/components/schemas/CreationOrigin'
+          readOnly: true
         startsAtUtc:
           type: string
           format: date-time

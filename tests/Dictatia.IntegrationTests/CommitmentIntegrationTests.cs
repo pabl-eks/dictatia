@@ -379,7 +379,6 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
         var second = new Customer("Legacy second", null, null, "ES", null, null, null, null, null, null, now, userId, null);
         var activity = new Activity(first.Id, ActivityType.VISIT, ActivityStatus.PLANNED, now, null, null, null, null, null, now, userId, null);
         db.Customers.AddRange(first, second);
-        db.Activities.Add(activity);
         await db.SaveChangesAsync();
 
         await using (var connection = new NpgsqlConnection(postgres.Container.GetConnectionString()))
@@ -387,6 +386,11 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
             command.CommandText = """
+                INSERT INTO "dictatia"."Activities"
+                    ("Id", "CustomerId", "Title", "Type", "Status", "StartsAtUtc", "EndsAtUtc", "Notes", "Summary", "Location", "ResponsibleUserId",
+                     "CreatedAtUtc", "UpdatedAtUtc", "CreatedByUserId", "CreatedByIntegrationId", "UpdatedByUserId", "UpdatedByIntegrationId", "ConcurrencyToken")
+                VALUES (@activityId, @activityCustomerId, @activityTitle, 'VISIT', 'PLANNED', @now, NULL, NULL, NULL, NULL, NULL,
+                        @now, @now, @userId, NULL, @userId, NULL, @activityToken);
                 INSERT INTO "dictatia"."Commitments"
                     ("Id", "Description", "Category", "Status", "AssignedUserId", "DueDate", "ActivityId", "CustomerId",
                      "CreatedAtUtc", "UpdatedAtUtc", "CreatedByUserId", "CreatedByIntegrationId", "UpdatedByUserId",
@@ -395,10 +399,13 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
                         @now, @now, @userId, NULL, @userId, NULL, @token)
                 """;
             command.Parameters.AddWithValue("id", Guid.NewGuid());
-            command.Parameters.AddWithValue("userId", userId);
             command.Parameters.AddWithValue("activityId", activity.Id);
+            command.Parameters.AddWithValue("activityCustomerId", first.Id);
+            command.Parameters.AddWithValue("activityTitle", activity.Title);
+            command.Parameters.AddWithValue("userId", userId);
             command.Parameters.AddWithValue("customerId", second.Id);
             command.Parameters.AddWithValue("now", now);
+            command.Parameters.AddWithValue("activityToken", activity.ConcurrencyToken);
             command.Parameters.AddWithValue("token", Guid.NewGuid());
             await command.ExecuteNonQueryAsync();
         }

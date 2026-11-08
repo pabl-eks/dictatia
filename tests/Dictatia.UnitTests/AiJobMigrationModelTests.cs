@@ -14,6 +14,9 @@ public sealed class AiJobMigrationModelTests
     private const string WorkerMigrationId = "20261101205213_AiJobWorkerAndResult";
     private const string RetryMigrationId = "20261102155000_AiJobRetriesAndExecutionTracking";
     private const string ProviderFailureCodesMigrationId = "20261103120000_AiJobProviderFailureCodes";
+    private const string EditableAiProposalsMigrationId = "20261105120000_EditableAiProposals";
+    private const string ExtractionSchemaV3MigrationId = "20261107120000_ExtractionSchemaV3";
+    private const string SourceDurationFailureCodeMigrationId = "20261107130000_AiJobSourceDurationFailureCode";
 
     [Fact]
     public void Migration_is_discovered_and_its_target_matches_the_snapshot_and_current_model()
@@ -29,9 +32,12 @@ public sealed class AiJobMigrationModelTests
         Assert.Contains(WorkerMigrationId, db.Database.GetMigrations());
         Assert.Contains(RetryMigrationId, db.Database.GetMigrations());
         Assert.Contains(ProviderFailureCodesMigrationId, db.Database.GetMigrations());
+        Assert.Contains(EditableAiProposalsMigrationId, db.Database.GetMigrations());
+        Assert.Contains(ExtractionSchemaV3MigrationId, db.Database.GetMigrations());
+        Assert.Contains(SourceDurationFailureCodeMigrationId, db.Database.GetMigrations());
 
         var migrationsAssembly = db.GetService<IMigrationsAssembly>();
-        var migrationType = migrationsAssembly.Migrations[ProviderFailureCodesMigrationId];
+        var migrationType = migrationsAssembly.Migrations[SourceDurationFailureCodeMigrationId];
         var migration = (Migration)Activator.CreateInstance(migrationType)!;
         var initializer = db.GetService<IModelRuntimeInitializer>();
         var snapshotModel = initializer.Initialize(migrationsAssembly.ModelSnapshot!.Model, designTime: true).GetRelationalModel();
@@ -41,7 +47,30 @@ public sealed class AiJobMigrationModelTests
 
         Assert.Empty(differ.GetDifferences(snapshotModel, migrationTargetModel));
         Assert.Empty(differ.GetDifferences(snapshotModel, currentModel));
-        Assert.Contains(migrationTargetModel.Tables, table => table.Name == "AIJobs" && table.Schema == "dictatia");
+        Assert.Contains(migrationTargetModel.Tables, table => table.Name == "AIProposals" && table.Schema == "dictatia");
+        Assert.Contains(migrationTargetModel.Tables.Single(table => table.Name == "Activities" && table.Schema == "dictatia").Columns,
+            column => column.Name == "CreationOrigin");
+    }
+
+    [Fact]
+    public void Extraction_v3_migration_only_expands_the_proposal_extraction_version_constraint()
+    {
+        var options = new DbContextOptionsBuilder<DictatiaDbContext>()
+            .UseNpgsql("Host=localhost;Database=none;Username=x;Password=x")
+            .Options;
+        using var db = new DictatiaDbContext(options);
+        var migration = (Migration)Activator.CreateInstance(
+            db.GetService<IMigrationsAssembly>().Migrations[ExtractionSchemaV3MigrationId])!;
+
+        Assert.Equal(2, migration.UpOperations.Count);
+        Assert.Single(migration.UpOperations.OfType<DropCheckConstraintOperation>(), operation =>
+            operation.Name == "CK_AIProposals_SchemaVersions" && operation.Table == "AIProposals" && operation.Schema == "dictatia");
+        Assert.Single(migration.UpOperations.OfType<AddCheckConstraintOperation>(), operation =>
+            operation.Name == "CK_AIProposals_SchemaVersions" && operation.Table == "AIProposals" && operation.Schema == "dictatia" &&
+            operation.Sql.Contains("IN (1, 2, 3)", StringComparison.Ordinal));
+        Assert.Equal(2, migration.DownOperations.Count);
+        Assert.Single(migration.DownOperations.OfType<AddCheckConstraintOperation>(), operation =>
+            operation.Name == "CK_AIProposals_SchemaVersions" && operation.Sql.Contains("IN (1, 2)", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -59,6 +88,24 @@ public sealed class AiJobMigrationModelTests
         Assert.Single(migration.UpOperations.OfType<AddCheckConstraintOperation>(), operation =>
             operation.Name == "CK_AIJobs_FailureCode" && operation.Table == "AIJobs" && operation.Schema == "dictatia");
         Assert.Equal(2, migration.UpOperations.Count);
+    }
+
+    [Fact]
+    public void Source_duration_failure_code_migration_only_expands_the_ai_job_failure_constraint()
+    {
+        var options = new DbContextOptionsBuilder<DictatiaDbContext>()
+            .UseNpgsql("Host=localhost;Database=none;Username=x;Password=x")
+            .Options;
+        using var db = new DictatiaDbContext(options);
+        var migration = (Migration)Activator.CreateInstance(
+            db.GetService<IMigrationsAssembly>().Migrations[SourceDurationFailureCodeMigrationId])!;
+
+        Assert.Equal(2, migration.UpOperations.Count);
+        Assert.Single(migration.UpOperations.OfType<DropCheckConstraintOperation>(), operation =>
+            operation.Name == "CK_AIJobs_FailureCode" && operation.Table == "AIJobs" && operation.Schema == "dictatia");
+        Assert.Single(migration.UpOperations.OfType<AddCheckConstraintOperation>(), operation =>
+            operation.Name == "CK_AIJobs_FailureCode" && operation.Table == "AIJobs" && operation.Schema == "dictatia" &&
+            operation.Sql.Contains("ai_job_source_duration_exceeded", StringComparison.Ordinal));
     }
 
     [Fact]

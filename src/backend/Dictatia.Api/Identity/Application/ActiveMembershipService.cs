@@ -18,6 +18,17 @@ public sealed class ActiveMembershipService(DictatiaDbContext db)
                 cancellationToken);
     }
 
+    /// <summary>Holds an active membership row stable through a caller-owned transaction.</summary>
+    public Task<Membership?> LockForUserAsync(Guid userId, CancellationToken cancellationToken) =>
+        db.Memberships.FromSqlInterpolated($"""
+                SELECT * FROM "dictatia"."Memberships"
+                WHERE "InstanceId" = {Instance.SingletonId}
+                  AND "UserId" = {userId}
+                  AND "IsActive" = TRUE
+                FOR SHARE
+                """)
+            .SingleOrDefaultAsync(cancellationToken);
+
     public static bool TryGetUserId(ClaimsPrincipal principal, out Guid userId)
     {
         return Guid.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out userId);

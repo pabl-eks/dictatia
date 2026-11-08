@@ -15,6 +15,12 @@ public enum CommitmentStatus
     CANCELLED
 }
 
+public enum CommitmentCreationOrigin
+{
+    STANDARD,
+    HUMAN_CONFIRMED_AI_PROPOSAL
+}
+
 /// <summary>
 /// A shared, manually maintained commitment. Relationships are immutable after
 /// creation and terminal states cannot be edited or reopened.
@@ -33,7 +39,8 @@ public sealed class Commitment
         DateTime nowUtc,
         Guid? userId,
         Guid? integrationId,
-        Guid? id = null)
+        Guid? id = null,
+        CommitmentCreationOrigin creationOrigin = CommitmentCreationOrigin.STANDARD)
     {
         Id = id ?? Guid.NewGuid();
         Description = NormalizeDescription(description);
@@ -44,6 +51,7 @@ public sealed class Commitment
         CustomerId = OptionalIdentifier(customerId, nameof(customerId));
         Status = CommitmentStatus.OPEN;
         CreatedAtUtc = UpdatedAtUtc = ToUtc(nowUtc);
+        CreationOrigin = RequireCreationOrigin(creationOrigin);
         SetActor(userId, integrationId);
         CreatedByUserId = UpdatedByUserId = userId;
         CreatedByIntegrationId = UpdatedByIntegrationId = integrationId;
@@ -64,6 +72,7 @@ public sealed class Commitment
     public Guid? CreatedByIntegrationId { get; private set; }
     public Guid? UpdatedByUserId { get; private set; }
     public Guid? UpdatedByIntegrationId { get; private set; }
+    public CommitmentCreationOrigin CreationOrigin { get; private set; } = CommitmentCreationOrigin.STANDARD;
     public Guid ConcurrencyToken { get; private set; }
 
     public void ApplyUpdate(
@@ -102,6 +111,9 @@ public sealed class Commitment
     }
 
     private static CommitmentCategory RequireCategory(CommitmentCategory value) =>
+        Enum.IsDefined(value) ? value : throw new ArgumentOutOfRangeException(nameof(value));
+
+    private static CommitmentCreationOrigin RequireCreationOrigin(CommitmentCreationOrigin value) =>
         Enum.IsDefined(value) ? value : throw new ArgumentOutOfRangeException(nameof(value));
 
     private static Guid RequireIdentifier(Guid value, string name) =>

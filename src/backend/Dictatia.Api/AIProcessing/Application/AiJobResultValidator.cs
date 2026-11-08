@@ -10,16 +10,6 @@ namespace Dictatia.Api.AIProcessing.Application;
 public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> options)
 {
     private const int ResultDocumentSchemaVersion = 2;
-    private const int CurrentExtractionSchemaVersion = 2;
-    private static readonly HashSet<string> ExtractedItemKinds = new(StringComparer.Ordinal)
-    {
-        "CUSTOMER_MENTION", "CONTACT_MENTION", "VISIT_PURPOSE", "CUSTOMER_NEED", "PRODUCT_MENTION",
-        "COMPETITOR_MENTION", "ACTIVITY", "PENDING_ACTION", "COMMITMENT", "DATE", "FOLLOW_UP"
-    };
-    private static readonly HashSet<string> ExtractionCertainties = new(StringComparer.Ordinal)
-    {
-        "EXPLICIT", "UNCERTAIN"
-    };
 
     private static readonly JsonSerializerOptions ResultJsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -131,7 +121,7 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
         AiExtractionOutput? output,
         out AiJobMultiClipResult? completed,
         out string? serialized) =>
-        TryComplete(current, lease, output, out completed, out serialized, out _);
+        TryComplete(current, lease, output, out completed, out serialized, out _, out _);
 
     public bool TryComplete(
         AiJobMultiClipResult current,
@@ -139,33 +129,66 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
         AiExtractionOutput? output,
         out AiJobMultiClipResult? completed,
         out string? serialized,
-        out string? failureCode)
+        out string? failureCode) =>
+        TryComplete(current, lease, output, out completed, out serialized, out failureCode, out _);
+
+    public bool TryComplete(
+        AiJobMultiClipResult current,
+        AiJobLease lease,
+        AiExtractionOutput? output,
+        out AiJobMultiClipResult? completed,
+        out string? serialized,
+        out string? failureCode,
+        out string? validationFailureReason)
     {
         completed = null;
         serialized = null;
         failureCode = AiJobFailureCodes.ProviderOutputInvalid;
+        validationFailureReason = null;
         var items = output?.Items;
-        if (!IsValidPartial(current, lease, requireTranscription: true) ||
-            current.Transcriptions.Count != lease.OrderedClipIds.Count ||
-            output is null || string.IsNullOrWhiteSpace(output.Summary) || output.Summary.Length > 4_000 ||
-            output.KeyPoints is null || output.KeyPoints.Count > 50 ||
-            output.KeyPoints.Any(point => string.IsNullOrWhiteSpace(point) || point.Length > 2_000) ||
-            items is null || items.Count > 50 || items.Any(item => !IsValidExtractedItem(item, current.Transcriptions)) ||
-            !IsValidProviderMetadata(output.PromptVersion) ||
-            !IsValidProviderMetadata(output.Provider) || !IsValidProviderMetadata(output.Model))
+        if (!IsValidPartial(current, lease, requireTranscription: true))
+        {
+            validationFailureReason = "partial_result_invalid";
             return false;
+        }
+        if (current.Transcriptions.Count != lease.OrderedClipIds.Count)
+        {
+            validationFailureReason = "transcription_count_mismatch";
+            return false;
+        }
+        if (output is null || string.IsNullOrWhiteSpace(output.Summary) || output.Summary.Length > 4_000 ||
+            output.KeyPoints is null || output.KeyPoints.Count > 50 ||
+            output.KeyPoints.Any(point => string.IsNullOrWhiteSpace(point) || point.Length > 2_000))
+        {
+            validationFailureReason = "extraction_fields_invalid";
+            return false;
+        }
+        items = AiExtractionSchemaValidator.NormalizeOptionalV3Semantics(output.ExtractionSchemaVersion, items);
+        if (!AiExtractionSchemaValidator.IsValidItems(
+                output.ExtractionSchemaVersion, items, current.Transcriptions, out validationFailureReason))
+            return false;
+        if (!IsValidProviderMetadata(output.PromptVersion) ||
+            !IsValidProviderMetadata(output.Provider) || !IsValidProviderMetadata(output.Model))
+        {
+            validationFailureReason = "provider_metadata_invalid";
+            return false;
+        }
 
+        var persistedItems = output.ExtractionSchemaVersion == 3
+            ? items!.Select(item => item with { Interpretation = item.Interpretation ?? NoSemanticInterpretation() }).ToArray()
+            : items!.ToArray();
         var extraction = new AiJobStructuredExtraction(
-            CurrentExtractionSchemaVersion,
+            output.ExtractionSchemaVersion,
             output.Summary,
             output.KeyPoints.ToArray(),
-            items.ToArray(),
+            persistedItems,
             output.PromptVersion,
             output.Provider,
             output.Model);
         if (Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(extraction, ResultJsonOptions)) > limits.MaxExtractionBytes)
         {
             failureCode = AiJobFailureCodes.ResultTooLarge;
+            validationFailureReason = "extraction_json_exceeds_limit";
             return false;
         }
 
@@ -173,11 +196,13 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
         if (!TrySerializeWithinLimit(candidate, out serialized))
         {
             failureCode = AiJobFailureCodes.ResultTooLarge;
+            validationFailureReason = "persisted_result_exceeds_limit";
             return false;
         }
 
         completed = candidate;
         failureCode = null;
+        validationFailureReason = null;
         return true;
     }
 
@@ -227,17 +252,7 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
     private static bool IsValidProviderMetadata(string? value) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= 128 && Encoding.UTF8.GetByteCount(value) <= 512;
 
-    private static bool IsValidExtractedItem(
-        AiExtractedCommercialItem? item,
-        IReadOnlyList<AiJobClipTranscript> transcriptions)
-    {
-        if (item is null || !ExtractedItemKinds.Contains(item.Kind) ||
-            !ExtractionCertainties.Contains(item.Certainty) || item.ClipId == Guid.Empty ||
-            string.IsNullOrWhiteSpace(item.Text) || item.Text.Length > 2_000 ||
-            string.IsNullOrWhiteSpace(item.Evidence) || item.Evidence.Length > 1_000)
-            return false;
+    private static AiCommercialInterpretation NoSemanticInterpretation() => new(
+        null, null, "NOT_APPLICABLE", "NOT_APPLICABLE", null, null, null);
 
-        var source = transcriptions.SingleOrDefault(transcription => transcription.ClipId == item.ClipId);
-        return source is not null && source.Transcript.Contains(item.Evidence, StringComparison.Ordinal);
-    }
 }

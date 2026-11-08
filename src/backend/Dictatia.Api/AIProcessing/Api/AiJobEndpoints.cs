@@ -76,6 +76,7 @@ public static class AiJobEndpoints
         if (!TryParseListQuery(context, out var query, out var errors)) return await Validation(context, errors);
 
         var result = await service.ListAsync(ownerUserId.Value, query, cancellationToken);
+        context.Response.Headers.CacheControl = "no-store";
         return Results.Ok(new AiJobListResponse(result.Items.Select(ToResponse).ToArray(), result.Page, result.PageSize, result.Total));
     }
 
@@ -138,13 +139,21 @@ public static class AiJobEndpoints
             var status = result.ConflictCode switch
             {
                 "not_found" => StatusCodes.Status404NotFound,
-                "idempotency_conflict" => StatusCodes.Status409Conflict,
+                "idempotency_conflict" or AiJobConflictCodes.SourceAlreadyProcessing => StatusCodes.Status409Conflict,
+                AiJobFailureCodes.SourceDurationExceeded => StatusCodes.Status422UnprocessableEntity,
                 _ => StatusCodes.Status422UnprocessableEntity
             };
-            return await Problem(context, status, status == StatusCodes.Status404NotFound ? "Resource Not Found" : "Request Conflict", result.ConflictCode);
+            var title = status switch
+            {
+                StatusCodes.Status404NotFound => "Resource Not Found",
+                StatusCodes.Status422UnprocessableEntity => "Validation Failed",
+                _ => "Request Conflict"
+            };
+            return await Problem(context, status, title, result.ConflictCode);
         }
 
         var response = ToResponse(result.Job!);
+        context.Response.Headers.CacheControl = "no-store";
         var location = $"/api/v1/ai-jobs/{response.Id:D}";
         context.Response.Headers.Location = location;
         return result.Replayed ? Results.Ok(response) : Results.Accepted(location, response);
@@ -160,9 +169,9 @@ public static class AiJobEndpoints
         var ownerUserId = await AuthorizeAsync(context, authentication, cancellationToken);
         if (ownerUserId is null) return Results.Empty;
         var job = await service.GetAsync(ownerUserId.Value, jobId, cancellationToken);
-        return job is null
-            ? await Problem(context, StatusCodes.Status404NotFound, "Resource Not Found", "not_found")
-            : Results.Ok(ToResponse(job));
+        if (job is null) return await Problem(context, StatusCodes.Status404NotFound, "Resource Not Found", "not_found");
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Ok(ToResponse(job));
     }
 
     private static async Task<IResult> Retry(
@@ -217,7 +226,7 @@ public static class AiJobEndpoints
             {
                 "not_found" => StatusCodes.Status404NotFound,
                 "owner_inactive" => StatusCodes.Status401Unauthorized,
-                "validation_error" => StatusCodes.Status422UnprocessableEntity,
+                "validation_error" or AiJobFailureCodes.SourceDurationExceeded => StatusCodes.Status422UnprocessableEntity,
                 _ => StatusCodes.Status409Conflict
             };
             var title = status switch
@@ -232,6 +241,7 @@ public static class AiJobEndpoints
 
         var response = ToResponse(result.Job!);
         context.Response.Headers.Location = $"/api/v1/ai-jobs/{response.Id:D}";
+        context.Response.Headers.CacheControl = "no-store";
         return result.Replayed ? Results.Ok(response) : Results.Accepted(context.Response.Headers.Location, response);
     }
 
@@ -298,7 +308,14 @@ public static class AiJobEndpoints
         errors = new(StringComparer.Ordinal);
         var page = ParsePositive(context.Request.Query["page"].ToString(), 1, 10_000, errors, "page");
         var pageSize = ParsePositive(context.Request.Query["pageSize"].ToString(), 25, 100, errors, "pageSize");
-        query = new AiJobListQuery(page, pageSize);
+        Guid? privateNoteId = null;
+        var noteText = context.Request.Query["privateNoteId"].ToString();
+        if (!string.IsNullOrWhiteSpace(noteText))
+        {
+            if (Guid.TryParse(noteText, out var parsed)) privateNoteId = parsed;
+            else errors["privateNoteId"] = ["privateNoteId must be a valid UUID."];
+        }
+        query = new AiJobListQuery(page, pageSize, privateNoteId);
         return errors.Count == 0;
     }
 

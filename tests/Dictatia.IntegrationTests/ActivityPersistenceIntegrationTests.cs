@@ -1,8 +1,10 @@
 using Dictatia.Api.Activities.Domain;
+using Dictatia.Api.Commitments.Domain;
 using Dictatia.Api.Contacts.Domain;
 using Dictatia.Api.Customers.Domain;
 using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Identity.Infrastructure;
+using Dictatia.Api.Recordings.Domain;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -274,6 +276,57 @@ public sealed class ActivityPersistenceIntegrationTests(IdentityPostgresFixture 
         Assert.True(await verifyContext.Contacts.AnyAsync(item => item.Id == contact.Id && item.CustomerId == customer.Id));
         Assert.Empty(await verifyContext.Activities.ToListAsync());
         Assert.Empty(await verifyContext.ActivityContacts.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Mvp012_migration_preserves_existing_crm_rows_with_standard_origin_and_null_capture_time()
+    {
+        await postgres.ResetAsync();
+        await using var db = CreateContext();
+        var migrator = db.Database.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261103120000_AiJobProviderFailureCodes");
+        var (userId, customer, _) = await SeedCustomerAndContactAsync(db, "mvp012-migration@example.com");
+        var now = DateTime.UtcNow;
+        var activityId = Guid.NewGuid();
+        var commitmentId = Guid.NewGuid();
+        var note = new PrivateNote(userId, "Fictional legacy note", null, now);
+        db.PrivateNotes.Add(note);
+        await db.SaveChangesAsync();
+
+        await using (var connection = new NpgsqlConnection(postgres.Container.GetConnectionString()))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO "dictatia"."Activities"
+                    ("Id", "CustomerId", "Title", "Type", "Status", "StartsAtUtc", "EndsAtUtc", "Notes", "Summary", "Location", "ResponsibleUserId", "CreatedAtUtc", "UpdatedAtUtc", "CreatedByUserId", "CreatedByIntegrationId", "UpdatedByUserId", "UpdatedByIntegrationId", "ConcurrencyToken")
+                VALUES (@activityId, @customerId, 'Legacy visit', 'VISIT', 'COMPLETED', @now, NULL, NULL, NULL, NULL, NULL, @now, @now, @userId, NULL, @userId, NULL, @activityToken);
+                INSERT INTO "dictatia"."Commitments"
+                    ("Id", "Description", "Category", "Status", "AssignedUserId", "DueDate", "ActivityId", "CustomerId", "CreatedAtUtc", "UpdatedAtUtc", "CreatedByUserId", "CreatedByIntegrationId", "UpdatedByUserId", "UpdatedByIntegrationId", "ConcurrencyToken")
+                VALUES (@commitmentId, 'Legacy task', 'TASK', 'OPEN', @userId, NULL, @activityId, @customerId, @now, @now, @userId, NULL, @userId, NULL, @commitmentToken);
+                INSERT INTO "dictatia"."PrivateNoteAudioClips"
+                    ("Id", "PrivateNoteId", "OriginalFileName", "ContentType", "ByteLength", "DurationSeconds", "StorageKey", "CreatedAtUtc")
+                VALUES (@clipId, @noteId, 'legacy.wav', 'audio/wav', 1, 1, @storageKey, @now);
+                """;
+            command.Parameters.AddWithValue("activityId", activityId);
+            command.Parameters.AddWithValue("commitmentId", commitmentId);
+            command.Parameters.AddWithValue("clipId", Guid.NewGuid());
+            command.Parameters.AddWithValue("noteId", note.Id);
+            command.Parameters.AddWithValue("customerId", customer.Id);
+            command.Parameters.AddWithValue("userId", userId);
+            command.Parameters.AddWithValue("now", now);
+            command.Parameters.AddWithValue("activityToken", Guid.NewGuid());
+            command.Parameters.AddWithValue("commitmentToken", Guid.NewGuid());
+            command.Parameters.AddWithValue("storageKey", "mvp012-legacy-migration.wav");
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await migrator.MigrateAsync();
+
+        await using var verify = CreateContext();
+        Assert.Equal(ActivityCreationOrigin.STANDARD, await verify.Activities.Where(item => item.Id == activityId).Select(item => item.CreationOrigin).SingleAsync());
+        Assert.Equal(CommitmentCreationOrigin.STANDARD, await verify.Commitments.Where(item => item.Id == commitmentId).Select(item => item.CreationOrigin).SingleAsync());
+        Assert.Null(await verify.PrivateNoteAudioClips.Where(item => item.PrivateNoteId == note.Id).Select(item => item.RecordedAtUtc).SingleAsync());
     }
 
     [Fact]

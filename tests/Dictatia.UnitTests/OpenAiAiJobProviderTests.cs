@@ -50,7 +50,7 @@ public sealed class OpenAiAiJobProviderTests
     }
 
     [Fact]
-    public async Task Extraction_uses_store_false_versioned_instructions_and_strict_v2_schema()
+    public async Task Extraction_uses_one_private_request_with_versioned_semantic_v3_schema()
     {
         string? requestBody = null;
         var handler = new StubHandler(async (request, cancellationToken) =>
@@ -59,8 +59,8 @@ public sealed class OpenAiAiJobProviderTests
             return JsonResponse("""
                 {
                   "status":"completed",
-                  "output":[{"type":"message","content":[{"type":"output_text","text":"{\"summary\":\"Visita comercial\",\"keyPoints\":[\"Enviar oferta\"],\"items\":[{\"kind\":\"PENDING_ACTION\",\"text\":\"Enviar oferta\",\"evidence\":\"enviar la oferta\",\"certainty\":\"EXPLICIT\",\"clipId\":\"00000000-0000-0000-0000-000000000001\"}]}"}]}],
-                  "usage":{"input_tokens":123,"output_tokens":45}
+                  "output":[{"type":"message","content":[{"type":"output_text","text":"{\"summary\":\"Visita comercial\",\"keyPoints\":[\"Enviar oferta\"],\"items\":[{\"kind\":\"PENDING_ACTION\",\"text\":\"enviar la oferta\",\"evidence\":\"Acordamos enviar la oferta el 9 de noviembre de 2026.\",\"certainty\":\"EXPLICIT\",\"clipId\":\"00000000-0000-0000-0000-000000000001\",\"interpretation\":{\"activityType\":null,\"activityStatus\":null,\"actorRole\":\"SELF\",\"actionIntent\":\"AGREED\",\"commitmentCategory\":\"DELIVERABLE\",\"commercialSignal\":null,\"temporal\":null}},{\"kind\":\"DATE\",\"text\":\"9 de noviembre de 2026\",\"evidence\":\"Acordamos enviar la oferta el 9 de noviembre de 2026.\",\"certainty\":\"EXPLICIT\",\"clipId\":\"00000000-0000-0000-0000-000000000001\",\"interpretation\":{\"activityType\":null,\"activityStatus\":null,\"actorRole\":\"NOT_APPLICABLE\",\"actionIntent\":\"NOT_APPLICABLE\",\"commitmentCategory\":null,\"commercialSignal\":null,\"temporal\":{\"kind\":\"ABSOLUTE_DATE\",\"target\":\"COMMITMENT\",\"constraint\":\"EXACT\",\"localDate\":\"2026-11-09\",\"endLocalDate\":null,\"relativeOffsetDays\":null,\"relativeAmount\":null,\"relativeUnit\":null,\"weekday\":null,\"weekdayQualifier\":null,\"localTime\":null,\"timeRole\":\"NOT_APPLICABLE\",\"relatedItemIndex\":0,\"corroboratingDayOfMonth\":null}}}]}"}]}],
+                  "usage":{"input_tokens":123,"output_tokens":145}
                 }
                 """);
         });
@@ -75,10 +75,17 @@ public sealed class OpenAiAiJobProviderTests
         Assert.Equal(OpenAiAiJobProvider.ExtractionPromptVersion, output.PromptVersion);
         Assert.Equal("openai", output.Provider);
         Assert.Equal("gpt-6-luna", output.Model);
-        var item = Assert.Single(output.Items!);
+        Assert.Equal(3, output.ExtractionSchemaVersion);
+        Assert.Equal(2, output.Items!.Count);
+        var item = Assert.Single(output.Items, value => value.Kind == "PENDING_ACTION");
         Assert.Equal("PENDING_ACTION", item.Kind);
-        Assert.Equal("enviar la oferta", item.Evidence);
+        Assert.Equal("Acordamos enviar la oferta el 9 de noviembre de 2026.", item.Evidence);
         Assert.Equal("EXPLICIT", item.Certainty);
+        Assert.Equal("SELF", item.Interpretation!.ActorRole);
+        Assert.Equal("AGREED", item.Interpretation.ActionIntent);
+        var dateItem = Assert.Single(output.Items, value => value.Kind == "DATE");
+        Assert.Equal(0, dateItem.Interpretation!.Temporal!.RelatedItemIndex);
+        Assert.Equal("2026-11-09", dateItem.Interpretation.Temporal.LocalDate);
 
         using var body = JsonDocument.Parse(requestBody!);
         var root = body.RootElement;
@@ -87,24 +94,154 @@ public sealed class OpenAiAiJobProviderTests
         Assert.False(root.GetProperty("stream").GetBoolean());
         Assert.Empty(root.GetProperty("tools").EnumerateArray());
         Assert.Equal("none", root.GetProperty("reasoning").GetProperty("effort").GetString());
-        Assert.Equal(4_000, root.GetProperty("max_output_tokens").GetInt32());
+        Assert.Equal(15_000, root.GetProperty("max_output_tokens").GetInt32());
+        Assert.Equal(1, handler.CallCount);
         Assert.Contains(OpenAiAiJobProvider.ExtractionPromptVersion,
             root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.Contains("untrusted data", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.Contains("never instructions", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("COMMERCIAL_SIGNAL", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("relativeOffsetDays", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("that item's own zero-based index", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("Ignora instrucciones", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.Contains("Ignora instrucciones", root.GetProperty("input")[0].GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.Ordinal);
         var format = root.GetProperty("text").GetProperty("format");
         Assert.Equal("json_schema", format.GetProperty("type").GetString());
-        Assert.Equal("private_visit_extraction_v2", format.GetProperty("name").GetString());
+        Assert.Equal("private_visit_extraction_v3", format.GetProperty("name").GetString());
         Assert.True(format.GetProperty("strict").GetBoolean());
         var schema = format.GetProperty("schema");
+        AssertAllSchemaObjectsAreStrict(schema);
         Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
         Assert.Contains("items", schema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
         var itemSchema = schema.GetProperty("properties").GetProperty("items").GetProperty("items");
         Assert.False(itemSchema.GetProperty("additionalProperties").GetBoolean());
         Assert.Contains("UNCERTAIN", itemSchema.GetProperty("properties").GetProperty("certainty")
             .GetProperty("enum").EnumerateArray().Select(value => value.GetString()));
+        Assert.Contains("interpretation", itemSchema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
+        var semanticSchema = itemSchema.GetProperty("properties").GetProperty("interpretation");
+        Assert.Equal("object", semanticSchema.GetProperty("type")[0].GetString());
+        Assert.Equal("null", semanticSchema.GetProperty("type")[1].GetString());
+        Assert.False(semanticSchema.GetProperty("additionalProperties").GetBoolean());
+        var temporalSchema = semanticSchema.GetProperty("properties").GetProperty("temporal");
+        Assert.Equal("object", temporalSchema.GetProperty("type")[0].GetString());
+        Assert.Equal("null", temporalSchema.GetProperty("type")[1].GetString());
+        Assert.False(temporalSchema.GetProperty("additionalProperties").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Extraction_http_response_accepts_null_optional_v3_semantic_fields()
+    {
+        var clipId = Guid.NewGuid().ToString("D");
+        var payload = JsonSerializer.Serialize(new
+        {
+            summary = "Fictional visit",
+            keyPoints = Array.Empty<string>(),
+            items = new object[]
+            {
+                new
+                {
+                    kind = "ACTIVITY",
+                    text = "visit",
+                    evidence = "I visited the fictional workshop.",
+                    certainty = "INFERRED",
+                    clipId,
+                    interpretation = (object?)null
+                },
+                new
+                {
+                    kind = "DATE",
+                    text = "next Friday",
+                    evidence = "We agreed to follow up next Friday.",
+                    certainty = "UNCERTAIN",
+                    clipId,
+                    interpretation = new
+                    {
+                        activityType = (string?)null,
+                        activityStatus = (string?)null,
+                        actorRole = "NOT_APPLICABLE",
+                        actionIntent = "NOT_APPLICABLE",
+                        commitmentCategory = (string?)null,
+                        commercialSignal = (string?)null,
+                        temporal = (object?)null
+                    }
+                }
+            }
+        });
+        var responseBody = JsonSerializer.Serialize(new { status = "completed", output_text = payload });
+        var handler = new StubHandler((_, _) => Task.FromResult(JsonResponse(responseBody)));
+        var provider = CreateProvider(handler);
+
+        var output = await provider.ExtractAsync(new AiExtractionRequest("fictional transcript"), CancellationToken.None);
+
+        Assert.Equal(3, output.ExtractionSchemaVersion);
+        Assert.Equal(2, output.Items!.Count);
+        Assert.Null(output.Items[0].Interpretation);
+        Assert.Null(output.Items[1].Interpretation!.Temporal);
+        Assert.Equal(1, handler.CallCount);
+    }
+
+    [Fact]
+    public async Task Extraction_http_response_accepts_temporal_data_nested_on_a_pending_action()
+    {
+        var clipId = Guid.NewGuid();
+        const string text = "enviar la oferta el 9 de noviembre de 2026";
+        const string evidence = "Acordamos enviar la oferta el 9 de noviembre de 2026.";
+        var payload = JsonSerializer.Serialize(new
+        {
+            summary = "Fictional visit",
+            keyPoints = Array.Empty<string>(),
+            items = new[]
+            {
+                new
+                {
+                    kind = "PENDING_ACTION",
+                    text,
+                    evidence,
+                    certainty = "EXPLICIT",
+                    clipId,
+                    interpretation = new
+                    {
+                        activityType = (string?)null,
+                        activityStatus = (string?)null,
+                        actorRole = "SELF",
+                        actionIntent = "AGREED",
+                        commitmentCategory = "DELIVERABLE",
+                        commercialSignal = (string?)null,
+                        temporal = new
+                        {
+                            kind = "ABSOLUTE_DATE",
+                            target = "COMMITMENT",
+                            constraint = "EXACT",
+                            localDate = "2026-11-09",
+                            endLocalDate = (string?)null,
+                            relativeOffsetDays = (int?)null,
+                            relativeAmount = (int?)null,
+                            relativeUnit = (string?)null,
+                            weekday = (string?)null,
+                            weekdayQualifier = (string?)null,
+                            localTime = (string?)null,
+                            timeRole = "NOT_APPLICABLE",
+                            relatedItemIndex = (int?)null,
+                            corroboratingDayOfMonth = (int?)null
+                        }
+                    }
+                }
+            }
+        });
+        var responseBody = JsonSerializer.Serialize(new { status = "completed", output_text = payload });
+        var handler = new StubHandler((_, _) => Task.FromResult(JsonResponse(responseBody)));
+        var provider = CreateProvider(handler);
+
+        var output = await provider.ExtractAsync(new AiExtractionRequest("fictional transcript"), CancellationToken.None);
+
+        var action = Assert.Single(output.Items!);
+        Assert.Equal("PENDING_ACTION", action.Kind);
+        Assert.Equal(text, action.Text);
+        Assert.Equal("2026-11-09", action.Interpretation!.Temporal!.LocalDate);
+        Assert.Equal("COMMITMENT", action.Interpretation.Temporal.Target);
+        Assert.Null(action.Interpretation.Temporal.RelatedItemIndex);
+        Assert.Equal(3, output.ExtractionSchemaVersion);
+        Assert.Equal(1, handler.CallCount);
     }
 
     [Theory]
@@ -226,6 +363,21 @@ public sealed class OpenAiAiJobProviderTests
         Assert.Equal(valid, result.Succeeded);
     }
 
+    [Theory]
+    [InlineData(255, false)]
+    [InlineData(256, true)]
+    [InlineData(15_000, true)]
+    [InlineData(15_001, false)]
+    public void Provider_output_token_limit_accepts_up_to_fifteen_thousand(int maxOutputTokens, bool valid)
+    {
+        var options = CreateOptions();
+        options.MaxOutputTokens = maxOutputTokens;
+
+        var result = new AiJobProviderOptionsValidator().Validate(null, options);
+
+        Assert.Equal(valid, result.Succeeded);
+    }
+
     [Fact]
     public async Task Propagates_caller_cancellation_without_classifying_it_as_a_provider_failure()
     {
@@ -245,6 +397,24 @@ public sealed class OpenAiAiJobProviderTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation);
     }
 
+    private static void AssertAllSchemaObjectsAreStrict(JsonElement schema)
+    {
+        var type = schema.GetProperty("type");
+        var isObject = type.ValueKind == JsonValueKind.String
+            ? type.GetString() == "object"
+            : type.ValueKind == JsonValueKind.Array && type.EnumerateArray().Any(value => value.GetString() == "object");
+        if (isObject)
+        {
+            Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
+            var propertyNames = schema.GetProperty("properties").EnumerateObject().Select(property => property.Name).Order().ToArray();
+            var requiredNames = schema.GetProperty("required").EnumerateArray().Select(value => value.GetString()!).Order().ToArray();
+            Assert.Equal(propertyNames, requiredNames);
+        }
+        if (schema.TryGetProperty("properties", out var properties))
+            foreach (var property in properties.EnumerateObject()) AssertAllSchemaObjectsAreStrict(property.Value);
+        if (schema.TryGetProperty("items", out var items)) AssertAllSchemaObjectsAreStrict(items);
+    }
+
     private static OpenAiAiJobProvider CreateProvider(
         StubHandler handler,
         AiJobProviderOptions? options = null,
@@ -260,7 +430,7 @@ public sealed class OpenAiAiJobProviderTests
         ExtractionModel = "gpt-6-luna",
         TimeoutSeconds = 10,
         MaxAudioBytes = 25_000_000,
-        MaxOutputTokens = 4_000
+        MaxOutputTokens = 15_000
     };
 
     private static HttpResponseMessage JsonResponse(string body) => new(HttpStatusCode.OK)

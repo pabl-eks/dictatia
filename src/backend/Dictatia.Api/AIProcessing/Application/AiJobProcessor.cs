@@ -21,6 +21,7 @@ public sealed class AiJobProcessor(
     IAiExtractionProvider extractionProvider,
     AiJobResultValidator resultValidator,
     IOptions<AiJobWorkerOptions> options,
+    IOptions<AiJobResultLimitsOptions> resultLimits,
     ILogger<AiJobProcessor> logger)
 {
     private static readonly JsonSerializerOptions TranscriptJsonOptions = new(JsonSerializerDefaults.Web)
@@ -180,6 +181,7 @@ public sealed class AiJobProcessor(
             await FailAsync(lease, AiJobFailureCodes.SourceUnavailable, recoverable: false, cancellationToken);
             return;
         }
+        if (!await EnsureSourceDurationWithinLimitAsync(lease, cancellationToken)) return;
 
         var currentJob = await LoadCurrentJobAsync(lease, cancellationToken);
         if (currentJob is null) return;
@@ -212,6 +214,7 @@ public sealed class AiJobProcessor(
                 await FailAsync(lease, AiJobFailureCodes.OwnerInactive, recoverable: false, cancellationToken);
                 return;
             }
+            if (!await EnsureSourceDurationWithinLimitAsync(lease, cancellationToken)) return;
 
             var sourceClip = await privateNoteJobSource.OpenJobClipAsync(
                 lease.OwnerUserId, lease.PrivateNoteId, clipId, cancellationToken);
@@ -239,12 +242,7 @@ public sealed class AiJobProcessor(
                 await FailAsync(lease, AiJobFailureCodes.OwnerInactive, recoverable: false, cancellationToken);
                 return;
             }
-            if (!await privateNoteJobSource.IsJobSourceAvailableAsync(
-                    lease.OwnerUserId, lease.PrivateNoteId, [clipId], cancellationToken))
-            {
-                await FailAsync(lease, AiJobFailureCodes.SourceUnavailable, recoverable: false, cancellationToken);
-                return;
-            }
+            if (!await EnsureSourceDurationWithinLimitAsync(lease, cancellationToken)) return;
 
             AiTranscriptionOutput transcription;
             try
@@ -354,9 +352,13 @@ public sealed class AiJobProcessor(
             return;
         }
 
-        if (!resultValidator.TryComplete(progress, lease, extraction, out _, out var completedJson, out var extractionFailureCode))
+        if (!resultValidator.TryComplete(
+                progress, lease, extraction, out _, out var completedJson,
+                out var extractionFailureCode, out var validationFailureReason))
         {
-            logger.LogWarning("AI job extraction output rejected. FailureType=Validation");
+            logger.LogWarning(
+                "AI job extraction output rejected. FailureType=Validation ValidationReason={ValidationReason}",
+                validationFailureReason ?? "unknown");
             await FailAsync(lease, extractionFailureCode!, recoverable: false, cancellationToken);
             return;
         }
@@ -430,6 +432,30 @@ public sealed class AiJobProcessor(
     {
         if (json is null) return resultValidator.CreateEmptyPartial(lease);
         return resultValidator.TryReadPartial(json, lease, out var progress) ? progress : null;
+    }
+
+    private async Task<bool> EnsureSourceDurationWithinLimitAsync(
+        AiJobLease lease,
+        CancellationToken cancellationToken)
+    {
+        var totalDurationSeconds = await privateNoteJobSource.GetJobSourceDurationSecondsAsync(
+            lease.OwnerUserId, lease.PrivateNoteId, lease.OrderedClipIds, cancellationToken);
+        if (totalDurationSeconds is null)
+        {
+            await FailAsync(lease, AiJobFailureCodes.SourceUnavailable, recoverable: false, cancellationToken);
+            return false;
+        }
+
+        if (!double.IsFinite(totalDurationSeconds.Value) || totalDurationSeconds.Value <= 0 ||
+            totalDurationSeconds.Value > resultLimits.Value.MaxSourceDurationSeconds + 0.001)
+        {
+            logger.LogWarning("AI job source duration exceeded its configured limit. FailureCode={FailureCode}",
+                AiJobFailureCodes.SourceDurationExceeded);
+            await FailAsync(lease, AiJobFailureCodes.SourceDurationExceeded, recoverable: false, cancellationToken);
+            return false;
+        }
+
+        return true;
     }
 
     private Task<AiJob?> LoadCurrentJobAsync(AiJobLease lease, CancellationToken cancellationToken) =>

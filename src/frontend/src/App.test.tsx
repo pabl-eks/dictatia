@@ -633,14 +633,15 @@ describe('App', () => {
     render(<App />)
 
     const dialog = await screen.findByRole('dialog', { name: 'New customer' })
-    await within(dialog).getByRole('button', { name: 'Cancel' }).click()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
 
     await waitFor(() => expect(window.location.pathname).toBe('/customers'))
     expect(screen.queryByRole('dialog', { name: 'New customer' })).not.toBeInTheDocument()
 
-    await screen.getByRole('button', { name: 'New customer' }).click()
+    fireEvent.click(screen.getByRole('button', { name: 'New customer' }))
+    await waitFor(() => expect(window.location.pathname).toBe('/customers/new'))
     const reopenedDialog = await screen.findByRole('dialog', { name: 'New customer' })
-    await within(reopenedDialog).getByRole('button', { name: 'Close form' }).click()
+    fireEvent.click(within(reopenedDialog).getByRole('button', { name: 'Close form' }))
     await waitFor(() => expect(window.location.pathname).toBe('/customers'))
     expect(screen.queryByRole('dialog', { name: 'New customer' })).not.toBeInTheDocument()
   })
@@ -3148,6 +3149,7 @@ describe('App', () => {
     window.history.replaceState({}, '', `/customers/${customerId}?tab=contacts`)
     render(<App />)
     await waitFor(() => expect(screen.getByText('Contact 1')).toBeInTheDocument())
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)) })
     expect(contactUrls[0]).toContain('pageSize=10')
     expect(screen.queryByText('Contact 11')).not.toBeInTheDocument()
     expect(screen.getByText('Contact 1').closest('li')?.querySelector('.form-grid')?.children).toHaveLength(2)
@@ -3159,8 +3161,8 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByText('Contact 11')).toBeInTheDocument())
     expect(contactUrls.at(-1)).toContain('page=2')
     expect(screen.queryByText('Contact 1')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Previous' })).not.toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Previous' })).not.toBeDisabled())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled())
 
     await screen.getByRole('button', { name: 'Delete contact' }).click()
     await within(screen.getByRole('dialog', { name: 'Delete this contact?' })).getByRole('button', { name: 'Delete' }).click()
