@@ -93,7 +93,7 @@ try {
     $httpHandler = [System.Net.Http.HttpClientHandler]::new()
     $httpHandler.CookieContainer = [System.Net.CookieContainer]::new()
     $http = [System.Net.Http.HttpClient]::new($httpHandler)
-    $http.BaseAddress = [Uri]'http://localhost:8080'
+    $http.BaseAddress = [Uri]'http://localhost:18080'
     Wait-ForApi
 
     $csrf = Get-CsrfToken
@@ -153,7 +153,7 @@ try {
     $storageKey = if ($null -eq $storageCandidate) { '' } else { $storageCandidate.ToString().Trim() }
     if ([string]::IsNullOrWhiteSpace($storageKey)) { throw 'The note did not persist an audio storage key.' }
     $anonymous = [System.Net.Http.HttpClient]::new()
-    $direct = $anonymous.GetAsync("http://localhost:8080/private-data/private-note-audio/$storageKey").GetAwaiter().GetResult()
+    $direct = $anonymous.GetAsync("http://localhost:18080/private-data/private-note-audio/$storageKey").GetAwaiter().GetResult()
     if ([int]$direct.StatusCode -ne 404) { throw "Private storage was directly reachable with HTTP $([int]$direct.StatusCode)." }
     if (($storedFileNames | Where-Object { $_ -match '\.mp3$' }).Count -gt 0) { throw 'A permanent MP3 copy was found in private storage.' }
     $temporaryFiles = Invoke-DockerCommand -Arguments ($compose + @('exec', '-T', 'api', 'sh', '-c', 'find /tmp/dictatia-private-note-conversion -maxdepth 1 -type f -print 2>/dev/null || true'))

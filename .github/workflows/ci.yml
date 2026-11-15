@@ -92,7 +92,7 @@ jobs:
           docker compose -f deploy/compose.yaml up --build -d
           trap 'docker compose -f deploy/compose.yaml down -v' EXIT
           for attempt in $(seq 1 30); do
-            if curl --fail --silent http://localhost:8080/health/ready >/dev/null && curl --fail --silent http://localhost:5173 >/dev/null; then
+            if curl --fail --silent http://localhost:18080/health/ready >/dev/null && curl --fail --silent http://localhost:5173 >/dev/null; then
               exit 0
             fi
             sleep 2

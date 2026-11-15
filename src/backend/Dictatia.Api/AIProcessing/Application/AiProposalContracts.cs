@@ -31,7 +31,15 @@ public sealed record AiProposalTemporalSuggestion(
     string? WeekdayQualifier = null,
     TimeOnly? ProposedLocalTime = null,
     DateOnly? ConfirmedDateLocal = null,
-    TimeOnly? ConfirmedLocalTime = null);
+    TimeOnly? ConfirmedLocalTime = null,
+    string? WarningCode = null,
+    DateOnly? AlternativeDateLocal = null,
+    DateOnly? ReferenceDateLocal = null,
+    bool ContextualMonthYear = false,
+    string? Confidence = null,
+    string? DateKind = null,
+    string? Explanation = null,
+    string? ReferenceSource = null);
 
 public sealed record AiProposalActivityDraft(
     Guid? CustomerId,
@@ -45,7 +53,34 @@ public sealed record AiProposalActivityDraft(
     string? Summary,
     string? Location,
     Guid? ResponsibleUserId,
-    IReadOnlyList<Guid> ContactIds);
+    IReadOnlyList<Guid> ContactIds,
+    string CustomerDecisionState = "UNINITIALIZED",
+    Guid? SuggestedCustomerId = null,
+    AiProposalNewCustomerDraft? NewCustomer = null,
+    IReadOnlyList<Guid>? AcknowledgedDuplicateIds = null,
+    string ActivityDateState = "UNINITIALIZED",
+    string? ActivityDateSource = null,
+    Guid? ActivityDateSourceClipId = null,
+    IReadOnlyList<AiProposalContactResolution>? ContactResolutions = null);
+
+public sealed record AiProposalNewCustomerDraft(
+    string LegalName,
+    string? TradeName = null,
+    string? TaxIdentifier = null,
+    string TaxCountryCode = "ES",
+    string? Email = null,
+    string? Phone = null,
+    string? Website = null,
+    string? Notes = null,
+    Guid? CommercialGroupId = null);
+
+public sealed record AiProposalContactResolution(Guid SourceItemId, string Mention, Guid? ContactId, string State);
+public sealed record AiProposalCustomerCandidate(Guid CustomerId, string DisplayName, string MatchKind);
+public sealed record AiProposalCustomerMentionMatches(Guid SourceItemId, string Mention, string Status, IReadOnlyList<AiProposalCustomerCandidate> Candidates);
+public sealed record AiProposalCustomerMatchesResponse(
+    IReadOnlyList<AiProposalCustomerMentionMatches> Mentions,
+    IReadOnlyList<AiProposalCustomerCandidate> NewCustomerCandidates,
+    string NewCustomerMatchStatus);
 
 public sealed record AiProposalCommitmentDraft(
     Guid ItemId,
@@ -67,7 +102,8 @@ public sealed record AiProposalConfirmationReceipt(
     IReadOnlyList<Guid> CommitmentIds,
     DateTime ConfirmedAtUtc,
     Guid ConfirmedByUserId,
-    IReadOnlyList<AiProposalConfirmedTemporalValue>? ConfirmedTemporalValues = null);
+    IReadOnlyList<AiProposalConfirmedTemporalValue>? ConfirmedTemporalValues = null,
+    Guid? CustomerId = null);
 
 public sealed record AiProposalConfirmedTemporalValue(
     Guid SourceItemId,

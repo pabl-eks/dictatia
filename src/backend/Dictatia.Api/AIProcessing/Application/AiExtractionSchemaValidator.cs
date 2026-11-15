@@ -127,9 +127,18 @@ internal static class AiExtractionSchemaValidator
 
     public static IReadOnlyList<AiExtractedCommercialItem>? NormalizeOptionalV3Semantics(
         int schemaVersion,
-        IReadOnlyList<AiExtractedCommercialItem>? items)
+        IReadOnlyList<AiExtractedCommercialItem>? items) => NormalizeOptionalV3Semantics(schemaVersion, items, out _);
+
+    public static IReadOnlyList<AiExtractedCommercialItem>? NormalizeOptionalV3Semantics(
+        int schemaVersion,
+        IReadOnlyList<AiExtractedCommercialItem>? items,
+        out bool unresolvedLinks)
     {
+        unresolvedLinks = false;
         if (schemaVersion != 3 || items is null) return items;
+        // Leave malformed required fields to the strict structural validator.
+        if (items.Count > 50 || items.Any(item => item is null || item.Text is null || item.Evidence is null ||
+            item.Text.Length > 2_000 || item.Evidence.Length > 1_000)) return items;
 
         var normalized = items.ToArray();
         for (var index = 0; index < normalized.Length; index++)
@@ -156,6 +165,17 @@ internal static class AiExtractionSchemaValidator
             }
         }
 
+        for (var index = 0; index < normalized.Length; index++)
+        {
+            var item = normalized[index];
+            if (item?.Interpretation?.Temporal is not { Target: "COMMITMENT" or "FOLLOW_UP", RelatedItemIndex: { } owner } temporal ||
+                AiTemporalLinkValidator.SupportsOwner(normalized, index, owner)) continue;
+            unresolvedLinks = true;
+            normalized[index] = item with
+            {
+                Interpretation = item.Interpretation with { Temporal = temporal with { Target = "UNRESOLVED", RelatedItemIndex = null } }
+            };
+        }
         return normalized;
     }
 

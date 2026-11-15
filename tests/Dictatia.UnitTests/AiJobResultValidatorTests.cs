@@ -60,7 +60,11 @@ public sealed class AiJobResultValidatorTests
         };
         Assert.False(validator.TryReadPartial(JsonSerializer.Serialize(outOfOrder), lease, out _));
 
-        var incompatibleVersion = historical with { SchemaVersion = 3 };
+        var historicalV2 = historical with { SchemaVersion = 2, Warnings = null };
+        Assert.True(validator.TryReadPartial(JsonSerializer.Serialize(historicalV2), lease, out var restoredV2));
+        Assert.Equal(2, restoredV2!.SchemaVersion);
+
+        var incompatibleVersion = historical with { SchemaVersion = 4 };
         Assert.False(validator.TryReadPartial(JsonSerializer.Serialize(incompatibleVersion), lease, out _));
         var incomplete = historical with { Transcriptions = [] };
         Assert.False(validator.TryReadPartial(JsonSerializer.Serialize(incomplete), lease, out _));
@@ -123,7 +127,7 @@ public sealed class AiJobResultValidatorTests
         Assert.True(validator.TryComplete(
             completePrefix!, lease, new AiExtractionOutput("summary", ["point"], [], "fake-extraction-v1", "fake", "model"),
             out var completed, out var json));
-        Assert.Equal(2, completed!.SchemaVersion);
+        Assert.Equal(3, completed!.SchemaVersion);
         Assert.Equal(2, completed.Extraction!.SchemaVersion);
         Assert.Equal("fake-extraction-v1", completed.Extraction.PromptVersion);
         Assert.True(Encoding.UTF8.GetByteCount(json!) <= 1_048_576);
@@ -145,7 +149,7 @@ public sealed class AiJobResultValidatorTests
         Assert.True(validator.TryComplete(
             completePrefix!, lease, new AiExtractionOutput("Visita comercial", ["Enviar oferta"], [item], "private-visit-extraction-v1", "openai", "gpt-6-luna"),
             out var completed, out _));
-        Assert.Equal(2, completed!.SchemaVersion);
+        Assert.Equal(3, completed!.SchemaVersion);
         Assert.Equal(2, completed.Extraction!.SchemaVersion);
         Assert.Equal(item, Assert.Single(completed.Extraction.Items));
         Assert.Equal("private-visit-extraction-v1", completed.Extraction.PromptVersion);
@@ -153,9 +157,14 @@ public sealed class AiJobResultValidatorTests
         Assert.False(validator.TryComplete(
             completePrefix!, lease,
             new AiExtractionOutput("Visita comercial", [], [item with { ClipId = Guid.NewGuid() }], "private-visit-extraction-v1", "openai", "gpt-6-luna"), out _, out _));
-        Assert.False(validator.TryComplete(
+        Assert.True(validator.TryComplete(
             completePrefix!, lease,
-            new AiExtractionOutput("Visita comercial", [], [item with { Evidence = "evidencia inventada" }], "private-visit-extraction-v1", "openai", "gpt-6-luna"), out _, out _));
+            new AiExtractionOutput("Visita comercial", [], [item with { Evidence = "evidencia inventada" }], "private-visit-extraction-v1", "openai", "gpt-6-luna"),
+            out var omittedEvidence, out _, out var warningFailureCode, out var warningReason));
+        Assert.Null(warningFailureCode);
+        Assert.Null(warningReason);
+        Assert.Equal([AiJobResultWarningCodes.UnverifiedExtractionItemsOmitted], omittedEvidence!.Warnings);
+        Assert.Empty(omittedEvidence.Extraction!.Items);
         Assert.False(validator.TryComplete(
             completePrefix!, lease,
             new AiExtractionOutput("Visita comercial", [], [item with { Kind = "CUSTOMER_ID" }], "private-visit-extraction-v1", "openai", "gpt-6-luna"), out _, out _));
@@ -345,7 +354,7 @@ public sealed class AiJobResultValidatorTests
     }
 
     [Fact]
-    public void Extraction_validation_reports_a_safe_reason_without_echoing_private_evidence()
+    public void Extraction_completes_when_unverifiable_evidence_items_are_omitted()
     {
         const string transcript = "A fictional source sentence.";
         var clipId = Guid.NewGuid();
@@ -357,13 +366,65 @@ public sealed class AiJobResultValidatorTests
         var invalidItem = new AiExtractedCommercialItem(
             "ACTIVITY", "private detail", "private detail absent from transcript", "EXPLICIT", clipId, null);
 
-        Assert.False(validator.TryComplete(completePrefix!, lease,
+        Assert.True(validator.TryComplete(completePrefix!, lease,
             new AiExtractionOutput("Fictional summary", [], [invalidItem], "test-v3", "fake", "fake-model", 3),
-            out _, out _, out var failureCode, out var failureReason));
+            out var completed, out var json, out var failureCode, out var failureReason));
 
-        Assert.Equal("provider_output_invalid", failureCode);
-        Assert.Equal("item_evidence_not_in_transcript", failureReason);
-        Assert.DoesNotContain("private detail", failureReason, StringComparison.Ordinal);
+        Assert.Null(failureCode);
+        Assert.Null(failureReason);
+        Assert.Equal([AiJobResultWarningCodes.UnverifiedExtractionItemsOmitted], completed!.Warnings);
+        Assert.Empty(completed.Extraction!.Items);
+        Assert.Contains("Fictional summary", json!, StringComparison.Ordinal);
+        Assert.DoesNotContain("private detail", json!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Extraction_omits_unverifiable_items_preserves_dependent_dates_unresolved_and_repairs_surviving_links()
+    {
+        const string transcript = "Visited Fictional Workshop. Agreed to send a fictional quotation before a week. The second visit is planned for 5 November 2026.";
+        var clipId = Guid.NewGuid();
+        var lease = CreateLease([clipId]);
+        var validator = CreateValidator();
+        var partial = validator.CreateEmptyPartial(lease);
+        Assert.True(validator.TryAppendTranscription(partial, lease, clipId,
+            new AiTranscriptionOutput(transcript, "fake", "fake-model"), out var completePrefix, out _));
+
+        var invalidCustomer = new AiExtractedCommercialItem(
+            "CUSTOMER_MENTION", "Fictional Foundry", "Fictional Foundry in an invented location", "EXPLICIT", clipId);
+        var activity = new AiExtractedCommercialItem("ACTIVITY", "Visited Fictional Workshop",
+            "Visited Fictional Workshop.", "EXPLICIT", clipId,
+            new AiCommercialInterpretation("VISIT", "COMPLETED", "NOT_APPLICABLE", "NOT_APPLICABLE", null, null, null));
+        var action = new AiExtractedCommercialItem("PENDING_ACTION", "Send a fictional quotation",
+            "Agreed to send a fictional quotation before a week.", "EXPLICIT", clipId,
+            new AiCommercialInterpretation(null, null, "SELF", "AGREED", "DELIVERABLE", null, null));
+        var actionDate = new AiExtractedCommercialItem("DATE", "before a week",
+            "Agreed to send a fictional quotation before a week.", "EXPLICIT", clipId,
+            new AiCommercialInterpretation(null, null, "NOT_APPLICABLE", "NOT_APPLICABLE", null, null,
+                new AiTemporalInterpretation("RELATIVE_DURATION", "COMMITMENT", "BEFORE", null, null,
+                    null, 1, "WEEK", null, null, null, "NOT_APPLICABLE", 2, null)));
+        var invalidActivity = new AiExtractedCommercialItem("ACTIVITY", "A second visit",
+            "A second visit absent from the transcript.", "EXPLICIT", clipId,
+            new AiCommercialInterpretation("VISIT", "COMPLETED", "NOT_APPLICABLE", "NOT_APPLICABLE", null, null, null));
+        var dependentActivityDate = new AiExtractedCommercialItem("DATE", "5 November 2026",
+            "The second visit is planned for 5 November 2026.", "EXPLICIT", clipId,
+            new AiCommercialInterpretation(null, null, "NOT_APPLICABLE", "NOT_APPLICABLE", null, null,
+                new AiTemporalInterpretation("ABSOLUTE_DATE", "ACTIVITY", "EXACT", "2026-11-05", null,
+                    null, null, null, null, null, null, "NOT_APPLICABLE", 4, null)));
+        var output = new AiExtractionOutput("Fictional visit", [],
+            [invalidCustomer, activity, action, actionDate, invalidActivity, dependentActivityDate],
+            "test-v3", "fake", "fake-model", 3);
+
+        Assert.True(validator.TryComplete(completePrefix!, lease, output,
+            out var completed, out _, out var failureCode, out var failureReason));
+
+        Assert.Null(failureCode);
+        Assert.Null(failureReason);
+        Assert.Equal([AiJobResultWarningCodes.UnverifiedExtractionItemsOmitted, AiJobResultWarningCodes.TemporalLinkUnresolved], completed!.Warnings);
+        Assert.Equal(["ACTIVITY", "PENDING_ACTION", "DATE", "DATE"], completed.Extraction!.Items.Select(item => item.Kind));
+        Assert.Equal(1, completed.Extraction.Items[2].Interpretation!.Temporal!.RelatedItemIndex);
+        Assert.Null(completed.Extraction.Items[3].Interpretation!.Temporal!.RelatedItemIndex);
+        Assert.Equal("UNRESOLVED", completed.Extraction.Items[3].Interpretation!.Temporal!.Target);
+        Assert.Equal(3, completed.SchemaVersion);
     }
 
     [Fact]

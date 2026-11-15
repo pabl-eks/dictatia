@@ -10,7 +10,8 @@ public sealed record PrivateNoteAudioUpload(
     Stream Content,
     string? DeclaredContentType,
     string? FileName,
-    DateTimeOffset? RecordedAtUtc = null);
+    DateTimeOffset? RecordedAtUtc = null,
+    DateTimeOffset? ImportedFileModifiedAtUtc = null);
 
 public sealed record ValidatedAudio(string ContentType, long ByteLength, double DurationSeconds, string Sha256, string StorageKey);
 

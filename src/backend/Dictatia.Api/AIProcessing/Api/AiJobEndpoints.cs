@@ -267,7 +267,7 @@ public static class AiJobEndpoints
         var result = document.RootElement;
         if (result.ValueKind == JsonValueKind.Object &&
             result.TryGetProperty("schemaVersion", out var schemaVersion) &&
-            schemaVersion.TryGetInt32(out var version) && version == 2 &&
+            schemaVersion.TryGetInt32(out var version) && (version is 2 or 3) &&
             JsonNode.Parse(resultJson) is JsonObject resultObject &&
             resultObject["source"] is JsonObject sourceObject &&
             sourceObject["sourceFingerprint"] is JsonValue fingerprintNode &&

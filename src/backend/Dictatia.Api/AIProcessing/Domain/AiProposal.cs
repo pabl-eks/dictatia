@@ -11,7 +11,7 @@ public static class AiProposalStates
 
 public sealed class AiProposal
 {
-    public const int CurrentSchemaVersion = 1;
+    public const int CurrentSchemaVersion = 2;
 
     private AiProposal() { }
 
@@ -29,7 +29,7 @@ public sealed class AiProposal
     {
         if (ownerUserId == Guid.Empty) throw new ArgumentException("An owner is required.", nameof(ownerUserId));
         if (aiJobId == Guid.Empty) throw new ArgumentException("A source AI Job is required.", nameof(aiJobId));
-        if (resultSchemaVersion is not (1 or 2)) throw new ArgumentOutOfRangeException(nameof(resultSchemaVersion));
+        if (resultSchemaVersion is not (1 or 2 or 3)) throw new ArgumentOutOfRangeException(nameof(resultSchemaVersion));
         if (extractionSchemaVersion is not (1 or 2 or 3)) throw new ArgumentOutOfRangeException(nameof(extractionSchemaVersion));
         if (sourceItemIds.Count > 50 || sourceItemIds.Any(itemId => itemId == Guid.Empty) || sourceItemIds.Distinct().Count() != sourceItemIds.Count)
             throw new ArgumentException("Source item IDs must be unique and bounded.", nameof(sourceItemIds));
@@ -93,6 +93,7 @@ public sealed class AiProposal
         if (string.IsNullOrWhiteSpace(draftJson) || EncodingLength(draftJson) > MaxDraftBytes)
             throw new ArgumentException("A bounded proposal draft is required.", nameof(draftJson));
         DraftJson = draftJson;
+        ProposalSchemaVersion = CurrentSchemaVersion;
         Touch(nowUtc);
     }
 

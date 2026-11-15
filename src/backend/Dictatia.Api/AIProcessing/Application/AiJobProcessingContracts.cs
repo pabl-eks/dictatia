@@ -76,6 +76,12 @@ public sealed record AiJobResultProviders(string TranscriptionProvider, string T
 
 public sealed record AiJobMultiClipSource(Guid PrivateNoteId, IReadOnlyList<Guid> ClipIds, string SourceFingerprint);
 public sealed record AiJobClipTranscript(Guid ClipId, string Transcript, string TranscriptionProvider, string TranscriptionModel);
+public static class AiJobResultWarningCodes
+{
+    public const string UnverifiedExtractionItemsOmitted = "unverified_extraction_items_omitted";
+    public const string TemporalLinkUnresolved = "temporal_link_unresolved";
+}
+
 public sealed record AiJobStructuredExtraction(
     int SchemaVersion,
     string Summary,
@@ -89,7 +95,9 @@ public sealed record AiJobMultiClipResult(
     AiJobMultiClipSource Source,
     string Status,
     IReadOnlyList<AiJobClipTranscript> Transcriptions,
-    AiJobStructuredExtraction? Extraction);
+    AiJobStructuredExtraction? Extraction,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<string>? Warnings = null);
 
 public sealed record AiJobResult(
     int SchemaVersion,

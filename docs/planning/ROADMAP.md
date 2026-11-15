@@ -51,7 +51,7 @@ The governing product boundaries remain in [SPECS.md](../../SPECS.md), and techn
 Completed CRM foundation: MVP-001..009
   -> MVP-009.1 DONE -> MVP-010 DONE (fake-provider jobs)
       -> MVP-011 DONE (real provider) -> MVP-012 DONE (editable proposals and human-confirmed CRM writes)
-          -> MVP-012.1 READY (approved plan: recording-aware dates and Customer resolution/creation)
+          -> MVP-012.1 DONE (recording-aware dates and Customer resolution/creation)
   -> MVP-012.2 bounded structured text queries (CRM reads + intent interpretation)
        + MVP-010/011 transcription for real voice queries; no MVP-012.1 dependency
   -> MVP-012.3 progressive Home/dashboard (CRM baseline first)
@@ -130,11 +130,19 @@ human approval, automated verification and one isolated fictional-data OpenAI
 functional run. MVP-012 is implemented and `DONE` after human approval and final
 automated verification. Its approved semantic extraction v3, deterministic temporal
 projection and confirmation receipt changes remain in the same increment.
-MVP-012.1 is `READY` following approval of its detailed plan. It adds editable
-recording-date defaults and relative-date resolution from per-clip reference
-timestamps, private Customer matching/new-Customer drafts and source-of-truth
-preservation for manual choices. Customer creation remains part of the
-explicit atomic confirmation transaction. Implementation has not started.
+MVP-012.1 is `DONE` after implementation, automated verification and human-approved closure on 2026-11-15. It adds editable
+recording-date defaults and relative-date resolution from per-clip file,
+capture and upload timestamps, then a current-system fallback so every new
+Activity proposal has a date. Coherent relative/weekday references can resolve
+Activity dates; relative Commitment deadlines use the resolved Activity date
+as their anchor. Conflicting cues remain visible, and manual choices retain
+precedence. The increment also adds private Customer matching
+and new-Customer drafts. Customer creation remains part of the explicit atomic
+confirmation transaction. Result document v3 reports when unverifiable
+extraction items were omitted while preserving transcripts and grounded items;
+historical result v1/v2 readers remain supported. Remaining extraction and temporal
+suggestion precision limitations were explicitly accepted for closure; further
+quality refinements are deferred.
 
 MVP-009.1 - Multiple Audio Clips is `DONE`; its approved baseline is
 `docs/planning/MVP-009.1-MULTIPLE-AUDIO-CLIPS.md` and its staged authoritative
@@ -151,14 +159,16 @@ historical filename recovery is required.
 MVP-010 is `DONE`: it provides persistent jobs, narrow
 transcription/extraction ports, versioned recoverable results and deterministic
 fake providers without depending on the MVP-011 provider choice. MVP-011 is
-`DONE`; MVP-012 is also `DONE`, while MVP-012.1 through MVP-012.4 remain
-`PLANNED`.
+`DONE`; MVP-012 is also `DONE`, MVP-012.1 is `DONE`, and MVP-012.2 through
+MVP-012.4 remain `PLANNED`.
 Owner-private recording jobs require authenticated user ownership; current
 application-only integration credentials cannot access them. MVP-011 adds one
 approved real provider. MVP-012 delivers private, recoverable proposals and
 explicit transactional confirmation for existing Customers only. MVP-012.1
-is the separate planned increment for resolving unknown/ambiguous Customers
-and optionally creating them. MVP-012.2 queries authorized structured CRM data
+delivers resolution of unknown/ambiguous Customers, optionally creating
+them only during human-confirmed transaction, and always proposing an editable
+Activity date with coherent relative inference and a current-system fallback.
+MVP-012.2 queries authorized structured CRM data
 through a bounded intent set; it does not require customer creation by AI. MVP-012.3 may
 deliver a conventional Home/dashboard before full assistant integration.
 MVP-012.4 depends on the recording/upload boundary rather than the entire Home.

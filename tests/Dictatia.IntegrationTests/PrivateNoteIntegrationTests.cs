@@ -341,6 +341,55 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
     }
 
     [Fact]
+    public async Task Imported_file_modified_time_is_persisted_separately_from_capture_time_on_create_and_save()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var importedTime = new DateTimeOffset(2024, 4, 3, 14, 15, 0, TimeSpan.Zero);
+        var created = await SendAudioCreateAsync(client, await GetCsrfAsync(client), CreateWaveBytes(),
+            "private-note-imported-file-time-create", fileLastModifiedAtUtc: importedTime);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var note = (await created.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var createdClip = Assert.Single(note.AudioClips);
+        Assert.Null(createdClip.RecordedAtUtc);
+        Assert.Equal(importedTime, createdClip.ImportedFileModifiedAtUtc);
+
+        var textNote = await CreateNoteAsync(client, await GetCsrfAsync(client), "Append imported audio", null,
+            "private-note-imported-file-time-save");
+        var target = (await textNote.Content.ReadFromJsonAsync<PrivateNoteBody>())!;
+        var invalidAlignment = JsonSerializer.Serialize(new
+        {
+            fileLastModifiedAtUtc = Array.Empty<DateTimeOffset?>(),
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var rejected = await SendMultipartSaveAsync(client, target.Id, textNote.Headers.GetValues("ETag").Single(),
+            await GetCsrfAsync(client), "private-note-imported-file-time-bad-alignment", invalidAlignment,
+            (CreateWaveBytes(), "misaligned.wav"));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+        Assert.Equal("validation_error", await ReadProblemCodeAsync(rejected));
+        Assert.Empty((await client.GetFromJsonAsync<PrivateNoteBody>($"/api/v1/private-notes/{target.Id:D}"))!.AudioClips);
+        var operations = JsonSerializer.Serialize(new
+        {
+            recordedAtUtc = new DateTimeOffset?[] { null },
+            fileLastModifiedAtUtc = new DateTimeOffset?[] { importedTime },
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var saved = await SendMultipartSaveAsync(client, target.Id, textNote.Headers.GetValues("ETag").Single(),
+            await GetCsrfAsync(client), "private-note-imported-file-time-save-audio", operations,
+            (CreateWaveBytes(), "imported.wav"));
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var savedClip = Assert.Single((await saved.Content.ReadFromJsonAsync<PrivateNoteBody>())!.AudioClips);
+        Assert.Null(savedClip.RecordedAtUtc);
+        Assert.Equal(importedTime, savedClip.ImportedFileModifiedAtUtc);
+
+        var unknownTimestamp = await SendAudioCreateAsync(client, await GetCsrfAsync(client), CreateWaveBytes(),
+            "private-note-imported-file-time-unknown", fileLastModifiedAtUtc: DateTimeOffset.UnixEpoch);
+        Assert.Equal(HttpStatusCode.Created, unknownTimestamp.StatusCode);
+        var unknownClip = Assert.Single((await unknownTimestamp.Content.ReadFromJsonAsync<PrivateNoteBody>())!.AudioClips);
+        Assert.Null(unknownClip.ImportedFileModifiedAtUtc);
+    }
+
+    [Fact]
     public async Task App_only_bearer_is_rejected_and_customer_delete_is_restricted()
     {
         await postgres.ResetAsync();
@@ -1445,7 +1494,7 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
         return await client.SendAsync(request);
     }
 
-    private static async Task<HttpResponseMessage> SendAudioCreateAsync(HttpClient client, string csrf, byte[] bytes, string key, string fileName = "recording.wav", string? contentType = null, Guid? customerId = null)
+    private static async Task<HttpResponseMessage> SendAudioCreateAsync(HttpClient client, string csrf, byte[] bytes, string key, string fileName = "recording.wav", string? contentType = null, Guid? customerId = null, DateTimeOffset? fileLastModifiedAtUtc = null)
     {
         using var content = new MultipartFormDataContent();
         var audio = new ByteArrayContent(bytes);
@@ -1462,6 +1511,7 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
         }
         content.Add(audio, "audio", fileName);
         if (customerId is { } id) content.Add(new StringContent(id.ToString("D")), "customerId");
+        if (fileLastModifiedAtUtc is { } modifiedAt) content.Add(new StringContent(modifiedAt.ToString("O")), "fileLastModifiedAtUtc");
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/private-notes") { Content = content };
         request.Headers.Add("X-CSRF-TOKEN", csrf);
         request.Headers.Add("Idempotency-Key", key);
@@ -1722,7 +1772,8 @@ public sealed class PrivateNoteIntegrationTests(IdentityPostgresFixture postgres
     private sealed record CustomerCreated(Guid Id, string Etag);
     private sealed record PrivateNoteBody(Guid Id, Guid? CustomerId, string? Text, PrivateNoteAudioBody? Audio, PrivateNoteAudioClipBody[] AudioClips, DateTime CreatedAtUtc, DateTime UpdatedAtUtc);
     private sealed record PrivateNoteAudioBody(string ContentType, long ByteLength, double DurationSeconds);
-    private sealed record PrivateNoteAudioClipBody(Guid Id, string OriginalFileName, string ContentType, long ByteLength, double DurationSeconds, DateTime CreatedAtUtc);
+    private sealed record PrivateNoteAudioClipBody(Guid Id, string OriginalFileName, string ContentType, long ByteLength, double DurationSeconds,
+        DateTime CreatedAtUtc, DateTimeOffset? RecordedAtUtc = null, DateTimeOffset? ImportedFileModifiedAtUtc = null);
     private sealed record PrivateNoteListBody(PrivateNoteBody[] Items, int Page, int PageSize, int Total);
     private sealed record IntegrationCredentialSecret(string Secret);
 }

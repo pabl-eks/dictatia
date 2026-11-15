@@ -40,7 +40,7 @@ public sealed class AiProposalTests
     {
         var proposal = CreateProposal(resultVersion: 2, extractionVersion: 1);
 
-        Assert.Equal(1, proposal.ProposalSchemaVersion);
+        Assert.Equal(2, proposal.ProposalSchemaVersion);
         Assert.Equal(2, proposal.ResultSchemaVersion);
         Assert.Equal(1, proposal.ExtractionSchemaVersion);
     }

@@ -1647,7 +1647,9 @@ paths:
         values are ordered with the repeated audio parts and accepted only
         when plausible for an in-app capture against server receipt time and
         measured duration. Imported-file metadata is not treated as capture
-        time; unavailable or implausible timestamps are stored as null.
+        time. Optional fileLastModifiedAtUtc values align with uploaded files,
+        are stored separately as low-confidence private metadata, and are null
+        when unknown, zero, invalid or implausibly future-dated.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -1665,6 +1667,8 @@ paths:
                 contentType: audio/mpeg, audio/wav, audio/mp4, audio/webm
                 # Repeated audio parts are accepted; audio/webm parameters such as codecs=opus are accepted; .webm and .weba are equivalent filename extensions.
               recordedAtUtc:
+                contentType: text/plain
+              fileLastModifiedAtUtc:
                 contentType: text/plain
       responses:
         '201':
@@ -1763,7 +1767,9 @@ paths:
         identity. If-Match and Idempotency-Key are mandatory for multipart
         Save. Optional recordedAtUtc values in operations align by index with
         repeated new audio parts and follow the plausibility rules used by
-        multipart create.
+        multipart create. Optional fileLastModifiedAtUtc values align by index
+        with imported audio and are stored separately from recording capture
+        time; invalid or unknown values are stored as null.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -2527,6 +2533,43 @@ paths:
         '428':
           $ref: '#/components/responses/PreconditionRequired'
 
+  /api/v1/ai-proposals/{proposalId}/customer-matches:
+    get:
+      operationId: getAiProposalCustomerMatches
+      tags: [AIProposals]
+      summary: Resolve Customer mentions from an owner-private proposal
+      description: >-
+        Derives bounded Customer mention candidates from saved proposal source
+        items and possible duplicates for the owner's saved new-Customer draft.
+        The caller cannot submit names, transcript text or Customer IDs. Exact
+        unique suggestions are advisory and never create a shared record. The
+        response contains only minimal Customer display cards and is owner-only,
+        read-only and uncached; app-only integrations cannot access it.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AiProposalId'
+      responses:
+        '200':
+          description: Minimal owner-private match suggestions.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiProposalCustomerMatchesResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+
   /api/v1/ai-proposals/{proposalId}/confirm:
     post:
       operationId: confirmAiProposal
@@ -2535,8 +2578,11 @@ paths:
       description: >-
         Requires a fresh ETag and an Idempotency-Key. The server revalidates
         owner, membership, Customer/Contact references, active assignees and
-        date fields, then creates one Activity and selected Commitments in a
-        single PostgreSQL transaction with the confirmation receipt. No
+        date fields, then creates or selects one Customer, creates one Activity
+        and selected Commitments, and stores the private receipt in one
+        PostgreSQL transaction. Possible duplicates are rechecked; new
+        candidates return `409 customer_possible_duplicates` without partial
+        writes. No
         provider or integration credential can confirm. A repeated key and
         payload returns the same receipt; a confirmed proposal is terminal.
       security:
@@ -4155,6 +4201,7 @@ components:
         changed while confirming. Stable codes include ai_job_not_completed,
         ai_job_result_unsupported, proposal_already_confirmed,
         proposal_discarded, idempotency_conflict, crm_reference_conflict,
+        customer_possible_duplicates, customer_fiscal_identity_conflict,
         activity_reference_conflict, commitment_reference_not_found and
         commitment_customer_mismatch. No private source content or resource
         identifiers are included in Problem Details.
@@ -4464,7 +4511,7 @@ components:
     PrivateNoteAudioClip:
       type: object
       additionalProperties: false
-      required: [id, originalFileName, contentType, byteLength, durationSeconds, recordedAtUtc, createdAtUtc]
+      required: [id, originalFileName, contentType, byteLength, durationSeconds, recordedAtUtc, importedFileModifiedAtUtc, createdAtUtc]
       properties:
         id:
           type: string
@@ -4494,6 +4541,14 @@ components:
           description: >-
             Plausible device capture-start timestamp for an in-app recording.
             Null for imported files, older clips or untrusted/missing timestamps.
+        importedFileModifiedAtUtc:
+          type: [string, 'null']
+          format: date-time
+          readOnly: true
+          description: >-
+            Low-confidence browser File.lastModified metadata for imported
+            audio, separate from capture time. Owner-private and never used to
+            resolve relative date language.
         createdAtUtc:
           type: string
           format: date-time
@@ -4603,6 +4658,17 @@ components:
             value. The server stores it only when plausible against receipt
             time and measured duration; otherwise it stores null. File metadata
             is never used as a recording timestamp.
+        fileLastModifiedAtUtc:
+          type: array
+          maxItems: 12
+          items:
+            type: [string, 'null']
+            format: date-time
+          description: >-
+            Optional imported-file modification timestamps aligned by index
+            with repeated audio parts. Browser values are untrusted; zero,
+            invalid or implausible values are stored as null and never used as
+            capture time or to resolve relative language.
     AiJobCreateRequest:
       type: object
       additionalProperties: false
@@ -4751,13 +4817,17 @@ components:
             extractionModel:
               type: string
     AiJobMultiClipResult:
+      oneOf:
+        - $ref: '#/components/schemas/AiJobMultiClipResultV2'
+        - $ref: '#/components/schemas/AiJobMultiClipResultV3'
+      description: >-
+        Owner-private, versioned ordered multi-clip result. Historical version 2
+        remains readable. Version 3 can report a safe warning when extraction
+        items with evidence absent from the source transcript were omitted;
+        transcript and other verifiable extraction content remain reviewable.
+    AiJobMultiClipResultV2:
       type: object
       additionalProperties: false
-      description: >-
-        Version 2 ordered, incrementally persisted multi-clip result. Configurable
-        UTF-8 defaults are 65536 bytes per transcript, 524288 bytes total
-        transcripts, 65536 bytes for extraction and 1048576 bytes for the full
-        persisted JSON document.
       required: [schemaVersion, source, status, transcriptions, extraction]
       properties:
         schemaVersion:
@@ -4780,6 +4850,54 @@ components:
             - $ref: '#/components/schemas/AiJobStructuredExtraction'
             - type: 'null'
           description: Present only after all source clips have valid transcriptions.
+    AiJobMultiClipResultV3:
+      type: object
+      additionalProperties: false
+      description: >-
+        Version 3 ordered, incrementally persisted multi-clip result. Configurable
+        UTF-8 defaults are 65536 bytes per transcript, 524288 bytes total
+        transcripts, 65536 bytes for extraction and 1048576 bytes for the full
+        persisted JSON document. Warnings contain only stable codes, never
+        transcript text, evidence or provider response content.
+      required: [schemaVersion, source, status, transcriptions, extraction, warnings]
+      properties:
+        schemaVersion:
+          type: integer
+          enum: [3]
+        source:
+          $ref: '#/components/schemas/AiJobMultiClipSource'
+        status:
+          type: string
+          enum: [PARTIAL, COMPLETED]
+        transcriptions:
+          type: array
+          minItems: 1
+          maxItems: 12
+          description: Completed clip transcriptions in source order; this is a prefix until all clips are complete. Each transcript and the aggregate are bounded by configured UTF-8 byte limits.
+          items:
+            $ref: '#/components/schemas/AiJobClipTranscript'
+        extraction:
+          oneOf:
+            - $ref: '#/components/schemas/AiJobStructuredExtraction'
+            - type: 'null'
+          description: Present only after all source clips have valid transcriptions.
+        warnings:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/AiJobResultWarningCode'
+          description: >-
+            Fixed, non-sensitive codes. A non-empty list means one or more
+            extraction items were omitted or an optional temporal relationship
+            was left unresolved. Source content is never included in codes.
+    AiJobResultWarningCode:
+      type: string
+      enum: [unverified_extraction_items_omitted, temporal_link_unresolved]
+      description: >-
+        unverified_extraction_items_omitted means evidence was not an exact
+        source substring. temporal_link_unresolved means a temporal relationship
+        could not be verified; its exact source phrase remains available for review.
     AiJobMultiClipSource:
       type: object
       additionalProperties: false
@@ -5080,6 +5198,7 @@ components:
           type: [integer, 'null']
           minimum: 0
           maximum: 49
+          description: Index in the complete extraction items array, never a filtered Commitment index. Unsafe relationships are preserved as UNRESOLVED with a null index; historical nested temporal data remains readable.
         corroboratingDayOfMonth:
           type: [integer, 'null']
           minimum: 1
@@ -5117,7 +5236,8 @@ components:
       enum: [ACTIVITY, COMMITMENT]
     AiProposalTemporalBasis:
       type: [string, 'null']
-      enum: [EXPLICIT_ABSOLUTE, SAME_SENTENCE_YEAR_INHERITED, CAPTURE_TIMESTAMP_RELATIVE, CAPTURE_TIMESTAMP_RELATIVE_DURATION, CAPTURE_TIMESTAMP_WEEKDAY, EXPLICIT_TIME, EXPLICIT_RANGE, null]
+      description: FILE_METADATA bases resolve relative dates from low-confidence uploaded-file metadata. SYSTEM_TIMESTAMP bases use the persisted clip upload time or current system time. ACTIVITY_DATE bases resolve a related Commitment deadline from the proposed Activity date.
+      enum: [EXPLICIT_ABSOLUTE, SAME_SENTENCE_YEAR_INHERITED, CAPTURE_TIMESTAMP_RELATIVE, CAPTURE_TIMESTAMP_RELATIVE_DURATION, CAPTURE_TIMESTAMP_WEEKDAY, FILE_METADATA_RELATIVE, FILE_METADATA_RELATIVE_DURATION, FILE_METADATA_WEEKDAY, SYSTEM_TIMESTAMP_RELATIVE, SYSTEM_TIMESTAMP_RELATIVE_DURATION, SYSTEM_TIMESTAMP_WEEKDAY, ACTIVITY_DATE_RELATIVE, ACTIVITY_DATE_RELATIVE_DURATION, ACTIVITY_DATE_WEEKDAY, CONTEXTUAL_DATE, OPERATIONAL_CONVENTION, SAME_ACTIVITY_PERIOD_INFERRED, EXPLICIT_TIME, EXPLICIT_RANGE, null]
     AiProposalTemporalInterpretation:
       type: string
       enum: [EXACT, BEFORE, ON_OR_BEFORE, AFTER, ON_OR_AFTER, APPROXIMATE_PERIOD, UNRESOLVED, TIME_OF_DAY, DATE_RANGE]
@@ -5169,6 +5289,7 @@ components:
         sourceItemId:
           type: string
           format: uuid
+          description: Stable proposal-local source ID. A recovered Activity time may use a deterministic ID derived from the source Activity and START/END role, without changing the immutable extraction array.
         target:
           oneOf:
             - $ref: '#/components/schemas/AiProposalTemporalTarget'
@@ -5194,7 +5315,7 @@ components:
         proposedDateLocal:
           type: [string, 'null']
           format: date
-          description: Exact date written to a target field when safely resolved. For BEFORE, this is the last safe date before the boundary. Approximate periods never populate this field.
+          description: Editable date proposal for a target field, requiring human confirmation. For BEFORE this is the last safe date before the boundary. Supported approximate periods may populate this field under an explained operational convention; they remain APPROXIMATE even with HIGH confidence.
         interpretation:
           $ref: '#/components/schemas/AiProposalTemporalInterpretation'
         boundaryDateLocal:
@@ -5239,6 +5360,46 @@ components:
           type: [string, 'null']
           format: time
           description: User-confirmed local time written to the Activity; null unless the user confirmed an extracted time.
+        warningCode:
+          type: [string, 'null']
+          enum: [temporal_link_unresolved, day_duration_conflict, day_context_unresolved, temporal_cue_conflict, null]
+          readOnly: true
+          description: Optional owner-private review warning; never causes an automatic CRM write. Absent in historical drafts.
+        alternativeDateLocal:
+          type: [string, 'null']
+          format: date
+          readOnly: true
+          description: Alternative relative candidate retained when a spoken day of month conflicts with a duration.
+        referenceDateLocal:
+          type: [string, 'null']
+          format: date
+          readOnly: true
+          description: Activity reference date used to check the combined day-of-month and duration cues.
+        contextualMonthYear:
+          type: boolean
+          readOnly: true
+          default: false
+          description: Missing month/year components were inferred from the Activity/reference context. Confidence and explanation identify any provisional choice; the proposed value remains editable.
+        confidence:
+          type: [string, 'null']
+          enum: [HIGH, MEDIUM, LOW, null]
+          readOnly: true
+          description: Confidence in the proposed date/time, distinct from extraction certainty. Calculations using unverified file metadata or system fallback cannot be HIGH. Absent in historical drafts.
+        dateKind:
+          type: [string, 'null']
+          enum: [EXACT, CALCULATED, APPROXIMATE, null]
+          readOnly: true
+          description: Separates spoken dates from calendar calculations and operational approximations. Human acceptance does not change this source classification.
+        explanation:
+          type: [string, 'null']
+          maxLength: 1000
+          readOnly: true
+          description: Brief deterministic explanation of the convention, inference, or conflict; the original wording remains in originalText/evidence.
+        referenceSource:
+          type: [string, 'null']
+          maxLength: 64
+          readOnly: true
+          description: Safe provenance code of the reference actually used (Activity-date source or per-clip timestamp basis); no private identifier or content.
     AiProposalTemporalMapping:
       type: object
       additionalProperties: false
@@ -5255,14 +5416,89 @@ components:
           type: [string, 'null']
           format: uuid
           description: Proposal-local Commitment item ID; null when target is ACTIVITY.
+    AiProposalCustomerMatchesResponse:
+      type: object
+      additionalProperties: false
+      required: [mentions, newCustomerCandidates, newCustomerMatchStatus]
+      properties:
+        mentions:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/AiProposalCustomerMentionMatches'
+        newCustomerCandidates:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/AiProposalCustomerCandidate'
+          description: >-
+            Minimal advisory candidates for the saved private new-Customer
+            draft. No candidate data is returned until the owner saves the
+            draft; client-supplied names are never accepted in query strings.
+        newCustomerMatchStatus:
+          type: string
+          enum: [NO_DRAFT, NEEDS_INPUT, NO_MATCH, EXACT_MATCH, MULTIPLE_EXACT_MATCHES, POSSIBLE_MATCHES]
+    AiProposalCustomerMentionMatches:
+      type: object
+      additionalProperties: false
+      required: [sourceItemId, mention, status, candidates]
+      properties:
+        sourceItemId:
+          type: string
+          format: uuid
+        mention:
+          type: string
+          maxLength: 300
+          description: Source-backed Customer mention text visible only to the proposal owner.
+        status:
+          type: string
+          enum: [NO_MATCH, EXACT_MATCH, MULTIPLE_EXACT_MATCHES, POSSIBLE_MATCHES, AMBIGUOUS_MENTION]
+        candidates:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/AiProposalCustomerCandidate'
+    AiProposalCustomerCandidate:
+      type: object
+      additionalProperties: false
+      required: [customerId, displayName, matchKind]
+      properties:
+        customerId:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+          maxLength: 200
+          description: Legal name or trade name for owner-private selection; no fiscal, contact or audit fields are returned.
+        matchKind:
+          type: string
+          enum: [EXACT, POSSIBLE]
     AiProposalActivityDraft:
       type: object
       additionalProperties: false
-      required: [customerId, title, type, status, activityDateLocal, activityTimeLocal, activityEndTimeLocal, notes, summary, location, responsibleUserId, contactIds]
+      required: [customerId, customerDecisionState, suggestedCustomerId, newCustomer, acknowledgedDuplicateIds, title, type, status, activityDateLocal, activityDateState, activityDateSource, activityDateSourceClipId, activityTimeLocal, activityEndTimeLocal, notes, summary, location, responsibleUserId, contactIds, contactResolutions]
       properties:
         customerId:
           type: [string, 'null']
           format: uuid
+        customerDecisionState:
+          type: string
+          enum: [UNINITIALIZED, AUTO_SUGGESTED, USER_SELECTED, USER_DISMISSED, AUTO_NEW_CUSTOMER_DRAFT, USER_EDITED_NEW_CUSTOMER_DRAFT, USER_CONFIRMED_DISTINCT, LEGACY_UNRESOLVED]
+        suggestedCustomerId:
+          type: [string, 'null']
+          format: uuid
+          description: Private advisory exact-match suggestion; never a confirmed CRM association by itself.
+        newCustomer:
+          oneOf:
+            - $ref: '#/components/schemas/AiProposalNewCustomerDraft'
+            - type: 'null'
+        acknowledgedDuplicateIds:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
         title:
           type: string
           maxLength: 200
@@ -5277,6 +5513,16 @@ components:
         activityDateLocal:
           type: [string, 'null']
           format: date
+          description: New proposals initialize an editable Activity date using exact evidence, coherent relative inference, or the best timestamp fallback through the current system date. Null remains valid for legacy proposals and an explicit user clear.
+        activityDateState:
+          type: string
+          enum: [UNINITIALIZED, AUTO_SUGGESTED, USER_EDITED, USER_DISMISSED, LEGACY_UNRESOLVED]
+        activityDateSource:
+          type: [string, 'null']
+          enum: [EXPLICIT, RELATIVE_RESOLVED, FILE_METADATA_RELATIVE, RECORDING_DATE_DEFAULT, FILE_METADATA_HINT, SYSTEM_TIMESTAMP_RELATIVE, SYSTEM_DATE_DEFAULT, MANUAL, UNRESOLVED, null]
+        activityDateSourceClipId:
+          type: [string, 'null']
+          format: uuid
         activityTimeLocal:
           type: [string, 'null']
           format: time
@@ -5304,6 +5550,96 @@ components:
           items:
             type: string
             format: uuid
+        contactResolutions:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/AiProposalContactResolution'
+    AiProposalNewCustomerDraft:
+      type: object
+      additionalProperties: false
+      required: [legalName, tradeName, taxIdentifier, taxCountryCode, email, phone, website, notes, commercialGroupId]
+      description: Editable private draft; omitted source facts remain blank and create no shared Customer until human confirmation.
+      properties:
+        legalName:
+          type: string
+          maxLength: 100
+        tradeName:
+          type: [string, 'null']
+          maxLength: 100
+        taxIdentifier:
+          type: [string, 'null']
+          maxLength: 20
+        taxCountryCode:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        email:
+          type: [string, 'null']
+          format: email
+          maxLength: 254
+        phone:
+          type: [string, 'null']
+          maxLength: 32
+        website:
+          type: [string, 'null']
+          format: uri
+          maxLength: 255
+        notes:
+          type: [string, 'null']
+          maxLength: 4000
+        commercialGroupId:
+          type: [string, 'null']
+          format: uuid
+    AiProposalNewCustomerDraftPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        legalName:
+          type: string
+          maxLength: 100
+        tradeName:
+          type: [string, 'null']
+          maxLength: 100
+        taxIdentifier:
+          type: [string, 'null']
+          maxLength: 20
+        taxCountryCode:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        email:
+          type: [string, 'null']
+          format: email
+          maxLength: 254
+        phone:
+          type: [string, 'null']
+          maxLength: 32
+        website:
+          type: [string, 'null']
+          format: uri
+          maxLength: 255
+        notes:
+          type: [string, 'null']
+          maxLength: 4000
+        commercialGroupId:
+          type: [string, 'null']
+          format: uuid
+    AiProposalContactResolution:
+      type: object
+      additionalProperties: false
+      required: [sourceItemId, mention, contactId, state]
+      properties:
+        sourceItemId:
+          type: string
+          format: uuid
+        mention:
+          type: string
+          maxLength: 300
+        contactId:
+          type: [string, 'null']
+          format: uuid
+        state:
+          type: string
+          enum: [UNINITIALIZED, AUTO_SUGGESTED, USER_SELECTED, USER_DISMISSED]
     AiProposalCommitmentDraft:
       type: object
       additionalProperties: false
@@ -5356,6 +5692,23 @@ components:
         customerId:
           type: [string, 'null']
           format: uuid
+        customerDecisionState:
+          type: string
+          enum: [UNINITIALIZED, AUTO_SUGGESTED, USER_SELECTED, USER_DISMISSED, AUTO_NEW_CUSTOMER_DRAFT, USER_EDITED_NEW_CUSTOMER_DRAFT, USER_CONFIRMED_DISTINCT, LEGACY_UNRESOLVED]
+        suggestedCustomerId:
+          type: [string, 'null']
+          format: uuid
+        newCustomer:
+          oneOf:
+            - $ref: '#/components/schemas/AiProposalNewCustomerDraftPatch'
+            - type: 'null'
+        acknowledgedDuplicateIds:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
         title:
           type: string
           maxLength: 200
@@ -5370,6 +5723,16 @@ components:
         activityDateLocal:
           type: [string, 'null']
           format: date
+          description: New proposals initialize an editable Activity date using exact evidence, coherent relative inference, or the best timestamp fallback through the current system date. Null remains valid for legacy proposals and an explicit user clear.
+        activityDateState:
+          type: string
+          enum: [UNINITIALIZED, AUTO_SUGGESTED, USER_EDITED, USER_DISMISSED, LEGACY_UNRESOLVED]
+        activityDateSource:
+          type: [string, 'null']
+          enum: [EXPLICIT, RELATIVE_RESOLVED, FILE_METADATA_RELATIVE, RECORDING_DATE_DEFAULT, FILE_METADATA_HINT, SYSTEM_TIMESTAMP_RELATIVE, SYSTEM_DATE_DEFAULT, MANUAL, UNRESOLVED, null]
+        activityDateSourceClipId:
+          type: [string, 'null']
+          format: uuid
         activityTimeLocal:
           type: [string, 'null']
           format: time
@@ -5395,6 +5758,11 @@ components:
           items:
             type: string
             format: uuid
+        contactResolutions:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/AiProposalContactResolution'
     AiProposalDraftMergePatch:
       type: object
       additionalProperties: false
@@ -5421,6 +5789,10 @@ components:
       additionalProperties: false
       required: [activityId, commitmentIds, confirmedAtUtc, confirmedByUserId, confirmedTemporalValues]
       properties:
+        customerId:
+          type: [string, 'null']
+          format: uuid
+          description: Private receipt reference for a Customer created during confirmation; never exposed on shared CRM records.
         activityId:
           type: string
           format: uuid
@@ -5478,13 +5850,13 @@ components:
           format: uuid
         proposalSchemaVersion:
           type: integer
-          enum: [1]
+          enum: [1, 2]
         resultSchemaVersion:
           type: integer
-          enum: [1, 2]
+          enum: [1, 2, 3]
         extractionSchemaVersion:
           type: integer
-          enum: [1, 2]
+          enum: [1, 2, 3]
         state:
           $ref: '#/components/schemas/AiProposalState'
         createdAtUtc:
@@ -5571,6 +5943,10 @@ components:
           type: [string, 'null']
           format: date-time
           description: Optional client capture timestamp for an in-app recording only. The server may discard implausible values. Imported uploads should omit it.
+        fileLastModifiedAtUtc:
+          type: [string, 'null']
+          format: date-time
+          description: Optional untrusted browser file modification timestamp for imported audio only; stored separately from capture time.
     PrivateNoteMergePatch:
       type: object
       additionalProperties: false
@@ -5613,6 +5989,13 @@ components:
             type: [string, 'null']
             format: date-time
           description: Optional capture-start timestamps aligned by index with repeated new audio parts. Omit for file uploads and older clients.
+        fileLastModifiedAtUtc:
+          type: array
+          maxItems: 12
+          items:
+            type: [string, 'null']
+            format: date-time
+          description: Optional untrusted imported-file timestamps aligned by index with repeated new audio parts. Stored separately from capture time.
     PrivateNoteMultipartSaveRequest:
       type: object
       additionalProperties: false

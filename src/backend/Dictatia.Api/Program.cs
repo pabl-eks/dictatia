@@ -7,6 +7,7 @@ using Dictatia.Api.Activities.Api;
 using Dictatia.Api.Commitments.Api;
 using Dictatia.Api.Recordings.Api;
 using Dictatia.Api.AIProcessing.Api;
+using Dictatia.Api.AIProcessing.Application;
 using Microsoft.OpenApi;
 using Microsoft.AspNetCore.HttpOverrides;
 using System.Globalization;
@@ -631,6 +632,20 @@ builder.Services.AddOpenApi("v1", options =>
                 SetProposalEnum(stateSchema, "DRAFT", "DISCARDED", "CONFIRMED");
             if (proposalSchemas.TryGetValue("AiProposalTemporalSuggestion", out var temporalComponent) && temporalComponent is OpenApiSchema temporalSchema && temporalSchema.Properties is { } temporalProperties)
             {
+                foreach (var name in new[] { "warningCode", "alternativeDateLocal", "referenceDateLocal", "contextualMonthYear", "confidence", "dateKind", "explanation", "referenceSource" })
+                {
+                    if (temporalProperties.TryGetValue(name, out var component) && component is OpenApiSchema property)
+                        property.ReadOnly = true;
+                    temporalSchema.Required?.Remove(name);
+                }
+                if (temporalProperties.TryGetValue("warningCode", out var warningComponent) && warningComponent is OpenApiSchema warningSchema)
+                {
+                    warningSchema.Type = JsonSchemaType.String | JsonSchemaType.Null;
+                    SetProposalEnum(warningSchema, "temporal_link_unresolved", "day_duration_conflict", "day_context_unresolved", "temporal_cue_conflict");
+                }
+                foreach (var (name, values) in new Dictionary<string, string[]> { ["confidence"] = ["HIGH", "MEDIUM", "LOW"], ["dateKind"] = ["EXACT", "CALCULATED", "APPROXIMATE"] })
+                    if (temporalProperties.TryGetValue(name, out var component) && component is OpenApiSchema property)
+                        SetProposalEnum(property, values);
                 if (temporalProperties.TryGetValue("target", out var targetComponent) && targetComponent is OpenApiSchema targetSchema)
                 {
                     targetSchema.Type = JsonSchemaType.String | JsonSchemaType.Null;
@@ -639,7 +654,13 @@ builder.Services.AddOpenApi("v1", options =>
                 if (temporalProperties.TryGetValue("resolutionBasis", out var basisComponent) && basisComponent is OpenApiSchema basisSchema)
                 {
                     basisSchema.Type = JsonSchemaType.String | JsonSchemaType.Null;
-                    basisSchema.Enum = [JsonValue.Create("EXPLICIT_ABSOLUTE")!, JsonValue.Create("SAME_SENTENCE_YEAR_INHERITED")!, JsonValue.Create("CAPTURE_TIMESTAMP_RELATIVE")!, JsonValue.Create("CAPTURE_TIMESTAMP_RELATIVE_DURATION")!, JsonValue.Create("CAPTURE_TIMESTAMP_WEEKDAY")!, JsonValue.Create("EXPLICIT_TIME")!, JsonValue.Create("EXPLICIT_RANGE")!, JsonValue.Create((string?)null)!];
+                    basisSchema.Enum = [JsonValue.Create("EXPLICIT_ABSOLUTE")!, JsonValue.Create("SAME_SENTENCE_YEAR_INHERITED")!, JsonValue.Create("CAPTURE_TIMESTAMP_RELATIVE")!, JsonValue.Create("CAPTURE_TIMESTAMP_RELATIVE_DURATION")!, JsonValue.Create("CAPTURE_TIMESTAMP_WEEKDAY")!, JsonValue.Create("FILE_METADATA_RELATIVE")!, JsonValue.Create("FILE_METADATA_RELATIVE_DURATION")!, JsonValue.Create("FILE_METADATA_WEEKDAY")!, JsonValue.Create("SYSTEM_TIMESTAMP_RELATIVE")!, JsonValue.Create("SYSTEM_TIMESTAMP_RELATIVE_DURATION")!, JsonValue.Create("SYSTEM_TIMESTAMP_WEEKDAY")!, JsonValue.Create("ACTIVITY_DATE_RELATIVE")!, JsonValue.Create("ACTIVITY_DATE_RELATIVE_DURATION")!, JsonValue.Create("ACTIVITY_DATE_WEEKDAY")!, JsonValue.Create("EXPLICIT_TIME")!, JsonValue.Create("EXPLICIT_RANGE")!, JsonValue.Create((string?)null)!];
+                }
+                if (temporalProperties.TryGetValue("resolutionBasis", out var expandedBasisComponent) && expandedBasisComponent is OpenApiSchema expandedBasis)
+                {
+                    expandedBasis.Enum!.Add(JsonValue.Create("CONTEXTUAL_DATE")!);
+                    expandedBasis.Enum.Add(JsonValue.Create("OPERATIONAL_CONVENTION")!);
+                    expandedBasis.Enum.Add(JsonValue.Create("SAME_ACTIVITY_PERIOD_INFERRED")!);
                 }
                 if (temporalProperties.TryGetValue("interpretation", out var interpretationComponent) && interpretationComponent is OpenApiSchema interpretationSchema)
                     SetProposalEnum(interpretationSchema, "EXACT", "BEFORE", "ON_OR_BEFORE", "AFTER", "ON_OR_AFTER", "APPROXIMATE_PERIOD", "UNRESOLVED", "TIME_OF_DAY", "DATE_RANGE");
@@ -1154,7 +1175,7 @@ builder.Services.AddOpenApi("v1", options =>
                 var completedTranscriptionsSchema = ArraySchema(
                     new OpenApiSchemaReference("AiJobClipTranscript", document), minItems: 1, maxItems: 12);
                 completedTranscriptionsSchema.Description = "Completed clip transcriptions in source order; this is a prefix until all clips are complete. Each transcript and the aggregate are bounded by configured UTF-8 byte limits.";
-                var multiClipResultSchema = ObjectSchema(
+                var multiClipResultV2Schema = ObjectSchema(
                     new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
                     {
                         ["schemaVersion"] = new OpenApiSchema { Type = JsonSchemaType.Integer, Enum = [JsonValue.Create(2)!] },
@@ -1175,7 +1196,53 @@ builder.Services.AddOpenApi("v1", options =>
                         }
                     },
                     "schemaVersion", "source", "status", "transcriptions", "extraction");
-                multiClipResultSchema.Description = "Version 2 ordered, incrementally persisted multi-clip result document; its schemaVersion is independent from extraction.schemaVersion. Configurable UTF-8 defaults are 65536 bytes per transcript, 524288 bytes total transcripts, 65536 bytes for extraction and 1048576 bytes for the full persisted JSON document.";
+                multiClipResultV2Schema.Description = "Historical version 2 ordered, incrementally persisted multi-clip result document. Existing v2 jobs remain readable.";
+                aiJobSchemas["AiJobMultiClipResultV2"] = multiClipResultV2Schema;
+
+                var resultWarningCode = new OpenApiSchema
+                {
+                    Type = JsonSchemaType.String,
+                    Enum = [JsonValue.Create(AiJobResultWarningCodes.UnverifiedExtractionItemsOmitted)!, JsonValue.Create(AiJobResultWarningCodes.TemporalLinkUnresolved)!],
+                    Description = "Fixed safe codes for omitted unverifiable extraction evidence or an unresolved optional temporal relationship."
+                };
+                aiJobSchemas["AiJobResultWarningCode"] = resultWarningCode;
+                var resultWarnings = ArraySchema(new OpenApiSchemaReference("AiJobResultWarningCode", document), maxItems: 10, uniqueItems: true);
+                resultWarnings.Description = "Fixed, non-sensitive warning codes only; never includes transcript text, evidence or provider response content.";
+
+                var multiClipResultV3Schema = ObjectSchema(
+                    new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+                    {
+                        ["schemaVersion"] = new OpenApiSchema { Type = JsonSchemaType.Integer, Enum = [JsonValue.Create(3)!] },
+                        ["source"] = new OpenApiSchemaReference("AiJobMultiClipSource", document),
+                        ["status"] = new OpenApiSchema
+                        {
+                            Type = JsonSchemaType.String,
+                            Enum = [JsonValue.Create("PARTIAL")!, JsonValue.Create("COMPLETED")!]
+                        },
+                        ["transcriptions"] = completedTranscriptionsSchema,
+                        ["extraction"] = new OpenApiSchema
+                        {
+                            OneOf =
+                            [
+                                new OpenApiSchemaReference("AiJobStructuredExtraction", document),
+                                new OpenApiSchema { Type = JsonSchemaType.Null }
+                            ]
+                        },
+                        ["warnings"] = resultWarnings
+                    },
+                    "schemaVersion", "source", "status", "transcriptions", "extraction", "warnings");
+                multiClipResultV3Schema.Description = "Version 3 ordered, incrementally persisted multi-clip result document. Its schemaVersion is independent from extraction.schemaVersion. Warnings indicate that unverifiable extraction items were omitted while verifiable results remain reviewable.";
+                aiJobSchemas["AiJobMultiClipResultV3"] = multiClipResultV3Schema;
+
+                var multiClipResultSchema = new OpenApiSchema
+                {
+                    OneOf =
+                    [
+                        new OpenApiSchemaReference("AiJobMultiClipResultV2", document),
+                        new OpenApiSchemaReference("AiJobMultiClipResultV3", document)
+                    ],
+                    Description = "Versioned owner-private multi-clip result. Historical version 2 and current version 3 remain readable."
+                };
                 aiJobSchemas["AiJobMultiClipResult"] = multiClipResultSchema;
                 responseProperties["result"] = new OpenApiSchema
                 {
