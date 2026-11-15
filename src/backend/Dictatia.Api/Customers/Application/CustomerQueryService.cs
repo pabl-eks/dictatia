@@ -14,6 +14,7 @@ public sealed record CustomerListResult(IReadOnlyList<CustomerListItem> Items, i
 
 public sealed record DuplicateCandidate(Guid Id, string LegalName, string? TradeName, string? TaxIdentifier,
     string TaxCountryCode, bool IsActive, double Relevance);
+public sealed record ProposalCustomerMatchCandidate(Guid CustomerId, string DisplayName, bool IsExact);
 
 public sealed class CustomerQueryService(DictatiaDbContext db)
 {
@@ -105,6 +106,27 @@ public sealed class CustomerQueryService(DictatiaDbContext db)
             .Select(customer => new DuplicateCandidate(customer.Id, customer.LegalName, customer.TradeName, customer.TaxIdentifier, customer.TaxCountryCode, customer.IsActive,
                 legal == null ? (trade == null ? 0 : EF.Functions.TrigramsSimilarity(customer.SearchTradeName ?? string.Empty, trade)) : EF.Functions.TrigramsSimilarity(customer.SearchLegalName, legal)))
             .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<ProposalCustomerMatchCandidate>> FindProposalMatchesAsync(
+        string? mention, CancellationToken cancellationToken) =>
+        await FindProposalMatchesAsync(mention, mention, cancellationToken);
+
+    public async Task<IReadOnlyList<ProposalCustomerMatchCandidate>> FindProposalMatchesAsync(
+        string? legalName, string? tradeName, CancellationToken cancellationToken)
+    {
+        var legal = CustomerNormalization.NormalizeSearchValue(legalName);
+        var trade = CustomerNormalization.NormalizeSearchValue(tradeName);
+        if (string.IsNullOrWhiteSpace(legal) && string.IsNullOrWhiteSpace(trade)) return [];
+        var candidates = await FindDuplicatesAsync(legalName, tradeName, null, cancellationToken);
+        return candidates.Select(candidate => new ProposalCustomerMatchCandidate(
+            candidate.Id,
+            string.IsNullOrWhiteSpace(candidate.TradeName) ? candidate.LegalName : $"{candidate.LegalName} ({candidate.TradeName})",
+            string.Equals(CustomerNormalization.NormalizeSearchValue(candidate.LegalName), legal, StringComparison.Ordinal) ||
+                string.Equals(CustomerNormalization.NormalizeSearchValue(candidate.TradeName), legal, StringComparison.Ordinal) ||
+                string.Equals(CustomerNormalization.NormalizeSearchValue(candidate.LegalName), trade, StringComparison.Ordinal) ||
+                string.Equals(CustomerNormalization.NormalizeSearchValue(candidate.TradeName), trade, StringComparison.Ordinal)))
+            .ToArray();
     }
 
     public Task<List<CustomerAddress>> GetAddressesAsync(Guid customerId, CancellationToken cancellationToken) =>

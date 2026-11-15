@@ -12,6 +12,7 @@ type AudioClip = {
   byteLength: number
   durationSeconds: number
   recordedAtUtc: string | null
+  importedFileModifiedAtUtc?: string | null
   createdAtUtc: string
 }
 type LegacyAudio = { contentType: string; byteLength: number; durationSeconds: number; recordedAtUtc?: string | null }
@@ -534,10 +535,10 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
       const csrf = await getCsrf(); const modern = formMode === 'create' || isModernNote(selected) || pendingClips.length > 1 || (pendingClipRemovals.size > 0 && !legacySingleMode)
       let response: Response
       if (formMode === 'create') {
-        const body = new FormData(); if (formText.trim()) body.set('text', formText); if (formCustomerId) body.set('customerId', formCustomerId); pendingClips.forEach(clip => { body.append('audio', clip.file, clip.file.name); body.append('recordedAtUtc', clip.recordedAtUtc ?? '') })
+        const body = new FormData(); if (formText.trim()) body.set('text', formText); if (formCustomerId) body.set('customerId', formCustomerId); pendingClips.forEach(clip => { body.append('audio', clip.file, clip.file.name); body.append('recordedAtUtc', clip.recordedAtUtc ?? ''); body.append('fileLastModifiedAtUtc', clip.recordedAtUtc === null && clip.file.lastModified > 0 ? new Date(clip.file.lastModified).toISOString() : '') })
         response = await fetch('/api/v1/private-notes', { method: 'POST', credentials: 'include', headers: { 'X-CSRF-TOKEN': csrf, 'Idempotency-Key': await getSaveKey() }, body })
       } else if (modern) {
-        const body = new FormData(); body.set('operations', JSON.stringify({ text: formText, customerId: formCustomerId || null, removeClipIds: [...pendingClipRemovals], recordedAtUtc: pendingClips.map(clip => clip.recordedAtUtc) })); pendingClips.forEach(clip => body.append('audio', clip.file, clip.file.name))
+        const body = new FormData(); body.set('operations', JSON.stringify({ text: formText, customerId: formCustomerId || null, removeClipIds: [...pendingClipRemovals], recordedAtUtc: pendingClips.map(clip => clip.recordedAtUtc), fileLastModifiedAtUtc: pendingClips.map(clip => clip.recordedAtUtc === null && clip.file.lastModified > 0 ? new Date(clip.file.lastModified).toISOString() : null) })); pendingClips.forEach(clip => body.append('audio', clip.file, clip.file.name))
         response = await fetch('/api/v1/private-notes/' + selected!.id, { method: 'PATCH', credentials: 'include', headers: { 'X-CSRF-TOKEN': csrf, 'If-Match': etag!, 'Idempotency-Key': await getSaveKey() }, body })
       } else {
         const patch: Record<string, unknown> = { text: formText, customerId: formCustomerId || null }; if (pendingClipRemovals.size > 0) patch.removeAudio = true
@@ -549,7 +550,7 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
       }
       let next = await response.json() as PrivateNote; let responseEtag = response.headers.get('ETag') ?? etag
       if (!modern && formMode === 'edit' && pendingClips.length === 1 && pendingClipRemovals.size === 0) {
-        const audioBody = new FormData(); audioBody.set('audio', pendingClips[0].file, pendingClips[0].file.name); if (pendingClips[0].recordedAtUtc) audioBody.set('recordedAtUtc', pendingClips[0].recordedAtUtc)
+        const audioBody = new FormData(); audioBody.set('audio', pendingClips[0].file, pendingClips[0].file.name); if (pendingClips[0].recordedAtUtc) audioBody.set('recordedAtUtc', pendingClips[0].recordedAtUtc); else if (pendingClips[0].file.lastModified > 0) audioBody.set('fileLastModifiedAtUtc', new Date(pendingClips[0].file.lastModified).toISOString())
         const audioResponse = await fetch('/api/v1/private-notes/' + selected!.id + '/audio', { method: 'POST', credentials: 'include', headers: { 'X-CSRF-TOKEN': csrf, 'If-Match': responseEtag!, 'Idempotency-Key': await getSaveKey() }, body: audioBody })
         if (!audioResponse.ok) {
           if (audioResponse.status === 412) { setFormError(null); setConcurrencyConflict(true); setConcurrencyPopupOpen(true); return }

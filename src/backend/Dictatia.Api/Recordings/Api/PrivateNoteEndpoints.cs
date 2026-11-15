@@ -119,17 +119,18 @@ public static class PrivateNoteEndpoints
         if (!string.IsNullOrWhiteSpace(customerText) && (!Guid.TryParse(customerText, out var parsedCustomerId)))
             return await Validation(context, new Dictionary<string, string[]>(StringComparer.Ordinal) { ["customerId"] = ["CustomerId must be a valid UUID."] });
         else if (Guid.TryParse(customerText, out parsedCustomerId)) customerId = parsedCustomerId;
-        if (form.Keys.Any(keyName => keyName is not ("text" or "customerId" or "recordedAtUtc")))
+        if (form.Keys.Any(keyName => keyName is not ("text" or "customerId" or "recordedAtUtc" or "fileLastModifiedAtUtc")))
             return await Problem(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
         if (form.Files.Any(file => !string.Equals(file.Name, "audio", StringComparison.Ordinal)))
             return await Validation(context, new Dictionary<string, string[]>(StringComparer.Ordinal) { ["audio"] = ["Only audio fields are allowed."] });
-        var (uploads, recordedAtErrors) = ParseUploads(form.Files, form["recordedAtUtc"]);
+        var (uploads, recordedAtErrors) = ParseUploads(form.Files, form["recordedAtUtc"], form["fileLastModifiedAtUtc"]);
         if (recordedAtErrors.Count > 0) return await Validation(context, recordedAtErrors);
         var fingerprintDocument = JsonSerializer.SerializeToDocument(new
         {
             customerId,
             text,
-            recordedAtUtc = uploads.Select(upload => upload.RecordedAtUtc).ToArray()
+            recordedAtUtc = uploads.Select(upload => upload.RecordedAtUtc).ToArray(),
+            fileLastModifiedAtUtc = uploads.Select(upload => upload.ImportedFileModifiedAtUtc).ToArray()
         }, JsonOptions);
         try
         {
@@ -239,13 +240,14 @@ public static class PrivateNoteEndpoints
         IFormCollection form;
         try { if (context.Request.ContentLength > LegacyMaxBodyBytes) return await Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large"); form = await context.Request.ReadFormAsync(cancellationToken); }
         catch (InvalidDataException) { return await Problem(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large"); }
-        if (form.Keys.Any(keyName => keyName is not ("audio" or "recordedAtUtc")) || form.Files.Count != 1 || !string.Equals(form.Files[0].Name, "audio", StringComparison.Ordinal)) return await Validation(context, new() { ["audio"] = ["Exactly one audio field is required."] });
-        var (uploads, captureErrors) = ParseUploads(form.Files, form["recordedAtUtc"]);
+        if (form.Keys.Any(keyName => keyName is not ("audio" or "recordedAtUtc" or "fileLastModifiedAtUtc")) || form.Files.Count != 1 || !string.Equals(form.Files[0].Name, "audio", StringComparison.Ordinal)) return await Validation(context, new() { ["audio"] = ["Exactly one audio field is required."] });
+        var (uploads, captureErrors) = ParseUploads(form.Files, form["recordedAtUtc"], form["fileLastModifiedAtUtc"]);
         if (captureErrors.Count > 0) return await Validation(context, captureErrors);
         using var stream = uploads[0].Content;
         var recordedAtFingerprint = uploads[0].RecordedAtUtc?.ToString("O", System.Globalization.CultureInfo.InvariantCulture) ?? "none";
+        var fileTimestampFingerprint = uploads[0].ImportedFileModifiedAtUtc?.ToString("O", System.Globalization.CultureInfo.InvariantCulture) ?? "none";
         var result = await service.AttachAudioAsync(owner.Value, noteId, context.Request.Headers.IfMatch.ToString(), key,
-            $"{noteId:D}|{recordedAtFingerprint}", new PrivateNoteAudioUpload(stream, uploads[0].DeclaredContentType, uploads[0].FileName, uploads[0].RecordedAtUtc), cancellationToken);
+            $"{noteId:D}|{recordedAtFingerprint}|{fileTimestampFingerprint}", new PrivateNoteAudioUpload(stream, uploads[0].DeclaredContentType, uploads[0].FileName, uploads[0].RecordedAtUtc, uploads[0].ImportedFileModifiedAtUtc), cancellationToken);
         if (result.Errors.Count > 0) return await Validation(context, result.Errors);
         if (result.ConflictCode is not null) return await HandleMutationConflict(context, result.ConflictCode);
         context.Response.Headers.ETag = ETagUtility.Format(result.Note!.ConcurrencyToken);
@@ -436,13 +438,14 @@ public static class PrivateNoteEndpoints
                 .OrderBy(item => item.CreatedAtUtc)
                 .ThenBy(item => item.Id)
                 .Select(item => new PrivateNoteAudioClip(item.Id, item.OriginalFileName, item.ContentType,
-                    item.ByteLength, item.DurationSeconds, item.CreatedAtUtc, item.RecordedAtUtc))
+                    item.ByteLength, item.DurationSeconds, item.CreatedAtUtc, item.RecordedAtUtc, item.ImportedFileModifiedAtUtc))
                 .ToArray(),
             note.CreatedAtUtc, note.UpdatedAtUtc);
 
     private static (PrivateNoteAudioUpload[] Uploads, Dictionary<string, string[]> Errors) ParseUploads(
         IFormFileCollection files,
-        Microsoft.Extensions.Primitives.StringValues recordedAtValues)
+        Microsoft.Extensions.Primitives.StringValues recordedAtValues,
+        Microsoft.Extensions.Primitives.StringValues fileLastModifiedValues)
     {
         var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
         if (recordedAtValues.Count != 0 && recordedAtValues.Count != files.Count)
@@ -450,8 +453,14 @@ public static class PrivateNoteEndpoints
             errors["recordedAtUtc"] = ["Provide one capture timestamp for each audio part or omit the field."];
             return ([], errors);
         }
+        if (fileLastModifiedValues.Count != 0 && fileLastModifiedValues.Count != files.Count)
+        {
+            errors["fileLastModifiedAtUtc"] = ["Provide one file timestamp for each audio part or omit the field."];
+            return ([], errors);
+        }
 
         var timestamps = new DateTimeOffset?[files.Count];
+        var fileTimestamps = new DateTimeOffset?[files.Count];
         for (var index = 0; index < files.Count; index++)
         {
             if (recordedAtValues.Count > 0 && !string.IsNullOrWhiteSpace(recordedAtValues[index]))
@@ -468,16 +477,30 @@ public static class PrivateNoteEndpoints
                 }
                 timestamps[index] = parsed.ToUniversalTime();
             }
+            if (fileLastModifiedValues.Count > 0 && TryParseExplicitOffsetDateTime(fileLastModifiedValues[index], out var importedTimestamp) &&
+                importedTimestamp > DateTimeOffset.UnixEpoch && importedTimestamp <= DateTimeOffset.UtcNow.AddDays(1))
+                fileTimestamps[index] = importedTimestamp.ToUniversalTime();
         }
 
         var uploads = new PrivateNoteAudioUpload[files.Count];
         for (var index = 0; index < files.Count; index++)
         {
             var file = files[index];
-            uploads[index] = new PrivateNoteAudioUpload(file.OpenReadStream(), file.ContentType, file.FileName, timestamps[index]);
+            uploads[index] = new PrivateNoteAudioUpload(file.OpenReadStream(), file.ContentType, file.FileName, timestamps[index], fileTimestamps[index]);
         }
 
         return (uploads, errors);
+    }
+
+    private static bool TryParseExplicitOffsetDateTime(string? text, out DateTimeOffset value)
+    {
+        value = default;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var offsetIndex = text.Length - 6;
+        var hasExplicitOffset = text.EndsWith('Z') || text.EndsWith('z') ||
+            (offsetIndex >= 0 && (text[offsetIndex] == '+' || text[offsetIndex] == '-') && text[offsetIndex + 3] == ':');
+        return hasExplicitOffset && DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out value);
     }
 
     private static string SafeDownloadFileName(string original, string extension, Guid noteId, Guid clipId)

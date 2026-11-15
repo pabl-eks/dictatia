@@ -45,15 +45,15 @@ public sealed class PrivateNote
         return storageKey;
     }
 
-    public PrivateNoteAudioClip AttachAudio(string originalFileName, string contentType, long byteLength, double durationSeconds, string storageKey, DateTime nowUtc, DateTimeOffset? recordedAtUtc = null)
+    public PrivateNoteAudioClip AttachAudio(string originalFileName, string contentType, long byteLength, double durationSeconds, string storageKey, DateTime nowUtc, DateTimeOffset? recordedAtUtc = null, DateTimeOffset? importedFileModifiedAtUtc = null)
     {
         if (HasAudio) throw new InvalidOperationException("A private note already has audio.");
-        return AddAudioClip(originalFileName, contentType, byteLength, durationSeconds, storageKey, nowUtc, recordedAtUtc);
+        return AddAudioClip(originalFileName, contentType, byteLength, durationSeconds, storageKey, nowUtc, recordedAtUtc, importedFileModifiedAtUtc);
     }
 
-    public PrivateNoteAudioClip AddAudioClip(string originalFileName, string contentType, long byteLength, double durationSeconds, string storageKey, DateTime nowUtc, DateTimeOffset? recordedAtUtc = null)
+    public PrivateNoteAudioClip AddAudioClip(string originalFileName, string contentType, long byteLength, double durationSeconds, string storageKey, DateTime nowUtc, DateTimeOffset? recordedAtUtc = null, DateTimeOffset? importedFileModifiedAtUtc = null)
     {
-        var clip = new PrivateNoteAudioClip(Id, originalFileName, contentType, byteLength, durationSeconds, storageKey, nowUtc, recordedAtUtc: recordedAtUtc);
+        var clip = new PrivateNoteAudioClip(Id, originalFileName, contentType, byteLength, durationSeconds, storageKey, nowUtc, recordedAtUtc: recordedAtUtc, importedFileModifiedAtUtc: importedFileModifiedAtUtc);
         audioClips.Add(clip);
         Touch(nowUtc);
         return clip;

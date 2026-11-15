@@ -75,6 +75,34 @@ public sealed class PrivateNoteTests
     }
 
     [Fact]
+    public void Imported_file_timestamp_is_private_metadata_separate_from_recording_capture_time()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var capture = now.AddMinutes(-1);
+        var importedFileTime = now.AddDays(-5);
+        var clip = new PrivateNoteAudioClip(Guid.NewGuid(), "imported.wav", "audio/wav", 100, 2,
+            "imported-key.wav", now.UtcDateTime, recordedAtUtc: capture, importedFileModifiedAtUtc: importedFileTime);
+
+        Assert.Equal(capture, clip.RecordedAtUtc);
+        Assert.Equal(importedFileTime, clip.ImportedFileModifiedAtUtc);
+    }
+
+    [Fact]
+    public void Invalid_or_unknown_imported_file_timestamps_are_discarded()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var beforeEpoch = new PrivateNoteAudioClip(Guid.NewGuid(), "old.wav", "audio/wav", 100, 2,
+            "old-key.wav", now.UtcDateTime, importedFileModifiedAtUtc: DateTimeOffset.UnixEpoch);
+        var farFuture = new PrivateNoteAudioClip(Guid.NewGuid(), "future.wav", "audio/wav", 100, 2,
+            "future-key.wav", now.UtcDateTime, importedFileModifiedAtUtc: now.AddDays(2));
+
+        Assert.Null(beforeEpoch.ImportedFileModifiedAtUtc);
+        Assert.Null(farFuture.ImportedFileModifiedAtUtc);
+        Assert.Null(new PrivateNoteAudioClip(Guid.NewGuid(), "unknown.wav", "audio/wav", 100, 2,
+            "unknown-key.wav", now.UtcDateTime).ImportedFileModifiedAtUtc);
+    }
+
+    [Fact]
     public void Legacy_audio_removal_requires_exactly_one_clip()
     {
         var note = new PrivateNote(Guid.NewGuid(), "Visit notes", null, DateTime.UtcNow);

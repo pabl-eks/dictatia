@@ -34,6 +34,8 @@ public sealed class AiProposalService(
     IPrivateNoteJobSource recordings,
     ActivityService activities,
     CommitmentService commitments,
+    CustomerService customers,
+    CustomerQueryService customerQueries,
     ActiveMembershipService memberships,
     TimeProvider timeProvider)
 {
@@ -55,6 +57,7 @@ public sealed class AiProposalService(
     private static readonly Regex PlannedActivity = new(@"\b(visitar[eé]|visitaremos|voy a visitar|vamos a visitar|se realizar[aá]|tendremos|est[aá] prevista|est[aá] previsto|programad[ao]|will visit|scheduled|planned)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex NumericTime = new(@"(?<!\d)(?<hour>0?\d|1\d|2[0-3]):(?<minute>[0-5]\d)(?!\d)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex SpokenTime = new(@"(?i)\b(?<hour>una|un|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)(?:\s+y\s+(?<fraction>media|cuarto))?\s+de\s+la\s+(?<period>ma\u00f1ana|tarde|noche)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex CompletedVisitPhrase = new(@"\b(?:salgo|acabo|vengo)\s+de\s+(?:realizar|hacer)\s+(?:una\s+)?(?:visita|reuni[o\u00f3]n|actividad)\b|\b(?:visita|reuni[o\u00f3]n|actividad)[^.;!?]{0,160}\b(?:ha\s+)?(?:terminado|finalizado|concluido|acabado)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex LexicalToken = new(@"[\p{L}\p{N}]{4,}", RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly HashSet<string> ProposalStopWords = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -74,7 +77,8 @@ public sealed class AiProposalService(
         if (job.Status != AiJobStatuses.Completed || job.ResultJson is null)
             return (AiProposalOperationResult.Conflict("ai_job_not_completed"), null);
 
-        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var nowUtc = timeProvider.GetUtcNow();
+        var now = nowUtc.UtcDateTime;
         var requestFingerprint = Fingerprint($"{ownerUserId:D}|{jobId:D}|{timeZoneId}");
         var keyUse = await db.AiProposals.SingleOrDefaultAsync(item => item.OwnerUserId == ownerUserId && item.CreationIdempotencyKey == idempotencyKey, cancellationToken);
         if (keyUse is not null && keyUse.CreationIdempotencyExpiresAtUtc > now)
@@ -95,7 +99,7 @@ public sealed class AiProposalService(
 
         if (!TryReadSnapshot(job, out var snapshot)) return (AiProposalOperationResult.Conflict("ai_job_result_unsupported"), null);
         var captureTimes = await recordings.GetJobClipCaptureTimesAsync(ownerUserId, job.PrivateNoteId, job.SourceClipIds, cancellationToken);
-        var draft = BuildDraft(job.Id, snapshot, captureTimes ?? [], timeZoneId);
+        var draft = BuildDraft(job.Id, snapshot, captureTimes ?? [], timeZoneId, nowUtc);
         var sourceIds = snapshot.Items.Select((_, index) => StableId(job.Id, index)).ToArray();
         var proposal = new AiProposal(ownerUserId, jobId, snapshot.ResultSchemaVersion,
             snapshot.ExtractionSchemaVersion, sourceIds, JsonSerializer.Serialize(draft, JsonOptions), idempotencyKey,
@@ -133,6 +137,53 @@ public sealed class AiProposalService(
         return job is null ? (null, null) : (await ToResponseAsync(proposal, job, cancellationToken), proposal.ConcurrencyToken);
     }
 
+    public async Task<AiProposalCustomerMatchesResponse?> GetCustomerMatchesAsync(
+        Guid ownerUserId, Guid proposalId, CancellationToken cancellationToken)
+    {
+        var proposal = await db.AiProposals.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == proposalId && item.OwnerUserId == ownerUserId, cancellationToken);
+        if (proposal is null) return null;
+        var job = await db.AiJobs.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == proposal.AiJobId && item.OwnerUserId == ownerUserId, cancellationToken);
+        if (job is null || !TryReadSnapshot(job, out var snapshot)) return null;
+
+        var mentions = snapshot.Items.Select((item, index) => (item, sourceId: StableId(job.Id, index)))
+            .Where(value => value.item.Kind == "CUSTOMER_MENTION" && !string.IsNullOrWhiteSpace(value.item.Text))
+            .Take(20).ToArray();
+        var unambiguousVisitMention = mentions.Length == 1 &&
+            (ActivityVisit.IsMatch(mentions[0].item.Evidence) || snapshot.Items.Any(item =>
+                item.ClipId == mentions[0].item.ClipId &&
+                (item.Interpretation?.ActivityType == "VISIT" || ActivityVisit.IsMatch(item.Evidence))));
+
+        var results = new List<AiProposalCustomerMentionMatches>(mentions.Length);
+        foreach (var (item, sourceId) in mentions)
+        {
+            var matches = await customerQueries.FindProposalMatchesAsync(item.Text, cancellationToken);
+            var exactCount = matches.Count(match => match.IsExact);
+            var status = !unambiguousVisitMention ? "AMBIGUOUS_MENTION" : exactCount > 1 ? "MULTIPLE_EXACT_MATCHES"
+                : exactCount == 1 ? "EXACT_MATCH" : matches.Count > 0 ? "POSSIBLE_MATCHES" : "NO_MATCH";
+            results.Add(new AiProposalCustomerMentionMatches(sourceId, item.Text.Trim(), status,
+                matches.Take(10).Select(match => new AiProposalCustomerCandidate(match.CustomerId,
+                    match.DisplayName, match.IsExact ? "EXACT" : "POSSIBLE")).ToArray()));
+        }
+        var draft = DeserializeDraft(proposal.DraftJson, proposal.ProposalSchemaVersion);
+        var newCustomer = draft.Activity.NewCustomer;
+        if (newCustomer is null)
+            return new AiProposalCustomerMatchesResponse(results, [], "NO_DRAFT");
+        if (string.IsNullOrWhiteSpace(newCustomer.LegalName) && string.IsNullOrWhiteSpace(newCustomer.TradeName))
+            return new AiProposalCustomerMatchesResponse(results, [], "NEEDS_INPUT");
+
+        var newCustomerMatches = await customerQueries.FindProposalMatchesAsync(
+            newCustomer.LegalName, newCustomer.TradeName, cancellationToken);
+        var exactNewCustomerCount = newCustomerMatches.Count(match => match.IsExact);
+        var newCustomerStatus = exactNewCustomerCount > 1 ? "MULTIPLE_EXACT_MATCHES" : exactNewCustomerCount == 1 ? "EXACT_MATCH"
+            : newCustomerMatches.Count > 0 ? "POSSIBLE_MATCHES" : "NO_MATCH";
+        var newCustomerCandidates = newCustomerMatches.Take(10)
+            .Select(match => new AiProposalCustomerCandidate(match.CustomerId, match.DisplayName,
+                match.IsExact ? "EXACT" : "POSSIBLE")).ToArray();
+        return new AiProposalCustomerMatchesResponse(results, newCustomerCandidates, newCustomerStatus);
+    }
+
     public async Task<AiProposalListResponse> ListAsync(Guid ownerUserId, AiProposalListQuery query, CancellationToken cancellationToken)
     {
         var proposals = db.AiProposals.AsNoTracking().Where(item => item.OwnerUserId == ownerUserId);
@@ -147,7 +198,7 @@ public sealed class AiProposalService(
         {
             var job = await db.AiJobs.AsNoTracking().SingleOrDefaultAsync(item => item.Id == proposal.AiJobId && item.OwnerUserId == ownerUserId, cancellationToken);
             if (job is null || !TryReadSnapshot(job, out var snapshot)) continue;
-            var draft = DeserializeDraft(proposal.DraftJson);
+            var draft = DeserializeDraft(proposal.DraftJson, proposal.ProposalSchemaVersion);
             items.Add(new AiProposalListItem(proposal.Id, proposal.AiJobId, job.PrivateNoteId, proposal.State,
                 draft.Activity.Summary ?? snapshot.Summary, proposal.UpdatedAtUtc));
         }
@@ -166,7 +217,7 @@ public sealed class AiProposalService(
         if (proposal.State != AiProposalStates.Draft) return AiProposalOperationResult.Conflict(proposal.State == AiProposalStates.Confirmed ? "proposal_already_confirmed" : "proposal_discarded");
         var job = await db.AiJobs.AsNoTracking().SingleOrDefaultAsync(item => item.Id == proposal.AiJobId && item.OwnerUserId == ownerUserId, cancellationToken);
         if (job is null || !TryReadSnapshot(job, out var snapshot)) return AiProposalOperationResult.Conflict("not_found");
-        if (!TryMergeDraft(proposal.DraftJson, patch, out var merged, out var errors)) return AiProposalOperationResult.Validation(errors);
+        if (!TryMergeDraft(proposal.DraftJson, proposal.ProposalSchemaVersion, patch, out var merged, out var errors)) return AiProposalOperationResult.Validation(errors);
         if (!ValidateDraft(merged!, proposal, snapshot, out errors)) return AiProposalOperationResult.Validation(errors);
         proposal.UpdateDraft(JsonSerializer.Serialize(merged, JsonOptions), timeProvider.GetUtcNow().UtcDateTime);
         try
@@ -233,9 +284,49 @@ public sealed class AiProposalService(
         if (proposal.State != AiProposalStates.Draft) return AiProposalOperationResult.Conflict("proposal_discarded");
         var job = await db.AiJobs.AsNoTracking().SingleOrDefaultAsync(item => item.Id == proposal.AiJobId && item.OwnerUserId == ownerUserId, cancellationToken);
         if (job is null || !TryReadSnapshot(job, out var snapshot)) return AiProposalOperationResult.Conflict("not_found");
-        var draft = DeserializeDraft(proposal.DraftJson);
+        var draft = DeserializeDraft(proposal.DraftJson, proposal.ProposalSchemaVersion);
         if (!ValidateDraft(draft, proposal, snapshot, out var validationErrors, requireConfirmation: true))
             return AiProposalOperationResult.Validation(validationErrors);
+
+        Guid actorCustomerId;
+        Guid? createdCustomerId = null;
+        if (draft.Activity.CustomerId is { } selectedCustomerId)
+        {
+            actorCustomerId = selectedCustomerId;
+        }
+        else
+        {
+            var newCustomer = draft.Activity.NewCustomer!;
+            var candidates = await customerQueries.FindDuplicatesAsync(newCustomer.LegalName, newCustomer.TradeName, null, cancellationToken);
+            var candidateIds = candidates.Select(candidate => candidate.Id).ToHashSet();
+            var acknowledgedIds = (draft.Activity.AcknowledgedDuplicateIds ?? []).ToHashSet();
+            if (candidateIds.Count > 0 &&
+                (draft.Activity.CustomerDecisionState != "USER_CONFIRMED_DISTINCT" || !candidateIds.SetEquals(acknowledgedIds)) ||
+                candidateIds.Count == 0 && acknowledgedIds.Count > 0)
+                return AiProposalOperationResult.Conflict("customer_possible_duplicates");
+
+            (Dictatia.Api.Customers.Domain.Customer? Customer, Dictionary<string, string[]> Errors) createResult;
+            try
+            {
+                createResult = await customers.CreateForAiProposalInTransactionAsync(
+                    new CreateCustomerCommand(newCustomer.LegalName, newCustomer.TradeName, newCustomer.TaxIdentifier,
+                        newCustomer.TaxCountryCode, newCustomer.Email, newCustomer.Phone, newCustomer.Website,
+                        newCustomer.Notes, newCustomer.CommercialGroupId, null), ownerUserId, cancellationToken);
+            }
+            catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return AiProposalOperationResult.Conflict("customer_fiscal_identity_conflict");
+            }
+            catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return AiProposalOperationResult.Conflict("crm_reference_conflict");
+            }
+            if (createResult.Errors.Count > 0) return AiProposalOperationResult.Validation(createResult.Errors);
+            actorCustomerId = createResult.Customer!.Id;
+            createdCustomerId = actorCustomerId;
+        }
 
         var confirmationTime = timeProvider.GetUtcNow().UtcDateTime;
 
@@ -254,7 +345,6 @@ public sealed class AiProposalService(
             if (endUtc < startUtc)
                 return AiProposalOperationResult.Validation(Error("activity.activityEndTimeLocal", "The local end time must be the same as or later than the start time."));
         }
-        var actorCustomerId = draft.Activity.CustomerId!.Value;
         try
         {
             var activityResult = await activities.CreateForAiProposalAsync(actorCustomerId,
@@ -267,6 +357,7 @@ public sealed class AiProposalService(
                 : AiProposalOperationResult.Conflict(activityResult.ConflictCode ?? "activity_reference_conflict");
 
             var createdCommitmentIds = new List<Guid>();
+            var confirmedCommitmentSourceIds = new HashSet<Guid>();
             foreach (var item in draft.Commitments.Where(item => item.Selected))
             {
                 var commitmentResult = await commitments.CreateForAiProposalAsync(
@@ -277,9 +368,9 @@ public sealed class AiProposalService(
                     ? AiProposalOperationResult.Validation(commitmentResult.Errors)
                     : AiProposalOperationResult.Conflict(commitmentResult.ConflictCode ?? "commitment_reference_conflict");
                 createdCommitmentIds.Add(commitmentResult.Commitment.Id);
+                confirmedCommitmentSourceIds.Add(item.ItemId);
             }
 
-            var createdCommitmentSet = createdCommitmentIds.ToHashSet();
             var confirmedTemporalValues = draft.TemporalSuggestions.Select(item =>
             {
                 if (item.Target == "ACTIVITY")
@@ -291,7 +382,7 @@ public sealed class AiProposalService(
                     return new AiProposalConfirmedTemporalValue(item.SourceItemId, "ACTIVITY",
                         draft.Activity.ActivityDateLocal, time);
                 }
-                if (item.Target == "COMMITMENT" && item.TargetItemId is { } targetId && createdCommitmentSet.Contains(targetId))
+                if (item.Target == "COMMITMENT" && item.TargetItemId is { } targetId && confirmedCommitmentSourceIds.Contains(targetId))
                 {
                     var commitment = draft.Commitments.Single(value => value.ItemId == targetId);
                     return new AiProposalConfirmedTemporalValue(item.SourceItemId, "COMMITMENT", commitment.DueDate, null);
@@ -299,7 +390,7 @@ public sealed class AiProposalService(
                 return null;
             }).Where(value => value is not null).Cast<AiProposalConfirmedTemporalValue>().ToArray();
             var receipt = new AiProposalConfirmationReceipt(activityResult.Activity.Id, createdCommitmentIds,
-                confirmationTime, ownerUserId, confirmedTemporalValues);
+                confirmationTime, ownerUserId, confirmedTemporalValues, createdCustomerId);
             proposal.Confirm(ownerUserId, idempotencyKey, fingerprint, JsonSerializer.Serialize(receipt, JsonOptions), confirmationTime);
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
@@ -320,6 +411,11 @@ public sealed class AiProposalService(
             await transaction.RollbackAsync(cancellationToken);
             return AiProposalOperationResult.Validation(Error("draft", "One or more CRM values no longer satisfy persistence rules."));
         }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return AiProposalOperationResult.Conflict("customer_fiscal_identity_conflict");
+        }
     }
 
     private async Task<AiProposal?> LockProposalAsync(Guid ownerUserId, Guid proposalId, CancellationToken cancellationToken) =>
@@ -329,7 +425,7 @@ public sealed class AiProposalService(
     private async Task<AiProposalResponse> ToResponseAsync(AiProposal proposal, AiJob job, CancellationToken cancellationToken)
     {
         if (!TryReadSnapshot(job, out var snapshot)) throw new InvalidOperationException("Persisted proposal source result is no longer supported.");
-        var draft = DeserializeDraft(proposal.DraftJson);
+        var draft = DeserializeDraft(proposal.DraftJson, proposal.ProposalSchemaVersion);
         var sourceItems = snapshot.Items.Select((item, index) => new AiProposalSourceItem(
             StableId(job.Id, index), item.Kind, item.Text, item.Evidence, item.Certainty, item.ClipId, item.Interpretation)).ToArray();
         var receipt = proposal.ConfirmationReceiptJson is null ? null : JsonSerializer.Deserialize<AiProposalConfirmationReceipt>(proposal.ConfirmationReceiptJson, JsonOptions);
@@ -358,7 +454,7 @@ public sealed class AiProposalService(
     }
 
     private static AiProposalDraft BuildDraft(Guid jobId, AiProposalSourceSnapshot snapshot,
-        IReadOnlyList<PrivateNoteClipCaptureTime> captureTimes, string timeZoneId)
+        IReadOnlyList<PrivateNoteClipCaptureTime> captureTimes, string timeZoneId, DateTimeOffset systemNowUtc)
     {
         var summary = snapshot.Summary.Trim();
         var title = BuildActivityTitle(snapshot, summary);
@@ -372,13 +468,29 @@ public sealed class AiProposalService(
                     : InferCommitmentCategory(value.item), null, null)).ToArray();
         var temporal = new List<AiProposalTemporalSuggestion>();
         DateOnly? activityDate = null;
+        DateOnly? explicitActivityDate = null;
+        DateOnly? relativeActivityDate = null;
+        Guid? explicitActivityDateClipId = null;
+        Guid? relativeActivityDateClipId = null;
+        var explicitActivityDateConflict = false;
+        var relativeActivityDateConflict = false;
+        string? relativeActivityDateSource = null;
         TimeOnly? activityTime = null;
         TimeOnly? activityEndTime = null;
-        var activityDateConflict = false;
         var activityTimeConflict = false;
         var activityEndTimeConflict = false;
+        var relativeActivityDatePriority = -1;
         var commitmentDateConflicts = new HashSet<Guid>();
+        var commitmentDatePriorities = new Dictionary<Guid, int>();
+        var deferredCommitmentDates = new List<(AiProposalExtractedItem Item, Guid SourceId,
+            AiTemporalInterpretation? Interpretation, Guid CommitmentItemId)>();
+        string? activityDateSource = null;
+        Guid? activityDateSourceClipId = null;
         var (activityType, activityStatus) = InferActivityTypeAndStatus(snapshot);
+        // Recheck historical extraction links during new projection without rewriting source results.
+        var safeSourceItems = AiExtractionSchemaValidator.NormalizeOptionalV3Semantics(snapshot.ExtractionSchemaVersion,
+            snapshot.Items.Select(item => new AiExtractedCommercialItem(item.Kind, item.Text, item.Evidence,
+                item.Certainty, item.ClipId, item.Interpretation)).ToArray())!;
         for (var index = 0; index < snapshot.Items.Count; index++)
         {
             var item = snapshot.Items[index];
@@ -386,23 +498,34 @@ public sealed class AiProposalService(
                 IsEmbeddedTemporalSource(item.Kind);
             if (item.Kind is not ("DATE" or "FOLLOW_UP") && !embeddedTemporal) continue;
             var sourceId = StableId(jobId, index);
-            var interpretation = item.Interpretation?.Temporal;
+            var interpretation = safeSourceItems[index].Interpretation?.Temporal;
+            var unsafeLink = interpretation?.Target == "UNRESOLVED" && item.Interpretation?.Temporal is not null;
             var (target, commitment) = snapshot.ExtractionSchemaVersion >= 3
-                ? ResolveSemanticTarget(interpretation, index, item.ClipId, snapshot.Items, jobId, commitments)
+                ? ResolveSemanticTarget(interpretation, index, item.ClipId, snapshot.Items, jobId, commitments, safeSourceItems)
                 : DetermineTarget(item, commitments);
+            if (target == "COMMITMENT" && commitment is not null)
+            {
+                deferredCommitmentDates.Add((item, sourceId, interpretation, commitment.ItemId));
+                continue;
+            }
             var resolution = snapshot.ExtractionSchemaVersion >= 3 && interpretation is not null
                 ? AiProposalTemporalResolver.Resolve(item.Text, item.Evidence, item.Certainty,
-                    item.ClipId, interpretation, timeZoneId, captureTimes)
+                    item.ClipId, interpretation, timeZoneId, captureTimes, systemNowUtc)
                 : AiProposalTemporalResolver.Resolve(item.Text, item.Evidence, item.Certainty,
-                    item.ClipId, timeZoneId, captureTimes);
+                    item.ClipId, timeZoneId, captureTimes, systemNowUtc);
             var proposed = target is null ? null : resolution.Date;
-            if (resolution.Interpretation == "APPROXIMATE_PERIOD") proposed = null;
+            var timeOnlyReference = AiProposalTemporalResolver.IsTimeOnlyReference(item.Text);
+            if (timeOnlyReference && interpretation is null) continue;
             temporal.Add(new AiProposalTemporalSuggestion(sourceId, item.Text, item.Evidence, item.Certainty,
                 item.ClipId, target, commitment?.ItemId, proposed, resolution.Interpretation,
                 resolution.BoundaryDate, proposed is null ? null : resolution.Basis,
                 proposed is null ? "UNRESOLVED" : "PROPOSED", interpretation?.Kind,
                 interpretation?.Constraint, interpretation?.TimeRole, interpretation?.RelativeAmount, interpretation?.RelativeUnit,
-                interpretation?.Weekday, interpretation?.WeekdayQualifier, resolution.Time));
+                interpretation?.Weekday, interpretation?.WeekdayQualifier, resolution.Time,
+                WarningCode: unsafeLink ? "temporal_link_unresolved" : resolution.WarningCode,
+                AlternativeDateLocal: resolution.AlternativeDateLocal, ReferenceDateLocal: resolution.ReferenceDateLocal,
+                ContextualMonthYear: resolution.ContextualMonthYear, Confidence: resolution.Confidence,
+                DateKind: resolution.DateKind, Explanation: resolution.Explanation, ReferenceSource: resolution.ReferenceSource));
             if (target == "ACTIVITY" && resolution.Time is not null && interpretation?.TimeRole is "START" or "END")
             {
                 if (interpretation.TimeRole == "START" && !activityTimeConflict)
@@ -416,12 +539,44 @@ public sealed class AiProposalService(
                     else if (activityEndTime != resolution.Time) { activityEndTime = null; activityEndTimeConflict = true; }
                 }
             }
-            if (target == "ACTIVITY" && proposed is not null && resolution.Interpretation == "EXACT")
+            if (target == "ACTIVITY" && proposed is not null && (resolution.Interpretation == "EXACT" || resolution.DateKind == "APPROXIMATE"))
             {
-                if (!activityDateConflict)
+                if (resolution.Basis is "EXPLICIT_ABSOLUTE" or "SAME_SENTENCE_YEAR_INHERITED")
                 {
-                    if (activityDate is null) activityDate = proposed;
-                    else if (activityDate != proposed) { activityDate = null; activityDateConflict = true; }
+                    if (explicitActivityDate is null)
+                    {
+                        explicitActivityDate = proposed;
+                        explicitActivityDateClipId = item.ClipId;
+                    }
+                    else if (explicitActivityDate != proposed) explicitActivityDateConflict = true;
+                }
+                else if (resolution.Basis is { } relativeBasis &&
+                         (relativeBasis.StartsWith("CAPTURE_TIMESTAMP_", StringComparison.Ordinal) ||
+                          relativeBasis.StartsWith("FILE_METADATA_", StringComparison.Ordinal) ||
+                          relativeBasis.StartsWith("SYSTEM_TIMESTAMP_", StringComparison.Ordinal) || relativeBasis is "CONTEXTUAL_DATE" or "OPERATIONAL_CONVENTION"))
+                {
+                    var candidateSource = relativeBasis.StartsWith("FILE_METADATA_", StringComparison.Ordinal)
+                        ? "FILE_METADATA_RELATIVE"
+                        : relativeBasis.StartsWith("SYSTEM_TIMESTAMP_", StringComparison.Ordinal)
+                            ? "SYSTEM_TIMESTAMP_RELATIVE" : "RELATIVE_RESOLVED";
+                    var candidatePriority = RelativeDateSourcePriority(candidateSource);
+                    if (relativeActivityDate is null)
+                    {
+                        relativeActivityDate = proposed;
+                        relativeActivityDateSource = candidateSource;
+                        relativeActivityDatePriority = candidatePriority;
+                        relativeActivityDateClipId = item.ClipId;
+                    }
+                    else if (candidatePriority > relativeActivityDatePriority)
+                    {
+                        relativeActivityDate = proposed;
+                        relativeActivityDateSource = candidateSource;
+                        relativeActivityDatePriority = candidatePriority;
+                        relativeActivityDateClipId = item.ClipId;
+                        relativeActivityDateConflict = false;
+                    }
+                    else if (candidatePriority == relativeActivityDatePriority && relativeActivityDate != proposed)
+                        relativeActivityDateConflict = true;
                 }
                 if (snapshot.ExtractionSchemaVersion < 3 && activityTime is null && TryParseActivityTimes(item.Evidence, item.Text, out var start, out var end))
                 {
@@ -437,25 +592,218 @@ public sealed class AiProposalService(
                     }
                 }
             }
-            else if (target == "COMMITMENT" && commitment is not null && proposed is not null)
-            {
-                var candidateIndex = Array.FindIndex(commitments, value => value.ItemId == commitment.ItemId);
-                if (candidateIndex >= 0 && !commitmentDateConflicts.Contains(commitment.ItemId))
+        }
+
+        if (!explicitActivityDateConflict && explicitActivityDate is { } absoluteDate)
+        {
+            activityDate = absoluteDate;
+            activityDateSource = "EXPLICIT";
+            activityDateSourceClipId = explicitActivityDateClipId;
+        }
+        else if (!explicitActivityDateConflict && !relativeActivityDateConflict && relativeActivityDate is { } relativeDate)
+        {
+            activityDate = relativeDate;
+            activityDateSource = relativeActivityDateSource;
+            activityDateSourceClipId = relativeActivityDateClipId;
+        }
+
+        var evidenceTimes = ActivityTimeCandidates(snapshot, jobId);
+        ApplyEvidenceTime("START", evidenceTimes, activityTime, activityTimeConflict, out activityTime, out activityTimeConflict, temporal);
+        ApplyEvidenceTime("END", evidenceTimes, activityEndTime, activityEndTimeConflict, out activityEndTime, out activityEndTimeConflict, temporal);
+        var resolvedTimes = temporal.Where(item => item.ProposedLocalTime is not null && item.Target == "ACTIVITY").ToArray();
+        temporal.RemoveAll(item => item.ProposedLocalTime is null && item.Target is null or "ACTIVITY" &&
+            (item.TemporalKind == "TIME_OF_DAY" || AiProposalTemporalResolver.IsTimeOnlyReference(item.OriginalText)) &&
+            item.TimeRole is not "DEADLINE" && resolvedTimes.Any(resolved => resolved.ClipId == item.ClipId &&
+                AiProposalTemporalResolver.MatchesActivityTime(item.OriginalText, item.Evidence, resolved.TimeRole, resolved.ProposedLocalTime!.Value)));
+        var duplicateTimes = temporal.Where(item => item.Target == "ACTIVITY" && item.ProposedLocalTime is not null)
+            .GroupBy(item => (item.ClipId, item.TimeRole, item.ProposedLocalTime)).SelectMany(group => group.Skip(1)).ToHashSet();
+        temporal.RemoveAll(duplicateTimes.Contains);
+
+        if (activityDate is null &&
+            TryGetActivityDateDefault(captureTimes, snapshot, timeZoneId, systemNowUtc,
+                out var defaultDate, out var defaultSource, out var sourceClipId))
+        {
+            activityDate = defaultDate;
+            activityDateSource = defaultSource;
+            activityDateSourceClipId = sourceClipId;
+        }
+
+        foreach (var deferred in deferredCommitmentDates)
+        {
+            var resolution = snapshot.ExtractionSchemaVersion >= 3 && deferred.Interpretation is not null
+                ? AiProposalTemporalResolver.Resolve(deferred.Item.Text, deferred.Item.Evidence, deferred.Item.Certainty,
+                    deferred.Item.ClipId, deferred.Interpretation, timeZoneId, captureTimes, systemNowUtc, activityDate, activityDateSource)
+                : AiProposalTemporalResolver.Resolve(deferred.Item.Text, deferred.Item.Evidence, deferred.Item.Certainty,
+                    deferred.Item.ClipId, timeZoneId, captureTimes, systemNowUtc, activityDate, activityDateSource);
+            var proposed = resolution.Date;
+            if (deferred.Interpretation?.RelatedItemIndex is null && deferred.Item.Kind is "DATE" or "FOLLOW_UP" && proposed is not null)
+                resolution = resolution with
                 {
-                    if (commitments[candidateIndex].DueDate is null)
-                        commitments[candidateIndex] = commitments[candidateIndex] with { DueDate = proposed };
-                    else if (commitments[candidateIndex].DueDate != proposed)
-                    {
-                        commitments[candidateIndex] = commitments[candidateIndex] with { DueDate = null };
-                        commitmentDateConflicts.Add(commitment.ItemId);
-                    }
-                }
+                    Confidence = resolution.Confidence == "HIGH" ? "MEDIUM" : resolution.Confidence,
+                    Explanation = resolution.Explanation + " The missing relationship was recovered from a unique source-backed action clause."
+                };
+            temporal.Add(new AiProposalTemporalSuggestion(deferred.SourceId, deferred.Item.Text, deferred.Item.Evidence,
+                deferred.Item.Certainty, deferred.Item.ClipId, "COMMITMENT", deferred.CommitmentItemId, proposed,
+                resolution.Interpretation, resolution.BoundaryDate, proposed is null ? null : resolution.Basis,
+                proposed is null ? "UNRESOLVED" : "PROPOSED", deferred.Interpretation?.Kind,
+                deferred.Interpretation?.Constraint, deferred.Interpretation?.TimeRole,
+                deferred.Interpretation?.RelativeAmount, deferred.Interpretation?.RelativeUnit,
+                deferred.Interpretation?.Weekday, deferred.Interpretation?.WeekdayQualifier, resolution.Time,
+                WarningCode: resolution.WarningCode, AlternativeDateLocal: resolution.AlternativeDateLocal,
+                ReferenceDateLocal: resolution.ReferenceDateLocal, ContextualMonthYear: resolution.ContextualMonthYear,
+                Confidence: resolution.Confidence, DateKind: resolution.DateKind, Explanation: resolution.Explanation,
+                ReferenceSource: resolution.ReferenceSource));
+
+            if (proposed is null) continue;
+            var candidateIndex = Array.FindIndex(commitments, value => value.ItemId == deferred.CommitmentItemId);
+            if (candidateIndex < 0) continue;
+            var candidatePriority = CommitmentDatePriority(resolution.Basis);
+            if (!commitmentDatePriorities.TryGetValue(deferred.CommitmentItemId, out var currentPriority))
+            {
+                commitments[candidateIndex] = commitments[candidateIndex] with { DueDate = proposed };
+                commitmentDatePriorities[deferred.CommitmentItemId] = candidatePriority;
+            }
+            else if (candidatePriority > currentPriority)
+            {
+                commitments[candidateIndex] = commitments[candidateIndex] with { DueDate = proposed };
+                commitmentDatePriorities[deferred.CommitmentItemId] = candidatePriority;
+                commitmentDateConflicts.Remove(deferred.CommitmentItemId);
+            }
+            else if (candidatePriority == currentPriority && !commitmentDateConflicts.Contains(deferred.CommitmentItemId) &&
+                     commitments[candidateIndex].DueDate != proposed)
+            {
+                // Keep a useful provisional value and disclose competing source candidates.
+                for (var suggestionIndex = 0; suggestionIndex < temporal.Count; suggestionIndex++)
+                    if (temporal[suggestionIndex].TargetItemId == deferred.CommitmentItemId)
+                        temporal[suggestionIndex] = temporal[suggestionIndex] with
+                        {
+                            Confidence = "LOW",
+                            WarningCode = "temporal_cue_conflict",
+                            AlternativeDateLocal = proposed,
+                            Explanation = "Different source references propose different dates. The first supported candidate is retained for human review."
+                        };
+                commitmentDateConflicts.Add(deferred.CommitmentItemId);
             }
         }
+
         return new AiProposalDraft(timeZoneId,
             new AiProposalActivityDraft(null, title, activityType, activityStatus, activityDate, activityTime, activityEndTime,
-                string.Join(Environment.NewLine, snapshot.KeyPoints), summary, null, null, []), commitments, temporal);
+                string.Join(Environment.NewLine, snapshot.KeyPoints), summary, null, null, [],
+                "UNINITIALIZED", null, null, [],
+                activityDate is null ? "UNINITIALIZED" : "AUTO_SUGGESTED",
+                activityDateSource ?? (activityDate is null ? "UNRESOLVED" : "EXPLICIT"),
+                activityDateSourceClipId, []), commitments, temporal);
     }
+
+    private static bool TryGetActivityDateDefault(IReadOnlyList<PrivateNoteClipCaptureTime> captureTimes,
+        AiProposalSourceSnapshot snapshot, string timeZoneId, DateTimeOffset systemNowUtc,
+        out DateOnly date, out string source, out Guid? sourceClipId)
+    {
+        date = default;
+        source = "SYSTEM_DATE_DEFAULT";
+        sourceClipId = null;
+        if (!AiProposalTemporalResolver.TryFindTimeZone(timeZoneId, out var timeZone)) return false;
+
+        static (DateTimeOffset? Timestamp, string Source) BestClipReference(PrivateNoteClipCaptureTime? clip) =>
+            clip?.ImportedFileModifiedAtUtc is { } modified ? (modified, "FILE_METADATA_HINT")
+            : clip?.RecordedAtUtc is { } recorded ? (recorded, "RECORDING_DATE_DEFAULT")
+            : clip?.UploadedAtUtc is { } uploaded ? (uploaded, "SYSTEM_DATE_DEFAULT")
+            : (null, "SYSTEM_DATE_DEFAULT");
+
+        DateOnly LocalDate(DateTimeOffset timestamp) =>
+            DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(timestamp, timeZone).DateTime);
+
+        bool TrySharedLocalDate(IEnumerable<DateTimeOffset?> timestamps, out DateOnly sharedDate)
+        {
+            var values = timestamps.ToArray();
+            sharedDate = default;
+            if (values.Length == 0 || values.Any(value => value is null)) return false;
+            var dates = values.Select(value => LocalDate(value!.Value)).Distinct().ToArray();
+            if (dates.Length != 1) return false;
+            sharedDate = dates[0];
+            return true;
+        }
+
+        (bool Found, DateOnly Date, string Source, Guid? ClipId) GetClipDate(PrivateNoteClipCaptureTime? clip)
+        {
+            var reference = BestClipReference(clip);
+            if (reference.Timestamp is { } timestamp)
+                return (true, LocalDate(timestamp), reference.Source, clip?.ClipId);
+            return (false, default, "SYSTEM_DATE_DEFAULT", null);
+        }
+
+        var activityClipIds = snapshot.Items
+            .Where(item => item.Kind is "ACTIVITY" or "VISIT_PURPOSE" || item.Interpretation?.ActivityType == "VISIT" || ActivityVisit.IsMatch(item.Evidence))
+            .Select(item => item.ClipId).Distinct().ToArray();
+        if (activityClipIds.Length == 1)
+        {
+            var activityClip = captureTimes.SingleOrDefault(item => item.ClipId == activityClipIds[0]);
+            var clipDate = GetClipDate(activityClip);
+            if (clipDate.Found)
+            {
+                date = clipDate.Date;
+                source = clipDate.Source;
+                sourceClipId = clipDate.ClipId;
+                return true;
+            }
+        }
+        else if (captureTimes.Count == 1)
+        {
+            var clipDate = GetClipDate(captureTimes[0]);
+            if (clipDate.Found)
+            {
+                date = clipDate.Date;
+                source = clipDate.Source;
+                sourceClipId = clipDate.ClipId;
+                return true;
+            }
+        }
+        else if (captureTimes.Count > 1)
+        {
+            if (TrySharedLocalDate(captureTimes.Select(clip => clip.ImportedFileModifiedAtUtc), out var sharedFileDate))
+            {
+                date = sharedFileDate;
+                source = "FILE_METADATA_HINT";
+                return true;
+            }
+            if (TrySharedLocalDate(captureTimes.Select(clip => clip.RecordedAtUtc), out var sharedRecordingDate))
+            {
+                date = sharedRecordingDate;
+                source = "RECORDING_DATE_DEFAULT";
+                return true;
+            }
+            if (TrySharedLocalDate(captureTimes.Select(clip => clip.UploadedAtUtc), out var sharedUploadDate))
+            {
+                date = sharedUploadDate;
+                source = "SYSTEM_DATE_DEFAULT";
+                return true;
+            }
+        }
+
+        date = LocalDate(systemNowUtc);
+        source = "SYSTEM_DATE_DEFAULT";
+        sourceClipId = null;
+        return true;
+    }
+
+    private static int RelativeDateSourcePriority(string? source) => source switch
+    {
+        "FILE_METADATA_RELATIVE" => 3,
+        "RELATIVE_RESOLVED" => 2,
+        "SYSTEM_TIMESTAMP_RELATIVE" => 1,
+        _ => 0
+    };
+
+    private static int CommitmentDatePriority(string? resolutionBasis) => resolutionBasis switch
+    {
+        "EXPLICIT_ABSOLUTE" or "SAME_SENTENCE_YEAR_INHERITED" => 3,
+        "CONTEXTUAL_DATE" => 1,
+        "ACTIVITY_DATE_RELATIVE" or "ACTIVITY_DATE_RELATIVE_DURATION" or "ACTIVITY_DATE_WEEKDAY" => 2,
+        "CAPTURE_TIMESTAMP_RELATIVE" or "CAPTURE_TIMESTAMP_RELATIVE_DURATION" or "CAPTURE_TIMESTAMP_WEEKDAY" or
+            "FILE_METADATA_RELATIVE" or "FILE_METADATA_RELATIVE_DURATION" or "FILE_METADATA_WEEKDAY" or
+            "SYSTEM_TIMESTAMP_RELATIVE" or "SYSTEM_TIMESTAMP_RELATIVE_DURATION" or "SYSTEM_TIMESTAMP_WEEKDAY" => 1,
+        _ => 0
+    };
 
     private static bool IsTeamCommitmentCandidate(AiProposalExtractedItem item) =>
         item.Kind is "PENDING_ACTION" or "COMMITMENT" &&
@@ -469,12 +817,20 @@ public sealed class AiProposalService(
         Guid sourceClipId,
         IReadOnlyList<AiProposalExtractedItem> items,
         Guid jobId,
-        IReadOnlyList<AiProposalCommitmentDraft> commitments)
+        IReadOnlyList<AiProposalCommitmentDraft> commitments,
+        IReadOnlyList<AiExtractedCommercialItem> sourceItems)
     {
         if (temporal is null || sourceItemIndex < 0 || sourceItemIndex >= items.Count) return (null, null);
         var index = temporal.RelatedItemIndex;
         if (index is null && IsTemporalTargetCompatibleWithSource(temporal.Target, items[sourceItemIndex].Kind))
             index = sourceItemIndex;
+        if (index is null && temporal.Target is "COMMITMENT" or "FOLLOW_UP" && items[sourceItemIndex].Kind is "DATE" or "FOLLOW_UP")
+        {
+            var supported = items.Select((item, candidateIndex) => (item, candidateIndex))
+                .Where(value => IsTeamCommitmentCandidate(value.item) && AiTemporalLinkValidator.SupportsOwner(sourceItems, sourceItemIndex, value.candidateIndex))
+                .Select(value => value.candidateIndex).ToArray();
+            if (supported.Length == 1) index = supported[0];
+        }
         if (index is not { } targetIndex || targetIndex < 0 || targetIndex >= items.Count ||
             items[targetIndex].ClipId != sourceClipId) return (null, null);
         var linked = items[targetIndex];
@@ -560,18 +916,65 @@ public sealed class AiProposalService(
         foreach (Match match in pattern.Matches(text)) yield return Math.Abs(match.Index - sourceIndex);
     }
 
+    private static (AiProposalExtractedItem Item, Guid SourceId, string Evidence, AiProposalActivityTimeSuggestion Suggestion)[] ActivityTimeCandidates(AiProposalSourceSnapshot snapshot, Guid jobId)
+    {
+        var activityItems = snapshot.Items.Select((item, index) => (item, sourceId: StableId(jobId, index)))
+            .Where(value => value.item.Kind is "ACTIVITY" or "VISIT_PURPOSE" && value.item.Certainty is "EXPLICIT" or "INFERRED")
+            .ToArray();
+        var timeEvidenceSources = activityItems
+            .Select(value => (Item: value.item, SourceId: value.sourceId, Evidence: value.item.Evidence)).ToList();
+        foreach (var activityClip in activityItems.GroupBy(value => value.item.ClipId))
+        {
+            var transcript = snapshot.Transcriptions.SingleOrDefault(value => value.ClipId == activityClip.Key);
+            if (transcript is null) continue;
+            var source = activityClip.First();
+            timeEvidenceSources.Add((source.item, source.sourceId, transcript.Transcript));
+        }
+        var evidenceTimes = timeEvidenceSources.SelectMany(source => AiProposalTemporalResolver.ExtractActivityTimes(source.Evidence)
+            .Select(suggestion => (source.Item, source.SourceId, source.Evidence, suggestion))).ToArray();
+        return evidenceTimes;
+    }
+
+    private static void ApplyEvidenceTime(string role,
+        IReadOnlyList<(AiProposalExtractedItem Item, Guid SourceId, string Evidence, AiProposalActivityTimeSuggestion Suggestion)> candidates,
+        TimeOnly? current, bool conflict, out TimeOnly? result, out bool resultConflict,
+        ICollection<AiProposalTemporalSuggestion> temporal)
+    {
+        result = current;
+        resultConflict = conflict;
+        if (current is not null || conflict) return;
+        var matching = candidates.Where(value => value.Suggestion.Role == role).ToArray();
+        var distinctTimes = matching.Select(value => value.Suggestion.Time).Distinct().ToArray();
+        if (distinctTimes.Length != 1 || matching.Length == 0) return;
+        var selected = matching[0];
+        result = distinctTimes[0];
+        temporal.Add(new AiProposalTemporalSuggestion(StableId(selected.SourceId, role == "START" ? 100 : 101), selected.Suggestion.OriginalText,
+            selected.Suggestion.Evidence, "EXPLICIT", selected.Item.ClipId, "ACTIVITY", null, null,
+            "TIME_OF_DAY", null, selected.Suggestion.Basis, "PROPOSED", "TIME_OF_DAY", "EXACT", role,
+            null, null, null, null, selected.Suggestion.Time,
+            Confidence: selected.Suggestion.Basis.Contains("INFERRED", StringComparison.Ordinal) || selected.Suggestion.OriginalText.StartsWith("sobre", StringComparison.OrdinalIgnoreCase) ? "MEDIUM" : "HIGH",
+            DateKind: selected.Suggestion.OriginalText.StartsWith("sobre", StringComparison.OrdinalIgnoreCase) ? "APPROXIMATE" : "CALCULATED",
+            Explanation: "Recovered from explicit start/end wording in the source transcript."));
+    }
+
     private static (string? Type, string? Status) InferActivityTypeAndStatus(AiProposalSourceSnapshot snapshot)
     {
         if (snapshot.ExtractionSchemaVersion >= 3)
         {
-            var interpretations = snapshot.Items
+            var activityItems = snapshot.Items
                 .Where(item => item.Kind is "ACTIVITY" or "VISIT_PURPOSE" && item.Certainty is "EXPLICIT" or "INFERRED")
-                .Select(item => item.Interpretation)
-                .Where(value => value is not null)
                 .ToArray();
+            var interpretations = activityItems.Select(item => item.Interpretation).Where(value => value is not null).ToArray();
+            var semanticTypes = interpretations.Select(value => value!.ActivityType).Where(value => value is not null)
+                .Distinct(StringComparer.Ordinal).ToArray();
+            var semanticStatuses = interpretations.Select(value => value!.ActivityStatus).Where(value => value is not null)
+                .Distinct(StringComparer.Ordinal).ToArray();
+            var activityClipIds = activityItems.Select(item => item.ClipId).ToHashSet();
+            var lexical = InferActivityFromEvidence(activityItems.Select(item => item.Evidence)
+                .Concat(snapshot.Transcriptions.Where(value => activityClipIds.Contains(value.ClipId)).Select(value => value.Transcript)));
             return (
-                UniqueValue(interpretations.Select(value => value!.ActivityType)),
-                UniqueValue(interpretations.Select(value => value!.ActivityStatus)));
+                semanticTypes.Length == 1 ? semanticTypes[0] : semanticTypes.Length > 1 ? null : lexical.Type,
+                semanticStatuses.Length == 1 ? semanticStatuses[0] : semanticStatuses.Length > 1 ? null : lexical.Status);
         }
 
         var items = snapshot.Items;
@@ -596,6 +999,25 @@ public sealed class AiProposalService(
     {
         var distinct = values.Where(value => value is not null).Distinct(StringComparer.Ordinal).Take(2).ToArray();
         return distinct.Length == 1 ? distinct[0] : null;
+    }
+
+    private static (string? Type, string? Status) InferActivityFromEvidence(IEnumerable<string> evidence)
+    {
+        var supportedEvidence = evidence.Distinct(StringComparer.Ordinal).ToArray();
+        var types = new List<string>();
+        if (supportedEvidence.Any(ActivityVisit.IsMatch)) types.Add("VISIT");
+        if (supportedEvidence.Any(ActivityCall.IsMatch)) types.Add("CALL");
+        if (supportedEvidence.Any(value => Regex.IsMatch(value,
+            @"\b(email|correo electr[o\u00f3]nico|mensaje|message)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
+            types.Add(supportedEvidence.Any(value => Regex.IsMatch(value,
+                @"\b(email|correo electr[o\u00f3]nico)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) ? "EMAIL" : "MESSAGE");
+        if (!types.Contains("VISIT") && supportedEvidence.Any(ActivityMeeting.IsMatch)) types.Add("MEETING");
+        var type = types.Distinct(StringComparer.Ordinal).Count() == 1 ? types[0] : null;
+        var allEvidence = string.Join(" ", supportedEvidence);
+        var completed = CompletedActivity.IsMatch(allEvidence) || CompletedVisitPhrase.IsMatch(allEvidence);
+        var planned = PlannedActivity.IsMatch(allEvidence);
+        var status = completed == planned ? null : completed ? "COMPLETED" : "PLANNED";
+        return (type, status);
     }
 
     private static string BuildActivityTitle(AiProposalSourceSnapshot snapshot, string summary)
@@ -681,7 +1103,7 @@ public sealed class AiProposalService(
             var root = document.RootElement;
             var schema = root.GetProperty("schemaVersion").GetInt32();
             if (root.GetProperty("status").GetString() != "COMPLETED") return false;
-            if (schema == 2)
+            if (schema is 2 or 3)
             {
                 var source = root.GetProperty("source");
                 if (source.GetProperty("privateNoteId").GetGuid() != job.PrivateNoteId ||
@@ -700,7 +1122,7 @@ public sealed class AiProposalService(
                 var items = extractionSchema >= 2 ? extraction.GetProperty("items").Deserialize<AiExtractedCommercialItem[]>(JsonOptions) ?? [] : [];
                 if (items.Any(item => item is null || !SupportedKinds.Contains(item.Kind)) ||
                     !AiExtractionSchemaValidator.IsValidItems(extractionSchema, items, transcriptions)) return false;
-                snapshot = new AiProposalSourceSnapshot(2, 2, extraction.GetProperty("summary").GetString() ?? "",
+                snapshot = new AiProposalSourceSnapshot(schema, 2, extraction.GetProperty("summary").GetString() ?? "",
                     keyPoints,
                     items.Select(item => new AiProposalExtractedItem(item.Kind, item.Text, item.Evidence, item.Certainty, item.ClipId, item.Interpretation)).ToArray(), transcriptions);
                 snapshot = snapshot with { ExtractionSchemaVersion = extractionSchema };
@@ -728,7 +1150,8 @@ public sealed class AiProposalService(
         }
     }
 
-    private static bool TryMergeDraft(string currentJson, JsonObject patch, out AiProposalDraft? draft, out Dictionary<string, string[]> errors)
+    private static bool TryMergeDraft(string currentJson, int currentSchemaVersion, JsonObject patch,
+        out AiProposalDraft? draft, out Dictionary<string, string[]> errors)
     {
         errors = [];
         draft = null;
@@ -743,12 +1166,28 @@ public sealed class AiProposalService(
         }
         try
         {
-            var current = NormalizeStoredDraft(currentJson);
+            var current = NormalizeStoredDraft(currentJson, currentSchemaVersion);
             if (patch["timeZoneId"] is { } zone) current["timeZoneId"] = zone.DeepClone();
             if (patch["activity"] is JsonObject activityPatch)
             {
                 var activity = current["activity"]!.AsObject();
-                foreach (var (key, value) in activityPatch) activity[key] = value?.DeepClone();
+                var dateChanged = activityPatch.TryGetPropertyValue("activityDateLocal", out var incomingDate) &&
+                    !JsonNode.DeepEquals(activity["activityDateLocal"], incomingDate);
+                foreach (var (key, value) in activityPatch)
+                {
+                    if (key == "newCustomer" && value is JsonObject newCustomerPatch && activity["newCustomer"] is JsonObject existingNewCustomer)
+                    {
+                        foreach (var (customerKey, customerValue) in newCustomerPatch)
+                            existingNewCustomer[customerKey] = customerValue?.DeepClone();
+                    }
+                    else activity[key] = value?.DeepClone();
+                }
+                if (dateChanged && !activityPatch.ContainsKey("activityDateState"))
+                {
+                    activity["activityDateState"] = incomingDate is null ? "USER_DISMISSED" : "USER_EDITED";
+                    activity["activityDateSource"] = incomingDate is null ? "UNRESOLVED" : "MANUAL";
+                    activity["activityDateSourceClipId"] = null;
+                }
             }
             if (patch["commitments"] is { } items) current["commitments"] = items.DeepClone();
             if (patch["temporalMappings"] is JsonArray mappings)
@@ -763,7 +1202,7 @@ public sealed class AiProposalService(
                     if (!mappedSourceIds.Add(sourceId)) throw new JsonException();
                     var suggestion = suggestions.SingleOrDefault(item => item?["sourceItemId"]?.GetValue<Guid>() == sourceId)?.AsObject();
                     if (suggestion is null) throw new JsonException();
-                    suggestion["target"] = mapping["target"]!.DeepClone();
+                    suggestion["target"] = mapping["target"]?.DeepClone();
                     suggestion["targetItemId"] = mapping["targetItemId"]?.DeepClone();
                 }
             }
@@ -804,6 +1243,13 @@ public sealed class AiProposalService(
         }
         if (!IsValidTimeZone(draft.TimeZoneId)) errors["timeZoneId"] = ["A supported IANA time zone is required."];
         var activity = draft.Activity;
+        var validCustomerStates = new HashSet<string>(["UNINITIALIZED", "AUTO_SUGGESTED", "USER_SELECTED", "USER_DISMISSED",
+            "AUTO_NEW_CUSTOMER_DRAFT", "USER_EDITED_NEW_CUSTOMER_DRAFT", "USER_CONFIRMED_DISTINCT", "LEGACY_UNRESOLVED"], StringComparer.Ordinal);
+        var validDateStates = new HashSet<string>(["UNINITIALIZED", "AUTO_SUGGESTED", "USER_EDITED", "USER_DISMISSED", "LEGACY_UNRESOLVED"], StringComparer.Ordinal);
+        var validDateSources = new HashSet<string?>([null, "EXPLICIT", "RELATIVE_RESOLVED", "FILE_METADATA_RELATIVE", "RECORDING_DATE_DEFAULT", "FILE_METADATA_HINT", "SYSTEM_TIMESTAMP_RELATIVE", "SYSTEM_DATE_DEFAULT", "MANUAL", "UNRESOLVED"], StringComparer.Ordinal);
+        if (!validCustomerStates.Contains(activity.CustomerDecisionState) || !validDateStates.Contains(activity.ActivityDateState) ||
+            !validDateSources.Contains(activity.ActivityDateSource))
+            errors["activity"] = ["Customer and date decision metadata is invalid."];
         if (string.IsNullOrWhiteSpace(activity.Title) || activity.Title.Length > 200) errors["activity.title"] = ["Title is required and must not exceed 200 characters."];
         if ((activity.Type is not null && (!Enum.TryParse<ActivityType>(activity.Type, false, out var activityType) || !Enum.IsDefined(activityType))) ||
             (activity.Status is not null && (!Enum.TryParse<ActivityStatus>(activity.Status, false, out var activityStatus) || !Enum.IsDefined(activityStatus))) ||
@@ -811,7 +1257,29 @@ public sealed class AiProposalService(
             errors["activity.type"] = ["Select a valid Activity type and status before confirmation."];
         if (activity.Notes?.Length > 20_000 || activity.Summary?.Length > 2_000 || activity.Location?.Length > 500) errors["activity"] = ["Activity text exceeds its supported length."];
         if (activity.CustomerId == Guid.Empty || activity.ResponsibleUserId == Guid.Empty) errors["activity"] = ["Activity reference IDs must be valid UUIDs or null."];
+        if (activity.CustomerId is not null && activity.NewCustomer is not null ||
+            activity.SuggestedCustomerId == Guid.Empty || activity.AcknowledgedDuplicateIds is null ||
+            activity.AcknowledgedDuplicateIds.Count > 10 || activity.AcknowledgedDuplicateIds.Any(id => id == Guid.Empty) ||
+            activity.AcknowledgedDuplicateIds.Distinct().Count() != activity.AcknowledgedDuplicateIds.Count)
+            errors["activity.customer"] = ["Select one valid Customer choice and at most ten unique duplicate acknowledgements."];
+        if (activity.NewCustomer is { } customerDraft &&
+            (customerDraft.LegalName is null || customerDraft.LegalName.Length > 100 || customerDraft.TradeName?.Length > 100 ||
+             customerDraft.TaxIdentifier?.Length > 20 || customerDraft.TaxCountryCode is null || customerDraft.TaxCountryCode.Length != 2 ||
+             customerDraft.Email?.Length > 254 || customerDraft.Phone?.Length > 32 || customerDraft.Website?.Length > 255 || customerDraft.Notes?.Length > 4_000 ||
+             customerDraft.CommercialGroupId == Guid.Empty))
+            errors["activity.newCustomer"] = ["New Customer draft values exceed supported lengths or formats."];
+        if (activity.ActivityDateSourceClipId is { } sourceClipId && !snapshot.Transcriptions.Any(item => item.ClipId == sourceClipId))
+            errors["activity.activityDateSourceClipId"] = ["Date provenance must refer to a clip in this source job."];
         if (activity.ContactIds is null || activity.ContactIds.Count > 100 || activity.ContactIds.Distinct().Count() != activity.ContactIds.Count || activity.ContactIds.Any(id => id == Guid.Empty)) errors["activity.contactIds"] = ["Contact IDs must be valid, unique and bounded."];
+        var contactMentionItems = snapshot.Items.Select((item, index) => (item, sourceId: StableId(proposal.AiJobId, index)))
+            .Where(value => value.item.Kind == "CONTACT_MENTION").ToDictionary(value => value.sourceId, value => value.item.Text);
+        if (activity.ContactResolutions is null || activity.ContactResolutions.Count > 50 ||
+            activity.ContactResolutions.Select(item => item.SourceItemId).Distinct().Count() != activity.ContactResolutions.Count ||
+            activity.ContactResolutions.Any(item => !contactMentionItems.TryGetValue(item.SourceItemId, out var mention) || mention != item.Mention ||
+                string.IsNullOrWhiteSpace(item.Mention) || item.Mention.Length > 300 || item.ContactId == Guid.Empty ||
+                item.ContactId is { } contactId && activity.ContactIds?.Contains(contactId) != true ||
+                item.State is not ("UNINITIALIZED" or "AUTO_SUGGESTED" or "USER_SELECTED" or "USER_DISMISSED")))
+            errors["activity.contactResolutions"] = ["Contact suggestions must preserve their source mention and selected Customer scope."];
         if (draft.Commitments.Count > 50 || draft.TemporalSuggestions.Count > 50) errors["commitments"] = ["Proposal items exceed the supported limit."];
         var sourceIds = snapshot.Items.Select((_, index) => StableId(proposal.AiJobId, index)).ToHashSet();
         var expectedCommitments = snapshot.Items.Select((item, index) => (item, id: StableId(proposal.AiJobId, index)))
@@ -823,6 +1291,9 @@ public sealed class AiProposalService(
                 snapshot.ExtractionSchemaVersion >= 3 && value.item.Interpretation?.Temporal is not null &&
                 IsEmbeddedTemporalSource(value.item.Kind))
             .ToDictionary(value => value.id, value => value.item);
+        foreach (var candidate in ActivityTimeCandidates(snapshot, proposal.AiJobId))
+            temporalSourceById.TryAdd(StableId(candidate.SourceId, candidate.Suggestion.Role == "START" ? 100 : 101),
+                new AiProposalExtractedItem("DATE", candidate.Suggestion.OriginalText, candidate.Suggestion.Evidence, "EXPLICIT", candidate.Item.ClipId));
         var commitmentIds = draft.Commitments.Select(item => item.ItemId).ToHashSet();
         if (draft.TemporalSuggestions.Any(item => !temporalSourceById.TryGetValue(item.SourceItemId, out var source) ||
             item.ClipId != source?.ClipId || item.Certainty != source?.Certainty || item.Evidence != source?.Evidence || item.OriginalText != source?.Text ||
@@ -832,9 +1303,8 @@ public sealed class AiProposalService(
             item.Target is null && item.TargetItemId is not null ||
             item.Interpretation is not ("EXACT" or "BEFORE" or "ON_OR_BEFORE" or "AFTER" or "ON_OR_AFTER" or "APPROXIMATE_PERIOD" or "UNRESOLVED" or "TIME_OF_DAY" or "DATE_RANGE") ||
             (item.Interpretation is "BEFORE" or "ON_OR_BEFORE" or "AFTER" or "ON_OR_AFTER") != (item.BoundaryDateLocal is not null) ||
-            (item.Interpretation is "APPROXIMATE_PERIOD" or "DATE_RANGE") && item.ProposedDateLocal is not null ||
             item.Status is not ("UNRESOLVED" or "PROPOSED" or "USER_CONFIRMED") ||
-            item.ResolutionBasis is not (null or "EXPLICIT_ABSOLUTE" or "SAME_SENTENCE_YEAR_INHERITED" or "CAPTURE_TIMESTAMP_RELATIVE" or "CAPTURE_TIMESTAMP_RELATIVE_DURATION" or "CAPTURE_TIMESTAMP_WEEKDAY" or "EXPLICIT_TIME" or "EXPLICIT_RANGE") ||
+            item.ResolutionBasis is not (null or "EXPLICIT_ABSOLUTE" or "SAME_SENTENCE_YEAR_INHERITED" or "CAPTURE_TIMESTAMP_RELATIVE" or "CAPTURE_TIMESTAMP_RELATIVE_DURATION" or "CAPTURE_TIMESTAMP_WEEKDAY" or "FILE_METADATA_RELATIVE" or "FILE_METADATA_RELATIVE_DURATION" or "FILE_METADATA_WEEKDAY" or "SYSTEM_TIMESTAMP_RELATIVE" or "SYSTEM_TIMESTAMP_RELATIVE_DURATION" or "SYSTEM_TIMESTAMP_WEEKDAY" or "ACTIVITY_DATE_RELATIVE" or "ACTIVITY_DATE_RELATIVE_DURATION" or "ACTIVITY_DATE_WEEKDAY" or "CONTEXTUAL_DATE" or "OPERATIONAL_CONVENTION" or "SAME_ACTIVITY_PERIOD_INFERRED" or "EXPLICIT_TIME" or "EXPLICIT_RANGE") ||
             item.TemporalKind is not (null or "ABSOLUTE_DATE" or "RELATIVE_DAY" or "RELATIVE_DURATION" or "WEEKDAY" or "APPROXIMATE_PERIOD" or "TIME_OF_DAY" or "DATE_RANGE") ||
             item.Constraint is not (null or "EXACT" or "BEFORE" or "ON_OR_BEFORE" or "AFTER" or "ON_OR_AFTER" or "APPROXIMATE" or "RANGE" or "NOT_APPLICABLE") ||
             item.TimeRole is not (null or "START" or "END" or "DEADLINE" or "UNSPECIFIED" or "NOT_APPLICABLE") ||
@@ -847,7 +1317,10 @@ public sealed class AiProposalService(
             item.AssignedUserId == Guid.Empty)) errors["commitments"] = ["Commitment fields are invalid or exceed their supported lengths."];
         if (requireConfirmation)
         {
-            if (activity.CustomerId is null) errors["activity.customerId"] = ["Select an existing Customer before confirmation."];
+            if (activity.CustomerId is null && activity.NewCustomer is null) errors["activity.customerId"] = ["Select an existing Customer or complete a new Customer draft before confirmation."];
+            if (activity.NewCustomer is { } newCustomer && (string.IsNullOrWhiteSpace(newCustomer.LegalName) ||
+                activity.CustomerDecisionState is not ("AUTO_NEW_CUSTOMER_DRAFT" or "USER_EDITED_NEW_CUSTOMER_DRAFT" or "USER_CONFIRMED_DISTINCT")))
+                errors["activity.newCustomer.legalName"] = ["Provide a legal name and explicitly review the new Customer draft."];
             if (activity.ActivityDateLocal is null) errors["activity.activityDateLocal"] = ["Provide an Activity date before confirmation."];
             if (activity.ActivityTimeLocal is null) errors["activity.activityTimeLocal"] = ["Provide and review an Activity time."];
             if (draft.Commitments.Any(item => item.Selected && item.AssignedUserId is null)) errors["commitments"] = ["Select an active assignee for every Commitment you include."];
@@ -855,13 +1328,26 @@ public sealed class AiProposalService(
         return errors.Count == 0;
     }
 
-    private static AiProposalDraft DeserializeDraft(string json) =>
-        NormalizeStoredDraft(json).Deserialize<AiProposalDraft>(JsonOptions) ?? throw new JsonException();
+    private static AiProposalDraft DeserializeDraft(string json, int schemaVersion) =>
+        NormalizeStoredDraft(json, schemaVersion).Deserialize<AiProposalDraft>(JsonOptions) ?? throw new JsonException();
 
-    private static JsonObject NormalizeStoredDraft(string json)
+    private static JsonObject NormalizeStoredDraft(string json, int schemaVersion = AiProposal.CurrentSchemaVersion)
     {
         var root = JsonNode.Parse(json)?.AsObject() ?? throw new JsonException();
-        if (root["activity"] is JsonObject activity) activity.Remove("dateConfirmed");
+        if (root["activity"] is JsonObject activity)
+        {
+            activity.Remove("dateConfirmed");
+            var customerId = activity["customerId"];
+            var activityDate = activity["activityDateLocal"];
+            activity["customerDecisionState"] ??= customerId is null ? schemaVersion == 1 ? "LEGACY_UNRESOLVED" : "UNINITIALIZED" : "USER_SELECTED";
+            activity["suggestedCustomerId"] ??= null;
+            activity["newCustomer"] ??= null;
+            activity["acknowledgedDuplicateIds"] ??= new JsonArray();
+            activity["activityDateState"] ??= activityDate is null ? schemaVersion == 1 ? "LEGACY_UNRESOLVED" : "UNINITIALIZED" : "USER_EDITED";
+            activity["activityDateSource"] ??= activityDate is null ? "UNRESOLVED" : "MANUAL";
+            activity["activityDateSourceClipId"] ??= null;
+            activity["contactResolutions"] ??= new JsonArray();
+        }
         if (root["commitments"] is JsonArray commitments)
         {
             foreach (var item in commitments.OfType<JsonObject>()) item.Remove("dueDateReviewed");

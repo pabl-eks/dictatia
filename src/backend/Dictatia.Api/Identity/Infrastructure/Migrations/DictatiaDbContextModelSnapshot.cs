@@ -1270,6 +1270,9 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                     b.Property<DateTime?>("RecordedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("ImportedFileModifiedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<double>("DurationSeconds")
                         .HasColumnType("double precision");
 
@@ -1478,7 +1481,7 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
 
                     b.Property<int>("ProposalSchemaVersion")
                         .ValueGeneratedOnAdd()
-                        .HasDefaultValue(1)
+                        .HasDefaultValue(2)
                         .HasColumnType("integer");
 
                     b.Property<int>("ResultSchemaVersion")
@@ -1518,7 +1521,7 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                     b.ToTable("AIProposals", "dictatia", t =>
                         {
                             t.HasCheckConstraint("CK_AIProposals_State", "\"State\" IN ('DRAFT', 'DISCARDED', 'CONFIRMED')");
-                            t.HasCheckConstraint("CK_AIProposals_SchemaVersions", "\"ProposalSchemaVersion\" = 1 AND \"ResultSchemaVersion\" IN (1, 2) AND \"ExtractionSchemaVersion\" IN (1, 2, 3)");
+                            t.HasCheckConstraint("CK_AIProposals_SchemaVersions", "\"ProposalSchemaVersion\" IN (1, 2) AND \"ResultSchemaVersion\" IN (1, 2, 3) AND \"ExtractionSchemaVersion\" IN (1, 2, 3)");
                             t.HasCheckConstraint("CK_AIProposals_CreationIdempotencyMetadata", "((\"CreationIdempotencyKey\" IS NULL AND \"CreationRequestFingerprint\" IS NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NULL) OR (\"CreationIdempotencyKey\" IS NOT NULL AND \"CreationRequestFingerprint\" IS NOT NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NOT NULL))");
                             t.HasCheckConstraint("CK_AIProposals_ConfirmationMetadata", "((\"State\" = 'CONFIRMED' AND \"ConfirmationIdempotencyKey\" IS NOT NULL AND \"ConfirmationRequestFingerprint\" IS NOT NULL AND \"ConfirmationReceiptJson\" IS NOT NULL AND \"ConfirmedAtUtc\" IS NOT NULL AND \"ConfirmedByUserId\" IS NOT NULL) OR (\"State\" <> 'CONFIRMED' AND \"ConfirmationIdempotencyKey\" IS NULL AND \"ConfirmationRequestFingerprint\" IS NULL AND \"ConfirmationReceiptJson\" IS NULL AND \"ConfirmedAtUtc\" IS NULL AND \"ConfirmedByUserId\" IS NULL))");
                             t.HasCheckConstraint("CK_AIProposals_DiscardedState", "((\"State\" = 'DISCARDED' AND \"DiscardedAtUtc\" IS NOT NULL) OR (\"State\" <> 'DISCARDED' AND \"DiscardedAtUtc\" IS NULL))");

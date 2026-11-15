@@ -17,6 +17,9 @@ public sealed class AiJobMigrationModelTests
     private const string EditableAiProposalsMigrationId = "20261105120000_EditableAiProposals";
     private const string ExtractionSchemaV3MigrationId = "20261107120000_ExtractionSchemaV3";
     private const string SourceDurationFailureCodeMigrationId = "20261107130000_AiJobSourceDurationFailureCode";
+    private const string ImportedFileModifiedTimestampMigrationId = "20261108100000_ImportedFileModifiedTimestamp";
+    private const string AiProposalDraftSchemaV2MigrationId = "20261108110000_AiProposalDraftSchemaV2";
+    private const string AiJobResultWarningsMigrationId = "20261113160000_AiJobResultWarnings";
 
     [Fact]
     public void Migration_is_discovered_and_its_target_matches_the_snapshot_and_current_model()
@@ -35,9 +38,12 @@ public sealed class AiJobMigrationModelTests
         Assert.Contains(EditableAiProposalsMigrationId, db.Database.GetMigrations());
         Assert.Contains(ExtractionSchemaV3MigrationId, db.Database.GetMigrations());
         Assert.Contains(SourceDurationFailureCodeMigrationId, db.Database.GetMigrations());
+        Assert.Contains(ImportedFileModifiedTimestampMigrationId, db.Database.GetMigrations());
+        Assert.Contains(AiProposalDraftSchemaV2MigrationId, db.Database.GetMigrations());
+        Assert.Contains(AiJobResultWarningsMigrationId, db.Database.GetMigrations());
 
         var migrationsAssembly = db.GetService<IMigrationsAssembly>();
-        var migrationType = migrationsAssembly.Migrations[SourceDurationFailureCodeMigrationId];
+        var migrationType = migrationsAssembly.Migrations[AiJobResultWarningsMigrationId];
         var migration = (Migration)Activator.CreateInstance(migrationType)!;
         var initializer = db.GetService<IModelRuntimeInitializer>();
         var snapshotModel = initializer.Initialize(migrationsAssembly.ModelSnapshot!.Model, designTime: true).GetRelationalModel();
@@ -50,6 +56,46 @@ public sealed class AiJobMigrationModelTests
         Assert.Contains(migrationTargetModel.Tables, table => table.Name == "AIProposals" && table.Schema == "dictatia");
         Assert.Contains(migrationTargetModel.Tables.Single(table => table.Name == "Activities" && table.Schema == "dictatia").Columns,
             column => column.Name == "CreationOrigin");
+    }
+
+    [Fact]
+    public void Imported_file_timestamp_migration_adds_only_a_nullable_column_without_backfill()
+    {
+        var options = new DbContextOptionsBuilder<DictatiaDbContext>()
+            .UseNpgsql("Host=localhost;Database=none;Username=x;Password=x")
+            .Options;
+        using var db = new DictatiaDbContext(options);
+        var migration = (Migration)Activator.CreateInstance(
+            db.GetService<IMigrationsAssembly>().Migrations[ImportedFileModifiedTimestampMigrationId])!;
+
+        var add = Assert.Single(migration.UpOperations.OfType<AddColumnOperation>());
+        Assert.Equal("ImportedFileModifiedAtUtc", add.Name);
+        Assert.Equal("PrivateNoteAudioClips", add.Table);
+        Assert.Equal("dictatia", add.Schema);
+        Assert.True(add.IsNullable);
+        Assert.DoesNotContain(migration.UpOperations, operation => operation is UpdateDataOperation or AlterColumnOperation);
+        var drop = Assert.Single(migration.DownOperations.OfType<DropColumnOperation>());
+        Assert.Equal(add.Name, drop.Name);
+    }
+
+    [Fact]
+    public void Proposal_schema_v2_migration_preserves_historical_versions_and_changes_only_the_default_and_constraint()
+    {
+        var options = new DbContextOptionsBuilder<DictatiaDbContext>()
+            .UseNpgsql("Host=localhost;Database=none;Username=x;Password=x")
+            .Options;
+        using var db = new DictatiaDbContext(options);
+        var migration = (Migration)Activator.CreateInstance(
+            db.GetService<IMigrationsAssembly>().Migrations[AiProposalDraftSchemaV2MigrationId])!;
+
+        var alter = Assert.Single(migration.UpOperations.OfType<AlterColumnOperation>());
+        Assert.Equal("ProposalSchemaVersion", alter.Name);
+        Assert.Equal(2, alter.DefaultValue);
+        Assert.Equal(1, alter.OldColumn.DefaultValue);
+        Assert.Single(migration.UpOperations.OfType<DropCheckConstraintOperation>(), operation => operation.Name == "CK_AIProposals_SchemaVersions");
+        Assert.Single(migration.UpOperations.OfType<AddCheckConstraintOperation>(), operation =>
+            operation.Name == "CK_AIProposals_SchemaVersions" && operation.Sql.Contains("IN (1, 2)", StringComparison.Ordinal));
+        Assert.DoesNotContain(migration.UpOperations, operation => operation is UpdateDataOperation);
     }
 
     [Fact]
@@ -223,5 +269,26 @@ public sealed class AiJobMigrationModelTests
                 Assert.Fail($"Unexpected migration operation {operation.GetType().Name}.");
             }
         });
+    }
+
+    [Fact]
+    public void Result_schema_v3_migration_only_allows_the_new_proposal_source_version()
+    {
+        var options = new DbContextOptionsBuilder<DictatiaDbContext>()
+            .UseNpgsql("Host=localhost;Database=none;Username=x;Password=x")
+            .Options;
+        using var db = new DictatiaDbContext(options);
+        var migration = (Migration)Activator.CreateInstance(
+            db.GetService<IMigrationsAssembly>().Migrations[AiJobResultWarningsMigrationId])!;
+
+        Assert.Single(migration.UpOperations.OfType<DropCheckConstraintOperation>(), operation =>
+            operation.Name == "CK_AIProposals_SchemaVersions");
+        Assert.Single(migration.UpOperations.OfType<AddCheckConstraintOperation>(), operation =>
+            operation.Name == "CK_AIProposals_SchemaVersions" &&
+            operation.Sql.Contains("\"ResultSchemaVersion\" IN (1, 2, 3)", StringComparison.Ordinal));
+        Assert.DoesNotContain(migration.UpOperations, operation => operation is UpdateDataOperation or AlterColumnOperation);
+        Assert.Single(migration.DownOperations.OfType<AddCheckConstraintOperation>(), operation =>
+            operation.Name == "CK_AIProposals_SchemaVersions" &&
+            operation.Sql.Contains("\"ResultSchemaVersion\" IN (1, 2)", StringComparison.Ordinal));
     }
 }

@@ -8,7 +8,11 @@ public sealed record PrivateNoteJobAudioClip(
     long ByteLength,
     double DurationSeconds,
     Stream Content);
-public sealed record PrivateNoteClipCaptureTime(Guid ClipId, DateTimeOffset? RecordedAtUtc);
+public sealed record PrivateNoteClipCaptureTime(
+    Guid ClipId,
+    DateTimeOffset? RecordedAtUtc,
+    DateTimeOffset? ImportedFileModifiedAtUtc = null,
+    DateTimeOffset? UploadedAtUtc = null);
 
 public interface IPrivateNoteJobSource
 {

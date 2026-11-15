@@ -353,7 +353,7 @@ public sealed class AiJobProcessor(
         }
 
         if (!resultValidator.TryComplete(
-                progress, lease, extraction, out _, out var completedJson,
+                progress, lease, extraction, out var completed, out var completedJson,
                 out var extractionFailureCode, out var validationFailureReason))
         {
             logger.LogWarning(
@@ -362,6 +362,14 @@ public sealed class AiJobProcessor(
             await FailAsync(lease, extractionFailureCode!, recoverable: false, cancellationToken);
             return;
         }
+
+        if (completed!.Warnings?.Contains(AiJobResultWarningCodes.UnverifiedExtractionItemsOmitted) == true)
+            logger.LogWarning(
+                "AI job extraction omitted items with unverified transcript evidence. WarningCode={WarningCode}",
+                AiJobResultWarningCodes.UnverifiedExtractionItemsOmitted);
+        if (completed.Warnings?.Contains(AiJobResultWarningCodes.TemporalLinkUnresolved) == true)
+            logger.LogWarning("AI job optional temporal relationship requires owner review. WarningCode={WarningCode}",
+                AiJobResultWarningCodes.TemporalLinkUnresolved);
 
         await CompleteAsync(lease, expectedJson, completedJson!, cancellationToken);
     }

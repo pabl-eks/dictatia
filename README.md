@@ -2,7 +2,7 @@
 
 > **A CRM that remembers for you.** Open-source, voice-first customer visit management with privacy-conscious AI.
 
-**Status:** MVP-011 Real AI Provider and MVP-012 Editable AI Proposals & Human-Confirmed CRM Writes are `DONE`. See the [backlog](docs/planning/BACKLOG.md) for increment status. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
+**Status:** MVP-011 Real AI Provider, MVP-012 Editable AI Proposals & Human-Confirmed CRM Writes and MVP-012.1 Customer Resolution & Recording-Aware Activity Dates are `DONE`. See the [backlog](docs/planning/BACKLOG.md) for increment status and accepted residual limitations. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
 
 ## Why
 Traditional CRMs require manual data entry after every customer interaction. Dictatia aims to capture a visit in seconds: dictate or upload audio, review a structured AI-generated summary, and save reliable follow-ups and customer context in a shared team workspace.
@@ -39,6 +39,8 @@ See [SPECS.md](SPECS.md) for detailed requirements, acceptance criteria and phas
 4. Save the confirmed Activity and selected Commitments to the shared workspace and view them on the customer timeline, calendar and map.
 
 MVP-012 keeps extraction results and edits private until the owner confirms them. Confirmation creates one Activity and the selected Commitments in one transaction; it never creates or edits Customers or Contacts. Owners can explicitly reprocess terminal AI Jobs from the same saved clips; each run gets a separate job while prior results and proposals remain available. See the [MVP-012 plan](docs/planning/MVP-012-EDITABLE-AI-PROPOSALS.md) for date interpretation, deletion and privacy constraints.
+
+MVP-012.1 is currently `IN_REVIEW`. It extends the private review flow with an editable new-Customer draft and recording-aware Activity dates. Every new proposal receives an editable Activity date from exact audio evidence when possible, otherwise from file/recording/upload timestamps and finally the system date. Relative Commitment dates resolve from the proposed Activity date when their wording is coherent; “como tarde” boundaries and next-weekday phrases are preserved. No Customer, Activity or Commitment is shared until final human confirmation.
 
 ## Repository layout
 ```text

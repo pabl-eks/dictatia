@@ -116,6 +116,34 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
     public Task<bool> CustomerExistsAsync(Guid customerId, CancellationToken cancellationToken) =>
         db.Customers.AsNoTracking().AnyAsync(customer => customer.Id == customerId, cancellationToken);
 
+    public async Task<(Customer? Customer, Dictionary<string, string[]> Errors)> CreateForAiProposalInTransactionAsync(
+        CreateCustomerCommand request, Guid confirmingUserId, CancellationToken cancellationToken)
+    {
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("AI proposal Customer creation requires the proposal confirmation transaction.");
+        if (confirmingUserId == Guid.Empty) throw new ArgumentException("A confirming user is required.", nameof(confirmingUserId));
+
+        var errors = Validate(request, out var normalized);
+        if (errors.Count > 0) return (null, errors);
+        if (normalized.CommercialGroupId is { } groupId && await LockCommercialGroupAsync(groupId, cancellationToken) is null)
+            return (null, new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["activity.newCustomer.commercialGroupId"] = ["The commercial group was not found."]
+            });
+
+        var now = DateTime.UtcNow;
+        var customer = new Customer(normalized.LegalName!, normalized.TradeName, normalized.TaxIdentifier,
+            normalized.TaxCountryCode!, normalized.NormalizedTaxIdentifier, normalized.Email, normalized.Phone,
+            normalized.Website, normalized.Notes, normalized.CommercialGroupId, now, confirmingUserId, null);
+        foreach (var address in normalized.Addresses!)
+            customer.Addresses.Add(new CustomerAddress(customer.Id, address.Label, address.AddressLine1,
+                address.AddressLine2, address.AddressLine3, address.PostalCode, address.Locality,
+                address.Province, address.CountryCode!, address.IsPrimary, now, confirmingUserId, null));
+        db.Customers.Add(customer);
+        await db.SaveChangesAsync(cancellationToken);
+        return (customer, []);
+    }
+
     public async Task<MutationResult> UpdateAsync(Guid id, JsonObject patch, CustomerActor actor, string? ifMatch, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(ifMatch)) return MutationResult.PreconditionRequired;

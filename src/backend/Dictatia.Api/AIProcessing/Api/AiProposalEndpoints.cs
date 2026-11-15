@@ -34,6 +34,10 @@ public static class AiProposalEndpoints
             .Produces<AiProposalListResponse>().ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden);
         endpoints.MapGet("/api/v1/ai-proposals/{proposalId:guid}", Get).RequireAuthorization().WithTags("AIProposals").WithName("getAiProposal")
             .Produces<AiProposalResponse>().ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound);
+        endpoints.MapGet("/api/v1/ai-proposals/{proposalId:guid}/customer-matches", CustomerMatches).RequireAuthorization().WithTags("AIProposals").WithName("getAiProposalCustomerMatches")
+            .Produces<AiProposalCustomerMatchesResponse>().ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status422UnprocessableEntity);
         endpoints.MapPatch("/api/v1/ai-proposals/{proposalId:guid}", Update).RequireAuthorization().WithTags("AIProposals").WithName("updateAiProposalDraft")
             .Accepts<JsonObject>("application/merge-patch+json").Produces<AiProposalResponse>().ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict)
@@ -109,6 +113,22 @@ public static class AiProposalEndpoints
         var (response, concurrencyToken) = await service.GetVersionedAsync(owner.Value, proposalId, cancellationToken);
         if (response is null) return await Problem(context, StatusCodes.Status404NotFound, "Not Found", "not_found");
         SetPrivateHeaders(context, concurrencyToken ?? Guid.Empty);
+        return Results.Ok(response);
+    }
+
+    private static async Task<IResult> CustomerMatches(Guid proposalId, HttpContext context,
+        AuthenticationService authentication, AiProposalService service, CancellationToken cancellationToken)
+    {
+        var owner = await AuthorizeAsync(context, authentication, cancellationToken);
+        if (owner is null) return Results.Empty;
+        if (context.Request.Query.Count > 0)
+            return await Validation(context, new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["query"] = ["Customer matches are derived from the saved private proposal; query parameters are not accepted."]
+            });
+        var response = await service.GetCustomerMatchesAsync(owner.Value, proposalId, cancellationToken);
+        if (response is null) return await Problem(context, StatusCodes.Status404NotFound, "Not Found", "not_found");
+        context.Response.Headers.CacheControl = "no-store";
         return Results.Ok(response);
     }
 

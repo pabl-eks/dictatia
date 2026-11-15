@@ -9,7 +9,8 @@ namespace Dictatia.Api.AIProcessing.Application;
 
 public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> options)
 {
-    private const int ResultDocumentSchemaVersion = 2;
+    private const int ResultDocumentSchemaVersion = 3;
+    private const int PreviousResultDocumentSchemaVersion = 2;
 
     private static readonly JsonSerializerOptions ResultJsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -26,7 +27,8 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
             AiJobSourceFingerprint.ToCanonicalHex(lease.SourceFingerprint)),
         "PARTIAL",
         Array.Empty<AiJobClipTranscript>(),
-        null);
+        null,
+        Array.Empty<string>());
 
     public bool TryReadPartial(string json, AiJobLease lease, out AiJobMultiClipResult? result)
     {
@@ -163,7 +165,8 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
             validationFailureReason = "extraction_fields_invalid";
             return false;
         }
-        items = AiExtractionSchemaValidator.NormalizeOptionalV3Semantics(output.ExtractionSchemaVersion, items);
+        items = RemoveUnverifiableItems(items, current.Transcriptions, out var omittedUnverifiableItems, out var detachedLinks);
+        items = AiExtractionSchemaValidator.NormalizeOptionalV3Semantics(output.ExtractionSchemaVersion, items, out var unresolvedLinks);
         if (!AiExtractionSchemaValidator.IsValidItems(
                 output.ExtractionSchemaVersion, items, current.Transcriptions, out validationFailureReason))
             return false;
@@ -192,7 +195,16 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
             return false;
         }
 
-        var candidate = current with { Status = "COMPLETED", Extraction = extraction };
+        var warnings = new List<string>();
+        if (omittedUnverifiableItems) warnings.Add(AiJobResultWarningCodes.UnverifiedExtractionItemsOmitted);
+        if (unresolvedLinks || detachedLinks) warnings.Add(AiJobResultWarningCodes.TemporalLinkUnresolved);
+        var candidate = current with
+        {
+            SchemaVersion = ResultDocumentSchemaVersion,
+            Status = "COMPLETED",
+            Extraction = extraction,
+            Warnings = warnings
+        };
         if (!TrySerializeWithinLimit(candidate, out serialized))
         {
             failureCode = AiJobFailureCodes.ResultTooLarge;
@@ -208,7 +220,10 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
 
     private bool IsValidPartial(AiJobMultiClipResult result, AiJobLease lease, bool requireTranscription)
     {
-        if (result.SchemaVersion != ResultDocumentSchemaVersion || result.Status != "PARTIAL" || result.Extraction is not null ||
+        if (result.SchemaVersion is not (PreviousResultDocumentSchemaVersion or ResultDocumentSchemaVersion) ||
+            result.Status != "PARTIAL" || result.Extraction is not null ||
+            (result.SchemaVersion == PreviousResultDocumentSchemaVersion && result.Warnings is not null) ||
+            (result.SchemaVersion == ResultDocumentSchemaVersion && (result.Warnings is null || result.Warnings.Count != 0)) ||
             result.Source is null || result.Source.PrivateNoteId != lease.PrivateNoteId ||
             !AiJobSourceFingerprint.Matches(result.Source.SourceFingerprint, lease.SourceFingerprint) ||
             result.Source.ClipIds is null ||
@@ -236,6 +251,70 @@ public sealed class AiJobResultValidator(IOptions<AiJobResultLimitsOptions> opti
         }
 
         return totalTranscriptBytes <= limits.MaxTotalTranscriptBytes;
+    }
+
+    private static IReadOnlyList<AiExtractedCommercialItem>? RemoveUnverifiableItems(
+        IReadOnlyList<AiExtractedCommercialItem>? items,
+        IReadOnlyList<AiJobClipTranscript> transcriptions,
+        out bool omittedItems,
+        out bool detachedLinks)
+    {
+        omittedItems = false;
+        detachedLinks = false;
+        if (items is null || items.Count == 0) return items;
+
+        var transcriptsByClip = transcriptions.ToDictionary(item => item.ClipId, item => item.Transcript);
+        var keep = new bool[items.Count];
+        for (var index = 0; index < items.Count; index++)
+        {
+            var item = items[index];
+            if (item is null || !transcriptsByClip.TryGetValue(item.ClipId, out var transcript))
+            {
+                // Preserve malformed or unknown-clip items for the structural validator to reject.
+                keep[index] = true;
+                continue;
+            }
+
+            keep[index] = !string.IsNullOrWhiteSpace(item.Evidence) &&
+                transcript.Contains(item.Evidence, StringComparison.Ordinal);
+        }
+
+        omittedItems = keep.Any(value => !value);
+        if (!omittedItems) return items;
+
+        var remappedIndexes = new int[items.Count];
+        var nextIndex = 0;
+        for (var index = 0; index < items.Count; index++)
+            remappedIndexes[index] = keep[index] ? nextIndex++ : -1;
+
+        var retained = new List<AiExtractedCommercialItem>(nextIndex);
+        for (var index = 0; index < items.Count; index++)
+        {
+            if (!keep[index] || items[index] is not { } item) continue;
+            if (item.Interpretation?.Temporal is { RelatedItemIndex: { } removedIndex } reference &&
+                removedIndex >= 0 && removedIndex < keep.Length && !keep[removedIndex])
+            {
+                detachedLinks = true;
+                item = item with { Interpretation = item.Interpretation with { Temporal = reference with { Target = "UNRESOLVED", RelatedItemIndex = null } } };
+            }
+            if (item.Interpretation?.Temporal?.RelatedItemIndex is { } relatedIndex &&
+                relatedIndex >= 0 && relatedIndex < remappedIndexes.Length && remappedIndexes[relatedIndex] >= 0)
+            {
+                item = item with
+                {
+                    Interpretation = item.Interpretation with
+                    {
+                        Temporal = item.Interpretation.Temporal with
+                        {
+                            RelatedItemIndex = remappedIndexes[relatedIndex]
+                        }
+                    }
+                };
+            }
+            retained.Add(item);
+        }
+
+        return retained;
     }
 
     private bool TrySerializeWithinLimit(AiJobMultiClipResult result, out string? serialized)

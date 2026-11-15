@@ -507,6 +507,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.Property(clip => clip.StorageKey).HasMaxLength(200).IsRequired();
             entity.Property(clip => clip.CreatedAtUtc).HasColumnType("timestamp with time zone").IsRequired();
             entity.Property(clip => clip.RecordedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(clip => clip.ImportedFileModifiedAtUtc).HasColumnType("timestamp with time zone");
             entity.HasIndex(clip => clip.StorageKey).IsUnique().HasDatabaseName("UX_PrivateNoteAudioClips_StorageKey");
             entity.HasIndex(clip => new { clip.PrivateNoteId, clip.CreatedAtUtc, clip.Id })
                 .HasDatabaseName("IX_PrivateNoteAudioClips_NoteCreatedId");
@@ -568,7 +569,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.ToTable("AIProposals", table =>
             {
                 table.HasCheckConstraint("CK_AIProposals_State", "\"State\" IN ('DRAFT', 'DISCARDED', 'CONFIRMED')");
-                table.HasCheckConstraint("CK_AIProposals_SchemaVersions", "\"ProposalSchemaVersion\" = 1 AND \"ResultSchemaVersion\" IN (1, 2) AND \"ExtractionSchemaVersion\" IN (1, 2, 3)");
+                table.HasCheckConstraint("CK_AIProposals_SchemaVersions", "\"ProposalSchemaVersion\" IN (1, 2) AND \"ResultSchemaVersion\" IN (1, 2, 3) AND \"ExtractionSchemaVersion\" IN (1, 2, 3)");
                 table.HasCheckConstraint("CK_AIProposals_CreationIdempotencyMetadata", "((\"CreationIdempotencyKey\" IS NULL AND \"CreationRequestFingerprint\" IS NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NULL) OR (\"CreationIdempotencyKey\" IS NOT NULL AND \"CreationRequestFingerprint\" IS NOT NULL AND \"CreationIdempotencyExpiresAtUtc\" IS NOT NULL))");
                 table.HasCheckConstraint("CK_AIProposals_ConfirmationMetadata", "((\"State\" = 'CONFIRMED' AND \"ConfirmationIdempotencyKey\" IS NOT NULL AND \"ConfirmationRequestFingerprint\" IS NOT NULL AND \"ConfirmationReceiptJson\" IS NOT NULL AND \"ConfirmedAtUtc\" IS NOT NULL AND \"ConfirmedByUserId\" IS NOT NULL) OR (\"State\" <> 'CONFIRMED' AND \"ConfirmationIdempotencyKey\" IS NULL AND \"ConfirmationRequestFingerprint\" IS NULL AND \"ConfirmationReceiptJson\" IS NULL AND \"ConfirmedAtUtc\" IS NULL AND \"ConfirmedByUserId\" IS NULL))");
                 table.HasCheckConstraint("CK_AIProposals_DiscardedState", "((\"State\" = 'DISCARDED' AND \"DiscardedAtUtc\" IS NOT NULL) OR (\"State\" <> 'DISCARDED' AND \"DiscardedAtUtc\" IS NULL))");

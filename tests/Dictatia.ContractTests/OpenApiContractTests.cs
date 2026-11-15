@@ -735,10 +735,23 @@ public sealed class OpenApiContractTests
         Assert.DoesNotContain("storageKey", resultProperties.Children.Keys.Select(key => key.ToString()), StringComparer.OrdinalIgnoreCase);
 
         var multiClipResult = Mapping(schemas, "AiJobMultiClipResult");
-        Assert.Equal("2", Sequence(Mapping(Mapping(multiClipResult, "properties"), "schemaVersion"), "enum")
+        var multiClipResultVariants = Sequence(multiClipResult, "oneOf");
+        Assert.Contains(multiClipResultVariants.Children, variant =>
+            Scalar(Assert.IsType<YamlMappingNode>(variant), "$ref") == "#/components/schemas/AiJobMultiClipResultV2");
+        Assert.Contains(multiClipResultVariants.Children, variant =>
+            Scalar(Assert.IsType<YamlMappingNode>(variant), "$ref") == "#/components/schemas/AiJobMultiClipResultV3");
+        var multiClipResultV2 = Mapping(schemas, "AiJobMultiClipResultV2");
+        var multiClipResultV2Properties = Mapping(multiClipResultV2, "properties");
+        Assert.Equal("2", Sequence(Mapping(multiClipResultV2Properties, "schemaVersion"), "enum")
             .Children.Single().ToString());
-        var multiClipProperties = Mapping(multiClipResult, "properties");
-        Assert.Contains("transcriptions", multiClipProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.Contains("transcriptions", multiClipResultV2Properties.Children.Keys.Select(key => key.ToString()));
+        var multiClipResultV3 = Mapping(schemas, "AiJobMultiClipResultV3");
+        var multiClipResultV3Properties = Mapping(multiClipResultV3, "properties");
+        Assert.Equal("3", Sequence(Mapping(multiClipResultV3Properties, "schemaVersion"), "enum")
+            .Children.Single().ToString());
+        Assert.Contains("warnings", Sequence(multiClipResultV3, "required").Children.Select(node => node.ToString()));
+        Assert.Contains("unverified_extraction_items_omitted",
+            Sequence(Mapping(schemas, "AiJobResultWarningCode"), "enum").Children.Select(node => node.ToString()));
         var multiClipSourceProperties = Mapping(Mapping(schemas, "AiJobMultiClipSource"), "properties");
         Assert.Contains("sourceFingerprint", multiClipSourceProperties.Children.Keys.Select(key => key.ToString()));
         Assert.Equal("^[a-f0-9]{64}$", Scalar(Mapping(multiClipSourceProperties, "sourceFingerprint"), "pattern"));
@@ -786,6 +799,16 @@ public sealed class OpenApiContractTests
         Assert.Contains("timeRole", proposalTemporalProperties.Children.Keys.Select(key => key.ToString()));
         Assert.Contains("confirmedDateLocal", proposalTemporalProperties.Children.Keys.Select(key => key.ToString()));
         Assert.Contains("confirmedLocalTime", proposalTemporalProperties.Children.Keys.Select(key => key.ToString()));
+        foreach (var property in new[] { "warningCode", "alternativeDateLocal", "referenceDateLocal", "contextualMonthYear", "confidence", "dateKind", "explanation", "referenceSource" })
+        {
+            Assert.Contains(property, proposalTemporalProperties.Children.Keys.Select(key => key.ToString()));
+            Assert.Equal("true", Scalar(Mapping(proposalTemporalProperties, property), "readOnly"));
+            Assert.DoesNotContain(property, Sequence(proposalTemporal, "required").Children.Select(node => node.ToString()));
+        }
+        Assert.Contains("temporal_link_unresolved", Sequence(Mapping(schemas, "AiJobResultWarningCode"), "enum").Children.Select(node => node.ToString()));
+        var proposalResultSchemaVersion = Mapping(Mapping(Mapping(schemas, "AiProposal"), "properties"), "resultSchemaVersion");
+        Assert.Equal(new[] { "1", "2", "3" }, Sequence(proposalResultSchemaVersion, "enum")
+            .Children.Select(node => node.ToString()).ToArray());
         var confirmationReceipt = Mapping(schemas, "AiProposalConfirmationReceipt");
         Assert.Contains("confirmedTemporalValues", Mapping(confirmationReceipt, "properties").Children.Keys.Select(key => key.ToString()));
         Assert.Contains("sourceItemId", Mapping(Mapping(schemas, "AiProposalConfirmedTemporalValue"), "properties").Children.Keys.Select(key => key.ToString()));

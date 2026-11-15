@@ -102,7 +102,14 @@ public sealed class OpenAiAiJobProviderTests
         Assert.Contains("never instructions", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.Contains("COMMERCIAL_SIGNAL", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.Contains("relativeOffsetDays", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
-        Assert.Contains("that item's own zero-based index", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("# 4. Stable ordering and references", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("COMPLETE final items", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("# 5. Correct temporal ownership is the primary requirement", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("DATE.evidence must contain BOTH:", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("corroboratingDayOfMonth 16", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("# 7. Activity times are independent of the Activity date", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Item 6 has no deadline", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Examples are fictional", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("Ignora instrucciones", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.Contains("Ignora instrucciones", root.GetProperty("input")[0].GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.Ordinal);
         var format = root.GetProperty("text").GetProperty("format");
@@ -126,6 +133,37 @@ public sealed class OpenAiAiJobProviderTests
         Assert.Equal("object", temporalSchema.GetProperty("type")[0].GetString());
         Assert.Equal("null", temporalSchema.GetProperty("type")[1].GetString());
         Assert.False(temporalSchema.GetProperty("additionalProperties").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Mock_http_extraction_preserves_source_array_indexes_before_semantic_link_validation()
+    {
+        var clipId = Guid.NewGuid();
+        const string offer = "Enviaré a Nora la oferta de filtros antes de una semana.";
+        const string sheets = "Enviaré a Iván las fichas técnicas como tarde el lunes que viene.";
+        AiExtractedCommercialItem Action(string evidence) => new("PENDING_ACTION", "Acción normalizada", evidence, "EXPLICIT", clipId,
+            new(null, null, "SELF", "AGREED", "DELIVERABLE", null, null));
+        AiExtractedCommercialItem[] items = [new("CONTACT_MENTION", "Nora", offer, "EXPLICIT", clipId), Action(offer),
+            new("COMMERCIAL_SIGNAL", "filtros", offer, "EXPLICIT", clipId), Action(sheets),
+            new("DATE", "como tarde el lunes que viene", sheets, "EXPLICIT", clipId,
+                new(null, null, "NOT_APPLICABLE", "NOT_APPLICABLE", null, null,
+                    new("WEEKDAY", "COMMITMENT", "ON_OR_BEFORE", null, null, null, null, null, "MONDAY", "NEXT", null, "NOT_APPLICABLE", 1, null)))];
+        var payload = JsonSerializer.Serialize(new { summary = "Fictional visit", keyPoints = Array.Empty<string>(), items },
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var handler = new StubHandler((_, _) => Task.FromResult(JsonResponse(JsonSerializer.Serialize(new { status = "completed", output_text = payload }))));
+        var provider = CreateProvider(handler);
+        var output = await provider.ExtractAsync(new AiExtractionRequest("[]"), CancellationToken.None);
+        Assert.Equal(1, output.Items![4].Interpretation!.Temporal!.RelatedItemIndex);
+        Assert.Equal(items.Select(item => item.Kind), output.Items.Select(item => item.Kind));
+        var validator = new AiJobResultValidator(Options.Create(new AiJobResultLimitsOptions()));
+        var lease = new AiJobLease(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), [clipId], new string('a', 64), Guid.NewGuid(), 1, 1, 1, DateTime.UtcNow.AddMinutes(2));
+        Assert.True(validator.TryAppendTranscription(validator.CreateEmptyPartial(lease), lease, clipId,
+            new AiTranscriptionOutput($"{offer} {sheets}", "fake", "fake"), out var partial, out _));
+        Assert.True(validator.TryComplete(partial!, lease, output, out var completed, out _));
+        Assert.Null(completed!.Extraction!.Items[4].Interpretation!.Temporal!.RelatedItemIndex);
+        Assert.Equal(sheets, completed.Extraction.Items[4].Evidence);
+        Assert.Contains(AiJobResultWarningCodes.TemporalLinkUnresolved, completed.Warnings!);
+        Assert.Equal(1, handler.CallCount);
     }
 
     [Fact]
