@@ -858,6 +858,43 @@ public sealed class OpenApiContractTests
             Sequence(Mapping(schemas, "AiProposalTemporalBasis"), "enum").Children.Select(node => node.ToString()));
     }
 
+    [Fact]
+    public void Mvp0122_contract_defines_bounded_authorized_text_and_transient_voice_queries()
+    {
+        var document = LoadContract();
+        var paths = Mapping(document, "paths");
+        var textPath = Mapping(paths, "/api/v1/assistant/queries");
+        var voicePath = Mapping(paths, "/api/v1/assistant/queries/voice");
+        var text = Mapping(textPath, "post");
+        var voice = Mapping(voicePath, "post");
+        Assert.Equal("queryAssistant", Scalar(text, "operationId"));
+        Assert.Equal("queryAssistantByVoice", Scalar(voice, "operationId"));
+        AssertNoStoreHeader(text, "200");
+        AssertNoStoreHeader(voice, "200");
+        Assert.Contains(Sequence(text, "security").Children, item => item.ToString().Contains("cookieAuth", StringComparison.Ordinal));
+        Assert.Contains(Sequence(text, "parameters").Children, item => Scalar(Assert.IsType<YamlMappingNode>(item), "$ref") == "#/components/parameters/ConditionalCsrfHeader");
+
+        var schemas = Mapping(Mapping(document, "components"), "schemas");
+        var queryRequest = Mapping(schemas, "AssistantQueryRequest");
+        Assert.Equal("2000", Scalar(Mapping(Mapping(queryRequest, "properties"), "queryText"), "maxLength"));
+        var response = Mapping(schemas, "AssistantQueryResponse");
+        Assert.Contains("CUSTOMER_LAST_VISIT", Sequence(Mapping(Mapping(response, "properties"), "intent"), "enum").Children.Select(node => node.ToString()));
+        Assert.Contains("CUSTOMER_ACTIVITY_GAPS", Sequence(Mapping(Mapping(response, "properties"), "intent"), "enum").Children.Select(node => node.ToString()));
+        var item = Mapping(schemas, "AssistantQueryItem");
+        var itemProperties = Mapping(item, "properties");
+        Assert.Contains("recordId", itemProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.DoesNotContain("privateNoteId", itemProperties.Children.Keys.Select(key => key.ToString()), StringComparer.OrdinalIgnoreCase);
+        Assert.DoesNotContain("aiJobId", itemProperties.Children.Keys.Select(key => key.ToString()), StringComparer.OrdinalIgnoreCase);
+
+        var voiceRequest = Mapping(Mapping(Mapping(voice, "requestBody"), "content"), "multipart/form-data");
+        Assert.Equal("#/components/schemas/AssistantQueryVoiceRequest", Scalar(Mapping(voiceRequest, "schema"), "$ref"));
+        var voiceSchema = Mapping(schemas, "AssistantQueryVoiceRequest");
+        var audio = Mapping(voiceSchema, "properties");
+        Assert.Equal("binary", Scalar(Mapping(audio, "audio"), "format"));
+        var voiceContent = Mapping(Mapping(Mapping(voice, "responses"), "200"), "content");
+        var voiceResponse = Mapping(Mapping(voiceContent, "application/json"), "schema");
+        Assert.Equal("#/components/schemas/AssistantQueryResponse", Scalar(voiceResponse, "$ref"));
+    }
     private static YamlMappingNode LoadContract()
     {
         var root = FindRepositoryRoot();

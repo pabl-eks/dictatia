@@ -103,6 +103,32 @@ describe('App', () => {
     expect(screen.getByText('HTTP 503')).toBeInTheDocument()
   })
 
+  it('opens the authenticated Home dashboard at the root route for a workspace Member', async () => {
+    const calls: string[] = []
+    window.history.replaceState({}, '', '/')
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      calls.push(path)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
+      if (path === '/api/v1/commitments?status=OPEN&page=1&pageSize=5') return new Response(JSON.stringify({ items: [], page: 1, pageSize: 5, total: 0 }), { status: 200 })
+      if (path === '/api/v1/ai-proposals?state=DRAFT&page=1&pageSize=5') return new Response(JSON.stringify({ items: [], page: 1, pageSize: 5, total: 0 }), { status: 200 })
+      if (path === '/api/v1/activities?section=upcoming&limit=1') return new Response(JSON.stringify({ items: [], timelineReference: 'home-app-reference' }), { status: 200 })
+      if (path.startsWith('/api/v1/activities?')) return new Response(JSON.stringify({ items: [], timelineReference: 'home-app-reference' }), { status: 200 })
+      throw new Error('Unexpected request: ' + path)
+    })
+
+    render(<App />)
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Home' })).toBeInTheDocument())
+    expect(screen.getByRole('textbox', { name: 'Your question' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Home' })).toHaveClass('active')
+    expect(screen.getByRole('button', { name: 'Home' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('navigation', { name: 'CRM shortcuts' })).toBeInTheDocument()
+    expect(calls.filter(path => path.startsWith('/api/v1/ai-proposals')).length).toBe(1)
+    expect(calls.some(path => path.includes('/api/v1/private-notes') || path.startsWith('/api/v1/ai-jobs'))).toBe(false)
+  })
   it('renders the login fields in a vertical form', async () => {
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
@@ -233,6 +259,10 @@ describe('App', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [], timelineReference: 'password-change-home-reference' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'csrf-change' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
 
@@ -1195,6 +1225,7 @@ describe('App', () => {
   })
 
   it('allows an administrator to revoke a pending invitation', async () => {
+    window.history.replaceState({}, '', '/admin/invitations')
     const invitationId = '00000000-0000-0000-0000-000000000001'
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
@@ -1218,6 +1249,7 @@ describe('App', () => {
   })
 
   it('shows the failed invitation notification and allows an administrator to resend it', async () => {
+    window.history.replaceState({}, '', '/admin/invitations')
     const invitationId = '00000000-0000-0000-0000-000000000003'
     let resolveResend!: (response: Response) => void
     const resend = new Promise<Response>(resolve => { resolveResend = resolve })
@@ -1246,6 +1278,7 @@ describe('App', () => {
   })
 
   it('warns when a pending invitation notification is stale and may be duplicated', async () => {
+    window.history.replaceState({}, '', '/admin/invitations')
     const invitationId = '00000000-0000-0000-0000-000000000004'
     const staleAttempt = new Date(Date.now() - 61_000).toISOString()
     vi.spyOn(globalThis, 'fetch')
@@ -1263,6 +1296,7 @@ describe('App', () => {
   })
 
   it('clears the invitation form after a successful creation without showing an error', async () => {
+    window.history.replaceState({}, '', '/admin/invitations')
     const invitationId = '00000000-0000-0000-0000-000000000002'
     let resolveInvitationCreation!: (response: Response) => void
     const invitationCreation = new Promise<Response>(resolve => { resolveInvitationCreation = resolve })
@@ -1299,6 +1333,7 @@ describe('App', () => {
   })
 
   it('keeps administrator user actions in a wrapping row', async () => {
+    window.history.replaceState({}, '', '/admin/users')
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
@@ -1340,6 +1375,7 @@ describe('App', () => {
   })
 
   it('separates administrator pages while preserving browser navigation', async () => {
+    window.history.replaceState({}, '', '/admin/invitations')
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
       if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
@@ -1360,7 +1396,7 @@ describe('App', () => {
     await screen.getByRole('button', { name: 'Integrations' }).click()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Integrations' })).toBeInTheDocument())
     expect(screen.queryByRole('heading', { name: 'Users' })).not.toBeInTheDocument()
-    const navigationIcons = [['Customers', 'users'], ['Commercial Groups', 'network'], ['Activities', 'calendar-clock'], ['Commitments', 'clipboard-check'], ['Users', 'user-cog'], ['Invitations', 'mail'], ['Integrations', 'plug']] as const
+    const navigationIcons = [['Home', 'home'], ['Customers', 'users'], ['Commercial Groups', 'network'], ['Activities', 'calendar-clock'], ['Commitments', 'clipboard-check'], ['Users', 'user-cog'], ['Invitations', 'mail'], ['Integrations', 'plug']] as const
     for (const [label, icon] of navigationIcons) {
       const button = screen.getByRole('button', { name: label })
       expect(button).toHaveAttribute('title', label)

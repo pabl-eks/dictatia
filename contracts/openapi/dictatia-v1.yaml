@@ -2701,6 +2701,151 @@ paths:
         '428':
           $ref: '#/components/responses/PreconditionRequired'
 
+  /api/v1/assistant/queries:
+    post:
+      operationId: queryAssistant
+      tags: [Assistant]
+      summary: Answer a bounded natural-language question from authorized CRM data
+      description: >-
+        Interprets one bounded question as an allowlisted intent, then computes
+        every fact using the owning Customers, Activities or Commitments read
+        services. Model output never supplies CRM facts, record IDs, SQL or
+        executable tools. The operation does not persist conversations,
+        queries, transcripts or answers and never changes CRM records. Cookie
+        callers require active membership and CSRF. Bearer callers require
+        the exact existing read scopes used by the selected intent:
+        commitments.read for pending commitments, activities.read for recent
+        visits, and both customers.read and activities.read for Customer
+        activity gaps. Personal scope is derived from the authenticated user;
+        integrations may use team scope only. If OpenAI is configured, only
+        the question is sent for intent interpretation; Fake remains the
+        development default. Responses are private to the authenticated caller
+        and are never cached.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssistantQueryRequest'
+      responses:
+        '200':
+          description: A deterministic answer, clarification, or instruction to use the existing review workflow.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantQueryResponse'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '502':
+          description: The configured intent interpreter failed or returned an invalid bounded response. No CRM data was changed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: No query intent interpreter is available.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '504':
+          description: Intent interpretation exceeded its bounded timeout. No CRM data was changed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/assistant/queries/voice:
+    post:
+      operationId: queryAssistantByVoice
+      tags: [Assistant]
+      summary: Transcribe a short question and answer it from authorized CRM data
+      description: >-
+        Transcribes one uploaded audio file through the configured transcription
+        boundary and passes the transient transcript to the same bounded query
+        workflow. Audio and transcript are not persisted and are not submitted
+        to AI Job extraction. The source must be a supported audio format, no
+        larger than 25,000,000 bytes and no longer than ten minutes. Cookie callers
+        require active membership and CSRF. Bearer callers require the same
+        read scopes as the selected interpreted intent; integrations may use
+        team scope only. Responses are private to the authenticated caller and
+        are never cached. OpenAI is used only when explicitly configured; Fake
+        remains the development default.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/AssistantQueryVoiceRequest'
+      responses:
+        '200':
+          description: A deterministic answer, clarification, or instruction to use the existing review workflow.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantQueryResponse'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '502':
+          description: The transcription or configured intent interpreter failed. No CRM data was changed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: No transcription or query intent interpreter is available.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '504':
+          description: Transcription or intent interpretation exceeded its bounded timeout. No CRM data was changed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/ai/activity-summary:
     post:
       operationId: generateActivitySummary
@@ -4303,6 +4448,106 @@ components:
       scheme: bearer
       bearerFormat: dtia_<key-id>.<secret>
   schemas:
+    AssistantQueryVoiceRequest:
+      type: object
+      additionalProperties: false
+      required: [audio]
+      properties:
+        audio:
+          type: string
+          format: binary
+          description: A supported audio/mpeg, audio/wav, audio/mp4 or audio/webm file; maximum 25,000,000 bytes and ten minutes.
+        timeZoneId:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 64
+          description: Optional IANA time-zone identifier used for date boundaries; UTC is used if omitted.
+    AssistantQueryRequest:
+      type: object
+      additionalProperties: false
+      required: [queryText]
+      properties:
+        queryText:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: The user's natural-language question or instruction. It is never treated as executable content.
+        timeZoneId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Optional IANA time-zone identifier used for date boundaries; UTC is used if omitted.
+    AssistantQueryResponse:
+      type: object
+      additionalProperties: false
+      required: [status, intent, scope, answerText, asOfUtc, items, total, hasMore, clarificationCode, transcribedQueryText]
+      properties:
+        status:
+          type: string
+          enum: [ANSWER, CLARIFICATION, PROPOSAL_REQUIRED]
+        intent:
+          type: string
+          enum: [PENDING_COMMITMENTS, RECENT_VISITS, CUSTOMER_LAST_VISIT, CUSTOMER_ACTIVITY_GAPS, RECORD_INSTRUCTION, UNSUPPORTED]
+        scope:
+          type: [string, 'null']
+          enum: [PERSONAL, TEAM, null]
+        answerText:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        asOfUtc:
+          type: string
+          format: date-time
+        items:
+          type: array
+          maxItems: 25
+          items:
+            $ref: '#/components/schemas/AssistantQueryItem'
+        total:
+          type: integer
+          minimum: 0
+        hasMore:
+          type: boolean
+        clarificationCode:
+          type: [string, 'null']
+          enum: [AMBIGUOUS_INTENT, AMBIGUOUS_CUSTOMER, UNSUPPORTED_INTENT, RECORD_REVIEW_REQUIRED, INVALID_INTENT_RESPONSE, null]
+        transcribedQueryText:
+          type: [string, 'null']
+          maxLength: 2000
+          description: Transient transcript returned only to the caller of the voice operation; it is not stored.
+    AssistantQueryItem:
+      type: object
+      additionalProperties: false
+      required: [recordType, recordId, title, detail, dueDate, startsAtUtc, status, href]
+      properties:
+        recordType:
+          type: string
+          enum: [COMMITMENT, ACTIVITY, CUSTOMER]
+        recordId:
+          type: string
+          format: uuid
+          description: Identifier of an authorized shared CRM record. Private Note, AI Job and proposal IDs are never returned.
+        title:
+          type: string
+          minLength: 1
+          maxLength: 300
+        detail:
+          type: [string, 'null']
+          maxLength: 500
+        dueDate:
+          type: [string, 'null']
+          format: date
+        startsAtUtc:
+          type: [string, 'null']
+          format: date-time
+        status:
+          type: [string, 'null']
+          maxLength: 32
+        href:
+          type: string
+          format: uri-reference
+          maxLength: 200
+          description: Relative link to an existing navigable CRM screen; deep record selection is not implied.
     CommercialGroupListResponse:
       type: object
       additionalProperties: false

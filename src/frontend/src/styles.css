@@ -363,8 +363,26 @@ button:disabled { cursor: wait; opacity: .65; }
 .entity-form-dialog-footer button { margin: 0; }
 .customer-delete-overlay, .confirmation-dialog-overlay { position: fixed; z-index: 40; inset: 0; display: grid; place-items: center; padding: 1rem; background: #081018bb; }
 .customer-delete-dialog, .confirmation-dialog { width: min(100%, 30rem); padding: 1.5rem; border: 1px solid #527085; border-radius: .75rem; color: #e8edf4; background: #13232d; box-shadow: 0 1.5rem 4rem #0008; }
+.confirmation-dialog { max-height: min(88vh, 48rem); overflow-y: auto; }
+.confirmation-dialog:has(.crm-confirmation-summary) { width: min(100%, 42rem); }
 .customer-delete-dialog h2, .confirmation-dialog h2 { margin-top: 0; }
 .customer-delete-dialog p, .confirmation-dialog p { color: #c4d1da; line-height: 1.5; }
+.confirmation-dialog-description { display: grid; gap: .8rem; }
+.confirmation-dialog-description > p { margin: 0; }
+.crm-confirmation-summary { display: grid; gap: .8rem; }
+.crm-confirmation-summary > section { display: grid; gap: .55rem; min-width: 0; padding: .8rem; border: 1px solid #294453; border-radius: .55rem; background: #0e1d26; }
+.crm-confirmation-summary h3 { margin: 0; font-size: 1rem; }
+.crm-confirmation-summary dl { display: grid; gap: .55rem; margin: 0; }
+.crm-confirmation-summary dl > div { display: grid; gap: .1rem; min-width: 0; }
+.crm-confirmation-summary dt { color: #9db0bd; font-size: .78rem; font-weight: 700; letter-spacing: .035em; text-transform: uppercase; }
+.crm-confirmation-summary dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.crm-confirmation-secondary { color: #9db0bd !important; font-size: .9rem; }
+.crm-confirmation-record-text { white-space: pre-wrap; }
+.crm-confirmation-commitment-list { display: grid; gap: .7rem; margin: 0; padding-left: 1.35rem; }
+.crm-confirmation-commitment-list li { min-width: 0; padding-left: .15rem; overflow-wrap: anywhere; }
+.crm-confirmation-commitment-list li > strong { display: block; }
+.confirmation-dialog .crm-confirmation-commitment-list p { margin: .3rem 0 0; }
+.crm-confirmation-temporal { padding-left: .6rem; border-left: 2px solid #527085; }
 .customer-delete-actions, .confirmation-dialog-actions { display: flex; justify-content: flex-end; gap: .6rem; margin-top: 1.25rem; }
 .detail-tabs { display: flex; flex-wrap: wrap; gap: .25rem; margin-bottom: 1rem; border-bottom: 1px solid #294453; }
 .detail-tabs button { margin: 0; padding: .7rem 1rem; border-radius: .45rem .45rem 0 0; color: #9db0bd; background: transparent; }
@@ -501,6 +519,9 @@ button:disabled { cursor: wait; opacity: .65; }
 .ai-proposal-pending h4, .ai-proposal-pending p { margin: 0; }
 .ai-proposal-pending ul { display: grid; gap: .25rem; margin: 0; padding-left: 1.2rem; color: #e2d3b4; }
 .ai-proposal-temporal-review { display: grid; gap: .5rem; min-width: 0; padding-top: .4rem; }
+.ai-proposal-linked-date { display: grid; gap: .35rem; min-width: 0; padding: .65rem; border-left: 2px solid #527085; border-radius: .35rem; background: #10202a; }
+.ai-proposal-linked-date.is-unresolved { border-left-color: #e0ad67; background: #2b2922; }
+.ai-proposal-linked-date > strong { color: #f1d479; font-size: .88rem; }
 .ai-proposal-evidence-list { display: grid; gap: .65rem; margin-top: .8rem; min-width: 0; }
 .ai-proposal-source-item { min-width: 0; padding: .75rem; border: 1px solid #294453; border-radius: .5rem; background: #13232d; overflow-wrap: anywhere; }
 .ai-proposal-source-item p { margin: .3rem 0; line-height: 1.45; }

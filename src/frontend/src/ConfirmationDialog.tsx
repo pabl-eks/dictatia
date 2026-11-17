@@ -1,8 +1,8 @@
-import { KeyboardEvent, useEffect, useId, useRef } from 'react'
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef } from 'react'
 
 export type ConfirmationDialogConfig = {
   title: string
-  description: string
+  description: ReactNode
   confirmLabel: string
   confirmClassName?: string
   busyLabel?: string
@@ -71,7 +71,7 @@ export function ConfirmationDialog({
   return <div className="confirmation-dialog-overlay">
     <div className="confirmation-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} onKeyDown={handleKeyDown}>
       <h2 id={titleId}>{title}</h2>
-      <p id={descriptionId}>{description}</p>
+      <div id={descriptionId} className="confirmation-dialog-description">{description}</div>
       {error && <p role="alert" className="feedback error-feedback">{error}</p>}
       <div className="confirmation-dialog-actions">
         <button ref={cancelButtonRef} type="button" className="secondary-button" disabled={isSubmitting} onClick={onCancel}>Cancel</button>

@@ -300,7 +300,7 @@ persistence contract.
 
 ### M4.2. Limited offline audio capture (MVP-012.4)
 - Pending recordings may be held temporarily in owner-associated, bounded IndexedDB storage while offline. The UI distinguishes device-only audio from server-persisted audio, supports later user-initiated upload and removes the local copy only after an unambiguous server acknowledgement. Reuse upload idempotency and document browser quota/eviction limitations.
-- This exception concerns only pending captured audio. The existing MVP-009 rule against caching server audio or private-note content in browser storage remains in force. Background Sync, full offline CRM access and bidirectional synchronization are excluded.
+- Owner association is application-level isolation, not encryption from another person with access to the same browser profile or its developer tools. The UI must explain this and provide explicit local deletion. The app shell must already be loaded to capture after connectivity drops; offline cold-start and automatic background upload are not guaranteed. This exception concerns only pending captured audio; the existing MVP-009 rule against caching server audio or private-note content in browser storage remains in force. Background Sync, full offline CRM access and bidirectional synchronization are excluded.
 
 #### MVP-009 Slices 1-3 implementation (DONE)
 

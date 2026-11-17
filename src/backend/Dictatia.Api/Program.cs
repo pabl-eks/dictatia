@@ -1,4 +1,5 @@
 using Dictatia.Api.Infrastructure;
+using Dictatia.Api.AssistantQueries.Api;
 using Dictatia.Api.Identity.Api;
 using Dictatia.Api.Identity.Infrastructure;
 using Dictatia.Api.Customers.Api;
@@ -145,6 +146,29 @@ builder.Services.AddOpenApi("v1", options =>
             UniqueItems = uniqueItems
         };
 
+        if (document.Components?.Schemas?.TryGetValue("AssistantQueryVoiceRequest", out var voiceRequestComponent) == true &&
+            voiceRequestComponent is OpenApiSchema voiceRequestSchema)
+        {
+            voiceRequestSchema.Type = JsonSchemaType.Object;
+            voiceRequestSchema.AdditionalPropertiesAllowed = false;
+            voiceRequestSchema.Required = new HashSet<string>(["audio"], StringComparer.Ordinal);
+            voiceRequestSchema.Properties = new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal)
+            {
+                ["audio"] = new OpenApiSchema
+                {
+                    Type = JsonSchemaType.String,
+                    Format = "binary",
+                    Description = "One supported, validated audio file no larger than 25,000,000 bytes and ten minutes."
+                },
+                ["timeZoneId"] = new OpenApiSchema
+                {
+                    Type = JsonSchemaType.String | JsonSchemaType.Null,
+                    MinLength = 1,
+                    MaxLength = 64,
+                    Description = "Optional IANA time-zone identifier used for date boundaries; UTC is used if omitted."
+                }
+            };
+        }
         foreach (var (path, pathItem) in document.Paths)
         {
             if (pathItem is null)
@@ -167,6 +191,7 @@ builder.Services.AddOpenApi("v1", options =>
                                            path.StartsWith("/api/v1/commitments", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/private-notes", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/ai/activity-summary", StringComparison.Ordinal) ||
+                                           path.StartsWith("/api/v1/assistant/queries", StringComparison.Ordinal) ||
                                            path == "/api/v1/users/active" ||
                                            path == "/api/v1/reference/countries";
                 var customerDelete = path == "/api/v1/customers/{customerId}" && operation.OperationId == "deleteCustomer";
@@ -248,6 +273,9 @@ builder.Services.AddOpenApi("v1", options =>
             AddResponseHeader(retryAiJobOperation, "202", "Location", "uri-reference");
         }
 
+        foreach (var operationId in new[] { "queryAssistant", "queryAssistantByVoice" })
+            if (FindOperation(document, operationId) is { } assistantQueryOperation)
+                AddParameter(assistantQueryOperation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String, minLength: 1);
         if (FindOperation(document, "generateActivitySummary") is { } activitySummaryOperation)
         {
             AddParameter(activitySummaryOperation, "X-CSRF-TOKEN", ParameterLocation.Header, false, JsonSchemaType.String,
@@ -533,7 +561,7 @@ builder.Services.AddOpenApi("v1", options =>
                 minLength: 1);
         }
 
-        foreach (var operationId in new[] { "listCustomerContacts", "createCustomerContact", "getCustomerContact", "updateCustomerContact", "deleteCustomerContact", "listActivities", "listCustomerActivities", "createCustomerActivity", "getCustomerActivity", "updateCustomerActivity", "deleteCustomerActivity", "generateActivitySummary", "listCommitments", "createCommitment", "getCommitment", "updateCommitment" })
+        foreach (var operationId in new[] { "listCustomerContacts", "createCustomerContact", "getCustomerContact", "updateCustomerContact", "deleteCustomerContact", "listActivities", "listCustomerActivities", "createCustomerActivity", "getCustomerActivity", "updateCustomerActivity", "deleteCustomerActivity", "generateActivitySummary", "queryAssistant", "queryAssistantByVoice", "listCommitments", "createCommitment", "getCommitment", "updateCommitment" })
         {
             if (FindOperation(document, operationId) is { } operation)
                 AddResponseHeader(operation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
@@ -569,7 +597,9 @@ builder.Services.AddOpenApi("v1", options =>
             ["updateAiProposalDraft"] = ["200"],
             ["confirmAiProposal"] = ["200"],
             ["discardAiProposal"] = ["200"],
-            ["restoreAiProposal"] = ["200"]
+            ["restoreAiProposal"] = ["200"],
+            ["queryAssistant"] = ["200"],
+            ["queryAssistantByVoice"] = ["200"]
         })
         {
             if (FindOperation(document, operationId) is { } operation)
@@ -1445,6 +1475,7 @@ app.MapCommitmentEndpoints();
 app.MapPrivateNoteEndpoints();
 app.MapAiJobEndpoints();
 app.MapAiProposalEndpoints();
+app.MapAssistantQueryEndpoints();
 
 if (app.Environment.IsEnvironment("Testing"))
 {

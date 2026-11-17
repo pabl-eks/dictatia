@@ -50,6 +50,25 @@ public sealed class OpenAiAiJobProviderTests
     }
 
     [Fact]
+    public async Task Transient_voice_transcription_does_not_require_or_send_private_source_identifiers()
+    {
+        string? requestBody = null;
+        var handler = new StubHandler(async (request, cancellationToken) =>
+        {
+            requestBody = await request.Content!.ReadAsStringAsync(cancellationToken);
+            return JsonResponse("{\"text\":\"Which visits did the team complete?\"}");
+        });
+        var provider = CreateProvider(handler);
+
+        var output = await provider.TranscribeTransientAsync(
+            new AiEphemeralTranscriptionRequest(new MemoryStream([1, 2, 3]), "audio/wav", 3), CancellationToken.None);
+
+        Assert.Equal("Which visits did the team complete?", output.Transcript);
+        Assert.Contains("name=file", requestBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("privateNoteId", requestBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("clipId", requestBody, StringComparison.OrdinalIgnoreCase);
+    }
+    [Fact]
     public async Task Extraction_uses_one_private_request_with_versioned_semantic_v3_schema()
     {
         string? requestBody = null;
@@ -106,6 +125,9 @@ public sealed class OpenAiAiJobProviderTests
         Assert.Contains("COMPLETE final items", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.Contains("# 5. Correct temporal ownership is the primary requirement", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.Contains("DATE.evidence must contain BOTH:", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Spanish object clitics attached to an infinitive", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("La oferta tengo que enviarla", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("A single eligible action is not enough to establish ownership", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.Contains("corroboratingDayOfMonth 16", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.Contains("# 7. Activity times are independent of the Activity date", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.Contains("Item 6 has no deadline", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);

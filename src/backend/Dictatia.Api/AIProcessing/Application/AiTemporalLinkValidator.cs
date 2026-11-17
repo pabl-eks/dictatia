@@ -4,20 +4,28 @@ using System.Text.RegularExpressions;
 
 namespace Dictatia.Api.AIProcessing.Application;
 
-/// <summary>Checks an optional deadline's owner using exact source clauses, never array proximity.</summary>
+/// <summary>Checks temporal ownership from source clauses; recovery without a model link requires an exact action clause.</summary>
 internal static class AiTemporalLinkValidator
 {
     private static readonly Regex Tokens = new(@"[\p{L}\p{N}]+", RegexOptions.CultureInvariant);
     private static readonly Regex NamedRecipient = new(@"\b(?:a|to|for)\s+(?<name>\p{Lu}[\p{L}]+(?:\s+\p{Lu}[\p{L}]+)*)", RegexOptions.CultureInvariant);
-    private static readonly Regex Pronoun = new(@"\b((se|me|te)\s+l[oa]s?|es[ae]\s+(respuesta|env[ií]o)|l[oa]s?\s+enviar[eé]|them|it)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex Pronoun = new(@"\b(?:(?:se|me|te)\s+l[oa]s?|es[ae]\s+(?:respuesta|envio)|l[oa]s?\s+enviare|(?:enviar|mandar|remitir|preparar|presentar|entregar|confirmar|responder)(?:se|me|te)?(?:lo|la|los|las)|(?:la|el|las|los|esa|ese|dicha|dicho)\s+(?:oferta|cotizacion|presupuesto|respuesta|ficha(?:s)?|documento(?:s)?|propuesta|certificado(?:s)?|catalogo|garantia|pedido(?:s)?)|them|it)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly HashSet<string> Generic = new(("de del la el los las un una unos unas a al en con para por sobre que y o si se lo le les me mi su sus " +
         "yo nosotros nuestro nuestra antes despues como tarde dentro dia dias semana semanas lunes martes miercoles jueves viernes sabado domingo " +
         "hoy ayer manana viene proximo diez uno dos tres cuatro cinco seis siete ocho nueve " +
         "enviar enviare enviaremos enviamos mandare mandar preparar preparare oferta ofertas cliente clientes " +
+        "comercial comercialmente oportunidad oportunidades seguimiento suministro recurrente followup " +
         "the a an of to for and or with in on at before after next this last day days week weeks " +
         "i we will send sending sent offer quotation customer agreed requested").Split(' '), StringComparer.Ordinal);
 
-    public static bool SupportsOwner(IReadOnlyList<AiExtractedCommercialItem> items, int sourceIndex, int ownerIndex)
+    public static bool SupportsOwner(IReadOnlyList<AiExtractedCommercialItem> items, int sourceIndex, int ownerIndex) =>
+        SupportsOwner(items, sourceIndex, ownerIndex, requireExactActionClause: false);
+
+    public static bool SupportsRecoveredOwner(IReadOnlyList<AiExtractedCommercialItem> items, int sourceIndex, int ownerIndex) =>
+        SupportsOwner(items, sourceIndex, ownerIndex, requireExactActionClause: true);
+
+    private static bool SupportsOwner(IReadOnlyList<AiExtractedCommercialItem> items, int sourceIndex, int ownerIndex,
+        bool requireExactActionClause)
     {
         if (sourceIndex < 0 || sourceIndex >= items.Count || ownerIndex < 0 || ownerIndex >= items.Count) return false;
         var source = items[sourceIndex];
@@ -44,14 +52,19 @@ internal static class AiTemporalLinkValidator
             var words = Words(candidate.item.Evidence).Where(word => !Generic.Contains(word) && !ignored.Contains(word)).ToHashSet(StringComparer.Ordinal);
             var shared = contextWords.Intersect(words).Count();
             // Exact shared wording is strong evidence only with an action/object anchor.
-            var exactClause = context.Contains(candidate.item.Evidence, StringComparison.OrdinalIgnoreCase) ||
-                candidate.item.Evidence.Contains(context, StringComparison.OrdinalIgnoreCase);
+            var exactActionClause = ContainsActionClause(context, candidate.item.Evidence);
             // Historical providers may quote the whole clip on every item. In that
             // case use supported object words from normalized text to distinguish
             // actions, without requiring literal equality with that text.
             var supportedTextAnchors = Words(candidate.item.Text).Where(word => words.Contains(word) && contextWords.Contains(word))
                 .Distinct(StringComparer.Ordinal).Count();
-            var score = shared == 0 ? 0 : shared + (exactClause ? 100 : 0) + supportedTextAnchors * 10;
+            var explicitWholeClipEvidence = !requireExactActionClause &&
+                candidate.item.Evidence.Contains(context, StringComparison.OrdinalIgnoreCase);
+            var score = exactActionClause || explicitWholeClipEvidence
+                ? 100 + shared + supportedTextAnchors * 10
+                : requireExactActionClause || supportedTextAnchors < 2
+                    ? 0
+                    : shared + supportedTextAnchors * 10;
             return (candidate.index, score);
         }).OrderByDescending(value => value.score).ToArray();
         if (ranked.Length == 0 || ranked[0].index != ownerIndex || ranked[0].score == 0) return false;
@@ -67,7 +80,7 @@ internal static class AiTemporalLinkValidator
         var end = evidence.IndexOfAny(separators, at + phrase.Length);
         if (end < 0) end = evidence.Length;
         var clause = evidence[start..end].Trim();
-        if (start > 0 && Pronoun.IsMatch(clause))
+        if (start > 0 && Pronoun.IsMatch(NormalizeDiacritics(clause)))
         {
             var precedingEnd = start - 1;
             start = precedingEnd > 0 ? evidence.LastIndexOfAny(separators, precedingEnd - 1) + 1 : 0;
@@ -77,9 +90,20 @@ internal static class AiTemporalLinkValidator
 
     private static IEnumerable<string> Words(string text)
     {
+        var normalized = NormalizeDiacritics(text).ToLowerInvariant();
+        return Tokens.Matches(normalized).Select(match => match.Value)
+            .Where(word => word.Length > 2 || (word.Length >= 2 && word.All(char.IsDigit)));
+    }
+
+    private static string NormalizeDiacritics(string text)
+    {
         var decomposed = text.Normalize(NormalizationForm.FormD);
-        var normalized = new string(decomposed.Where(character => CharUnicodeInfo.GetUnicodeCategory(character) != UnicodeCategory.NonSpacingMark).ToArray())
-            .ToLowerInvariant();
-        return Tokens.Matches(normalized).Select(match => match.Value).Where(word => word.Length > 2);
+        return new string(decomposed.Where(character => CharUnicodeInfo.GetUnicodeCategory(character) != UnicodeCategory.NonSpacingMark).ToArray());
+    }
+
+    private static bool ContainsActionClause(string context, string actionEvidence)
+    {
+        var clause = actionEvidence.Trim().TrimEnd('.', ';', '!', '?').TrimEnd();
+        return clause.Length > 0 && context.Trim().Contains(clause, StringComparison.OrdinalIgnoreCase);
     }
 }

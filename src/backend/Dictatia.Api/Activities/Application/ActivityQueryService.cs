@@ -26,7 +26,8 @@ public sealed record ActivityTimelineQuery(
     string? Cursor,
     string? TimelineReference,
     int Limit,
-    bool RequireCustomer);
+    bool RequireCustomer,
+    Guid? ResponsibleUserId = null);
 
 public sealed record ActivityTimelineResult(
     IReadOnlyList<Activity> Items,
@@ -78,6 +79,8 @@ public sealed class ActivityQueryService(
         if (string.IsNullOrWhiteSpace(timelineReference))
             timelineReference = EncodeTimelineReference(request, asOfUtc);
         var query = db.Activities.AsNoTracking().AsQueryable();
+        if (request.ResponsibleUserId is { } responsibleUserId)
+            query = query.Where(activity => activity.ResponsibleUserId == responsibleUserId);
         if (request.CustomerId is { } scopedCustomerId)
             query = query.Where(activity => activity.CustomerId == scopedCustomerId);
         if (request.CommercialGroupId is { } groupId)
@@ -123,6 +126,36 @@ public sealed class ActivityQueryService(
         return new ActivityTimelineResult(rows, nextCursor, hasMore, asOfUtc, request.Section, timelineReference, [], false);
     }
 
+    public Task<int> CountCompletedVisitsSinceAsync(
+        DateTime fromUtc,
+        DateTime? toUtc,
+        Guid? responsibleUserId,
+        Guid? customerId,
+        CancellationToken cancellationToken)
+    {
+        var query = db.Activities.AsNoTracking()
+            .Where(activity => activity.Type == ActivityType.VISIT && activity.Status == ActivityStatus.COMPLETED && activity.StartsAtUtc >= fromUtc);
+        if (toUtc is { } upperBound) query = query.Where(activity => activity.StartsAtUtc <= upperBound);
+        if (responsibleUserId is { } ownerId) query = query.Where(activity => activity.ResponsibleUserId == ownerId);
+        if (customerId is { } targetCustomerId) query = query.Where(activity => activity.CustomerId == targetCustomerId);
+        return query.CountAsync(cancellationToken);
+    }
+
+    public async Task<HashSet<Guid>> FindCustomerIdsWithActivitySinceAsync(
+        IReadOnlyCollection<Guid> customerIds,
+        DateTime fromUtc,
+        DateTime toUtc,
+        Guid? responsibleUserId,
+        CancellationToken cancellationToken)
+    {
+        var ids = customerIds.Distinct().ToArray();
+        if (ids.Length == 0) return [];
+        var query = db.Activities.AsNoTracking()
+            .Where(activity => ids.Contains(activity.CustomerId) && activity.StartsAtUtc >= fromUtc && activity.StartsAtUtc <= toUtc && activity.Status == ActivityStatus.COMPLETED);
+        if (responsibleUserId is { } ownerId) query = query.Where(activity => activity.ResponsibleUserId == ownerId);
+        var activeIds = await query.Select(activity => activity.CustomerId).Distinct().ToListAsync(cancellationToken);
+        return activeIds.ToHashSet();
+    }
     private (TimelineReferencePayload? Value, Dictionary<string, string[]> Errors) DecodeTimelineReference(ActivityTimelineQuery request)
     {
         if (string.IsNullOrWhiteSpace(request.TimelineReference)) return (null, []);

@@ -2,6 +2,8 @@ import { Fragment, FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, 
 import { NavigationIcon, type NavigationIconName } from './icons'
 import { ActivityTimelinePage } from './Activities'
 import { CommitmentsWorkspace } from './CommitmentsWorkspace'
+import { HomeDashboard } from './HomeDashboard'
+import { AssistantQueryPanel } from './AssistantQueryPanel'
 import { PrivateNotesPage } from './PrivateNotes'
 import { ConfirmationDialog, type ConfirmationDialogConfig } from './ConfirmationDialog'
 import { EntityFormDialog } from './EntityFormDialog'
@@ -45,8 +47,8 @@ const PRIVATE_NOTE_EDITING_DESCRIPTION = 'Finish editing the private note to con
 const WITHOUT_GROUP_FILTER = '__without_group__'
 const DETAIL_PAGE_SIZE = 10
 
-function defaultPathForUser(user: User) {
-  return user.role === 'ADMIN' ? '/admin/invitations' : '/'
+function defaultPathForUser() {
+  return '/'
 }
 
 function getPathWithoutQuery(path: string) {
@@ -61,6 +63,10 @@ function customerIdFromPath(path: string) {
 function adminSectionFromPath(path: string): AdminSection | null {
   const section = getPathWithoutQuery(path).match(/^\/admin\/(users|invitations|integrations)$/)?.[1]
   return section ? section as AdminSection : null
+}
+
+function isHomePath(path: string) {
+  return getPathWithoutQuery(path) === '/'
 }
 
 function isCustomerPath(path: string) {
@@ -471,8 +477,8 @@ export default function App() {
       return
     }
     if (path === '/' && window.location.pathname !== '/') return
-    if (path === '/' || (!isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && !isPrivateNotesPath(locationPath) && adminSectionFromPath(locationPath) === null)) {
-      navigate(defaultPathForUser(user), true)
+    if (path !== '/' && (!isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && !isPrivateNotesPath(locationPath) && adminSectionFromPath(locationPath) === null)) {
+      navigate(defaultPathForUser(), true)
     }
   }, [locationPath, navigate, screen, user])
 
@@ -859,13 +865,14 @@ export default function App() {
     return <ApplicationShell user={user as User} path={locationPath} mobileOpen={mobileNavigationOpen} collapsed={sidebarCollapsed} navigationBlocked={navigationBlocked} navigationBlockedReason={navigationBlockedReason} onToggleMobile={() => setMobileNavigationOpen(value => !value)} onToggleCollapsed={() => setSidebarCollapsed(value => !value)} onNavigate={guardedNavigate} onChangePassword={() => { if (!creationLockRef.current && !addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current && !commercialGroupOperationPendingRef.current && !activityEditingRef.current && !commitmentEditingRef.current && !commitmentOperationPendingRef.current && !privateNoteEditingRef.current && !privateNoteOperationPendingRef.current) setScreen('change-password') }} onLogout={() => { if (!creationLockRef.current && !addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current && !commercialGroupOperationPendingRef.current && !activityEditingRef.current && !commitmentEditingRef.current && !commitmentOperationPendingRef.current && !privateNoteEditingRef.current && !privateNoteOperationPendingRef.current) void logout() }}>
       <div className="workspace-heading"><p className="eyebrow">Shared workspace</p><h1 id="title">Welcome, {user?.displayName}</h1><p className="lead">You are signed in as {user?.role}.</p></div>
       {message && <p role="status" className="feedback success-feedback">{message}</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{navigationWarning && <p role="status" className="feedback warning-feedback">{navigationWarning}</p>}
+      {isHomePath(locationPath) && <HomeDashboard readProblem={readProblem} navigate={guardedNavigate} assistantSlot={<AssistantQueryPanel />} />}
       {isCustomerPath(locationPath) && <CustomerArea locationPath={locationPath} navigate={guardedNavigate} forceNavigate={navigate} readProblem={readProblem} role={user!.role} creationLock={creationLock} activityOperationPending={activityOperationPending} commitmentEditing={commitmentEditing} commitmentOperationPending={commitmentOperationPending} onAddressEditingChange={setAddressEditing} onGeneralEditingChange={setGeneralEditing} onActivityEditingChange={setActivityEditing} onActivityOperationPendingChange={setActivityOperationPending} onCommitmentEditingChange={setCommitmentEditing} onCommitmentOperationPendingChange={setCommitmentOperationPending} onCreationLockChange={setCreationLockImmediate} currentUserId={user!.id} />}
       {isActivitiesPath(locationPath) && <ActivityTimelinePage scope="global" groupId={new URLSearchParams(locationPath.split('?')[1] ?? '').get('commercialGroupId') ?? undefined} currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setActivityEditing} onOperationPendingChange={setActivityOperationPending} onCreationLockChange={setCreationLockImmediate} />}
       {isCommitmentsPath(locationPath) && <CommitmentsWorkspace currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setCommitmentEditing} onOperationPendingChange={setCommitmentOperationPending} navigate={guardedNavigate} />}
       {isCommercialGroupsPath(locationPath) && <CommercialGroupsPage currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setCommercialGroupEditing} onOperationPendingChange={setCommercialGroupOperationPending} navigate={guardedNavigate} onCreationLockChange={setCreationLockImmediate} />}
       {isPrivateNotesPath(locationPath) && <PrivateNotesPage currentUserId={user!.id} readProblem={readProblem} onEditingChange={setPrivateNoteEditing} onOperationPendingChange={setPrivateNoteOperationPending} onCreationLockChange={setCreationLockImmediate} />}
       {user?.role === 'ADMIN' && adminSectionFromPath(locationPath) !== null && <AdminPanel section={adminSection} invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} />}
-      {!isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && !isPrivateNotesPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>Choose a workspace area</h2><p className="page-description">Use the navigation to open Customers, Activities, Commitments, Commercial Groups or Private Notes{user?.role === 'ADMIN' ? ' or an administration page' : ''}.</p></section>}
+      {!isHomePath(locationPath) && !isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && !isPrivateNotesPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>Choose a workspace area</h2><p className="page-description">Use the navigation to open Customers, Activities, Commitments, Commercial Groups or Private Notes{user?.role === 'ADMIN' ? ' or an administration page' : ''}.</p></section>}
     </ApplicationShell>
   }
 
@@ -888,6 +895,7 @@ function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked
 }) {
   const activePath = getPathWithoutQuery(path)
   const isAdmin = user.role === 'ADMIN'
+  const homeActive = activePath === '/'
   const customerActive = activePath === '/customers' || activePath === '/customers/new' || activePath.startsWith('/customers/')
   const commercialGroupsActive = activePath === '/commercial-groups'
   const activitiesActive = activePath === '/activities'
@@ -901,6 +909,7 @@ function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked
       <div className="brand"><span className="brand-mark" aria-hidden="true">D</span><span className="brand-name">Dictatia</span></div>
       <nav className="main-nav">
         <p className="nav-label">Workspace</p>
+        {navButton('Home', '/', homeActive, 'home')}
         {navButton('Customers', '/customers', customerActive, 'users')}
         {navButton('Commercial Groups', '/commercial-groups', commercialGroupsActive, 'network')}
         {navButton('Activities', '/activities', activitiesActive, 'calendar-clock')}

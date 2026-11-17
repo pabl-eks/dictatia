@@ -2021,46 +2021,61 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         var ownerId = await BootstrapAsync(factory, owner);
         var csrf = await GetCsrfAsync(owner);
         const string visit = "Visité Talleres Delta el 7 de noviembre de 2026.";
-        const string offer = "Prepararé y enviaré a Nora la oferta de treinta filtros antes de una semana.";
+        const string offer = "Prepararé y enviaré a Nora la oferta de treinta filtros.";
+        const string offerDeadlineEvidence = "Prepararé y enviaré a Nora la oferta de treinta filtros. La oferta tengo que enviarla antes de una semana.";
         const string sheets = "Enviaré a Iván las fichas de dos válvulas como tarde el lunes que viene.";
         const string logistics = "Debo consultar a logística si podemos entregar en cuarenta y ocho horas.";
         const string answer = "Daré a Iván una respuesta el día 16 como tarde, es decir, en diez días.";
+        const string generalFollowUp = "Haremos seguimiento comercial de esta oportunidad durante las próximas dos semanas para buscar suministro recurrente.";
         AiExtractedCommercialItem Action(string evidence) => new("PENDING_ACTION", evidence, evidence, "EXPLICIT", Guid.Empty,
             new(null, null, "SELF", "AGREED", "TASK", null, null));
-        AiExtractedCommercialItem Date(string phrase, string evidence, int index, string kind, string bound = "ON_OR_BEFORE",
-            int? amount = null, string? unit = null, string? weekday = null, int? day = null) => new("DATE", phrase, evidence, "EXPLICIT", Guid.Empty,
+        AiExtractedCommercialItem Date(string phrase, string evidence, int? index, string kind, string bound = "ON_OR_BEFORE",
+            int? amount = null, string? unit = null, string? weekday = null, int? day = null, string target = "COMMITMENT") => new("DATE", phrase, evidence, "EXPLICIT", Guid.Empty,
                 new(null, null, "NOT_APPLICABLE", "NOT_APPLICABLE", null, null,
-                    new(kind, "COMMITMENT", bound, null, null, null, amount, unit, weekday, weekday is null ? null : "NEXT", null, "NOT_APPLICABLE", index, day)));
+                    new(kind, target, bound, null, null, null, amount, unit, weekday, weekday is null ? null : "NEXT", null, "NOT_APPLICABLE", index, day)));
         AiExtractedCommercialItem[] items = [
             new("ACTIVITY", "Visita a Talleres Delta", visit, "EXPLICIT", Guid.Empty, new("VISIT", "COMPLETED", "NOT_APPLICABLE", "NOT_APPLICABLE", null, null, null)),
             new("CUSTOMER_MENTION", "Talleres Delta", visit, "EXPLICIT", Guid.Empty),
             Action(offer),
             new("COMMERCIAL_SIGNAL", "treinta filtros", offer, "EXPLICIT", Guid.Empty),
-            Action(sheets), Action(logistics), Action(answer),
+            Action(sheets), Action(logistics), Action(answer), Action(generalFollowUp),
             new("DATE", "7 de noviembre de 2026", visit, "EXPLICIT", Guid.Empty,
                 new(null, null, "NOT_APPLICABLE", "NOT_APPLICABLE", null, null,
                     new("ABSOLUTE_DATE", "ACTIVITY", "EXACT", "2026-11-07", null, null, null, null, null, null, null, "NOT_APPLICABLE", 0, null))),
-            Date("antes de una semana", offer, 2, "RELATIVE_DURATION", "BEFORE", 1, "WEEK"),
+            Date("antes de una semana", offerDeadlineEvidence, null, "RELATIVE_DURATION", "BEFORE", 1, "WEEK"),
             Date("como tarde el lunes que viene", sheets, 4, "WEEKDAY", weekday: "MONDAY"),
-            Date("el día 16 como tarde, es decir, en diez días", answer, 6, "RELATIVE_DURATION", amount: 10, unit: "DAY", day: 16)
+            Date("el día 16 como tarde, es decir, en diez días", answer, 6, "RELATIVE_DURATION", amount: 10, unit: "DAY", day: 16),
+            Date("durante las próximas dos semanas", generalFollowUp, null, "APPROXIMATE_PERIOD", "RANGE", amount: 2, unit: "WEEK", target: "FOLLOW_UP")
         ];
         var reference = new DateTimeOffset(2026, 11, 7, 10, 0, 0, TimeSpan.Zero);
         var proposal = await CreateImportedFileDateProposalAsync(factory, owner, ownerId, csrf, reference, "relationship-fixture", items);
         Assert.Equal(new DateOnly(2026, 11, 13), proposal.Draft.Commitments.Single(item => item.Description == offer).DueDate);
+        var offerDeadline = proposal.Draft.TemporalSuggestions.Single(item => item.OriginalText == "antes de una semana");
+        Assert.Equal("COMMITMENT", offerDeadline.Target);
+        Assert.Equal(proposal.Draft.Commitments.Single(item => item.Description == offer).ItemId, offerDeadline.TargetItemId);
+        Assert.Null(offerDeadline.WarningCode);
         Assert.Equal(new DateOnly(2026, 11, 9), proposal.Draft.Commitments.Single(item => item.Description == sheets).DueDate);
         Assert.Null(proposal.Draft.Commitments.Single(item => item.Description == logistics).DueDate);
         Assert.Equal(new DateOnly(2026, 11, 16), proposal.Draft.Commitments.Single(item => item.Description == answer).DueDate);
+        var generalFollowUpSuggestion = proposal.Draft.TemporalSuggestions.Single(item => item.OriginalText == "durante las próximas dos semanas");
+        var followUpCommitment = proposal.Draft.Commitments.Single(item => item.Description == generalFollowUp);
+        Assert.Equal("COMMITMENT", generalFollowUpSuggestion.Target);
+        Assert.Equal(followUpCommitment.ItemId, generalFollowUpSuggestion.TargetItemId);
+        Assert.Equal(new DateOnly(2026, 11, 21), followUpCommitment.DueDate);
+        Assert.NotEqual(proposal.Draft.Commitments.Single(item => item.Description == offer).ItemId, generalFollowUpSuggestion.TargetItemId);
         var conflict = proposal.Draft.TemporalSuggestions.Single(item => item.OriginalText.StartsWith("el día 16", StringComparison.Ordinal));
         Assert.Equal("day_duration_conflict", conflict.WarningCode);
         Assert.Equal(new DateOnly(2026, 11, 17), conflict.AlternativeDateLocal);
         Assert.Equal(new DateOnly(2026, 11, 7), conflict.ReferenceDateLocal);
         Assert.True(conflict.ContextualMonthYear);
         foreach (var suggestion in proposal.Draft.TemporalSuggestions.Where(item => item.Target == "COMMITMENT"))
-            Assert.Equal(suggestion.Evidence, proposal.Draft.Commitments.Single(item => item.ItemId == suggestion.TargetItemId).Description);
+            Assert.Contains(proposal.Draft.Commitments.Single(item => item.ItemId == suggestion.TargetItemId).Description,
+                suggestion.Evidence, StringComparison.OrdinalIgnoreCase);
 
         // The raw historical source remains immutable, while a new projection refuses its crossed link.
         var crossed = items.ToArray();
-        crossed[9] = crossed[9] with { Interpretation = crossed[9].Interpretation! with { Temporal = crossed[9].Interpretation!.Temporal! with { RelatedItemIndex = 2 } } };
+        var sheetsDateIndex = Array.FindIndex(crossed, item => item.Kind == "DATE" && item.Text == "como tarde el lunes que viene");
+        crossed[sheetsDateIndex] = crossed[sheetsDateIndex] with { Interpretation = crossed[sheetsDateIndex].Interpretation! with { Temporal = crossed[sheetsDateIndex].Interpretation!.Temporal! with { RelatedItemIndex = 2 } } };
         var crossedProposal = await CreateImportedFileDateProposalAsync(factory, owner, ownerId, csrf, reference, "crossed-fixture", crossed);
         Assert.Equal(new DateOnly(2026, 11, 13), crossedProposal.Draft.Commitments.Single(item => item.Description == offer).DueDate);
         Assert.Null(crossedProposal.Draft.Commitments.Single(item => item.Description == sheets).DueDate);
@@ -2068,6 +2083,15 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         Assert.Null(unresolved.TargetItemId);
         Assert.Null(unresolved.Target);
         Assert.Equal("temporal_link_unresolved", unresolved.WarningCode);
+        var unmatchedFollowUpItems = items.Where(item => !(item.Kind == "PENDING_ACTION" && item.Text == generalFollowUp)).ToArray();
+        var unmatchedFollowUpProposal = await CreateImportedFileDateProposalAsync(factory, owner, ownerId, csrf, reference,
+            "unmatched-general-follow-up", unmatchedFollowUpItems);
+        var unmatchedFollowUp = Assert.Single(unmatchedFollowUpProposal.Draft.TemporalSuggestions,
+            item => item.OriginalText == "durante las próximas dos semanas");
+        Assert.Null(unmatchedFollowUp.Target);
+        Assert.Null(unmatchedFollowUp.TargetItemId);
+        Assert.Null(unmatchedFollowUp.ProposedDateLocal);
+        Assert.Equal(new DateOnly(2026, 11, 13), unmatchedFollowUpProposal.Draft.Commitments.Single(item => item.Description == offer).DueDate);
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
@@ -2075,7 +2099,7 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
             Assert.Empty(await db.Commitments.ToListAsync());
             var job = await db.AiJobs.SingleAsync(item => item.Id == crossedProposal.AiJobId);
             using var raw = JsonDocument.Parse(job.ResultJson!);
-            Assert.Equal(2, raw.RootElement.GetProperty("extraction").GetProperty("items")[9].GetProperty("interpretation").GetProperty("temporal").GetProperty("relatedItemIndex").GetInt32());
+            Assert.Equal(2, raw.RootElement.GetProperty("extraction").GetProperty("items")[sheetsDateIndex].GetProperty("interpretation").GetProperty("temporal").GetProperty("relatedItemIndex").GetInt32());
         }
         using var loaded = await owner.GetAsync($"/api/v1/ai-proposals/{proposal.Id:D}");
         var edits = proposal.Draft.Commitments.Select(item => item.Description == answer ? item with { DueDate = new DateOnly(2026, 11, 18) } : item);

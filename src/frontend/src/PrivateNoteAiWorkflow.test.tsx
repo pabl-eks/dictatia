@@ -167,6 +167,29 @@ describe('PrivateNoteAiWorkflow', () => {
     expect(calls.some(call => call.path.endsWith('/confirm'))).toBe(false)
   })
 
+  it('shows unresolved dates under their linked commitment and leaves only unlinked dates in the final review block', async () => {
+    const base = proposal(true, true)
+    const linkedReference = { ...base.draft.temporalSuggestions[0], sourceItemId: '00000000-0000-0000-0000-000000000128',
+      originalText: 'antes de diez días', target: 'COMMITMENT' as const, targetItemId: offerCommitmentItemId,
+      proposedDateLocal: null, interpretation: 'UNRESOLVED' }
+    const unlinkedReference = { ...base.draft.temporalSuggestions[0], sourceItemId: '00000000-0000-0000-0000-000000000129',
+      originalText: 'durante la campaña', target: null, targetItemId: null, proposedDateLocal: null, interpretation: 'UNRESOLVED' }
+    const fixture = { ...base, draft: { ...base.draft, temporalSuggestions: [linkedReference, unlinkedReference] } }
+    installApi(true, 'COMPLETED', undefined, true, false, [], fixture)
+    renderWorkflow()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process and review' }))
+    const dueDate = await screen.findByLabelText('Due date for Send the fictional offer')
+    const commitment = within(dueDate.closest('article')!)
+    expect(commitment.getByText('Date to resolve for this commitment')).toBeInTheDocument()
+    expect(commitment.getByText(/Extracted reference: “antes de diez días”/)).toBeInTheDocument()
+
+    const datesSection = screen.getByRole('heading', { name: 'Dates to resolve' }).closest('section')!
+    expect(within(datesSection).getByText(/Extracted reference: “durante la campaña”/)).toBeInTheDocument()
+    expect(within(datesSection).queryByText(/antes de diez días/)).not.toBeInTheDocument()
+    expect(within(datesSection).getByLabelText('Apply temporal phrase 00000000-0000-0000-0000-000000000129')).toBeInTheDocument()
+  })
+
   it('keeps third-party timing as context without requiring an internal commitment assignment', async () => {
     const base = proposal(true, true)
     const ownerIndex = base.sourceItems.length
@@ -220,7 +243,8 @@ describe('PrivateNoteAiWorkflow', () => {
     await waitFor(() => expect(confirm).toBeEnabled())
     fireEvent.click(confirm)
     const dialog = await screen.findByRole('dialog', { name: 'Confirm CRM records?' })
-    expect(dialog).toHaveTextContent('Give the logistics answer: 2026-11-18')
+    expect(within(dialog).getByText('Give the logistics answer')).toBeInTheDocument()
+    expect(within(dialog).getByText('Due date: 2026-11-18')).toBeInTheDocument()
     expect(dialog).toHaveTextContent('2026-11-17')
     expect(calls.some(call => call.path.endsWith('/confirm'))).toBe(false)
   })
@@ -474,6 +498,9 @@ describe('PrivateNoteAiWorkflow', () => {
     fireEvent.click(confirmButton)
     const dialog = await screen.findByRole('dialog', { name: 'Confirm CRM records?' })
     expect(within(dialog).getByText(/Fictional Workshop/)).toBeInTheDocument()
+    expect(within(dialog).getByRole('heading', { name: 'Activity details' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('heading', { name: 'Selected commitments (0)' })).toBeInTheDocument()
+    expect(within(dialog).getByText('Fictional discussion.')).toBeInTheDocument()
     expect(calls.some(call => call.path.endsWith('/confirm'))).toBe(false)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm and create' }))
 

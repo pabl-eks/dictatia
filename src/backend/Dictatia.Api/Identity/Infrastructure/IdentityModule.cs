@@ -201,6 +201,16 @@ public static class IdentityModule
         services.AddSingleton<Dictatia.Api.Recordings.Application.IPrivateNoteAudioStorage, Dictatia.Api.Recordings.Application.PrivateNoteAudioStorage>();
         services.Configure<Dictatia.Api.Recordings.Application.PrivateNoteAudioConversionOptions>(configuration.GetSection(Dictatia.Api.Recordings.Application.PrivateNoteAudioConversionOptions.SectionName));
         services.AddSingleton<Dictatia.Api.Recordings.Application.IPrivateNoteAudioConverter, Dictatia.Api.Recordings.Application.FfmpegPrivateNoteAudioConverter>();
+        services.AddScoped<Dictatia.Api.AssistantQueries.Application.AssistantQueryService>();
+        services.AddSingleton<Dictatia.Api.AssistantQueries.Application.FakeAssistantQueryIntentInterpreter>();
+        services.AddSingleton<Dictatia.Api.AssistantQueries.Infrastructure.OpenAiAssistantQueryIntentInterpreter>();
+        services.AddSingleton<Dictatia.Api.AssistantQueries.Application.IAssistantQueryIntentInterpreter>(serviceProvider =>
+        {
+            var provider = serviceProvider.GetRequiredService<IOptions<Dictatia.Api.AIProcessing.Infrastructure.AiJobProviderOptions>>().Value;
+            return string.Equals(provider.Name, "OpenAI", StringComparison.OrdinalIgnoreCase)
+                ? serviceProvider.GetRequiredService<Dictatia.Api.AssistantQueries.Infrastructure.OpenAiAssistantQueryIntentInterpreter>()
+                : serviceProvider.GetRequiredService<Dictatia.Api.AssistantQueries.Application.FakeAssistantQueryIntentInterpreter>();
+        });
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityQueryService>();
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityResponsibleUserLookup>();
         services.AddOptions<Dictatia.Api.Activities.Application.ActivitySummaryOptions>()

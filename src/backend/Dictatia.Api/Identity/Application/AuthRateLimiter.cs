@@ -91,6 +91,8 @@ public sealed class AuthRateLimiter(IMemoryCache cache)
     /// recover a failed job after reaching the new-job creation limit. The
     /// authenticated identity is resolved before this method is called.
     /// </summary>
+    public RateLimitDecision TryConsumeAssistantQuery(string remoteIp, string identity) =>
+        TryConsumeWindow("assistant-query", remoteIp, identity, TimeSpan.FromMinutes(1), ipLimit: 30, identityLimit: 5);
     public RateLimitDecision TryConsumeAiJobCreation(string remoteIp, string identity) =>
         TryConsumeWindow(
             "ai-job-create",
