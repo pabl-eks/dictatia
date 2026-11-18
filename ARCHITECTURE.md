@@ -75,6 +75,7 @@ Avoid binding business entities to EF Core types, HTTP request DTOs or provider-
 | Commitments | Actions and completion state | Activities contracts |
 | Recordings | `PrivateNote` aggregate, private audio metadata and storage lifecycle | Customers application contract |
 | AI Processing (MVP-010 `DONE`) | Owner-private job persistence, create/read/list/retry API, PostgreSQL-backed worker, leases, bounded retries and versioned derived results | Recordings application contract for source ownership and clip selection |
+| Assistant Queries (MVP-012.2) | Bounded query-intent interpretation and transient text/voice request/response; no conversation or CRM persistence | Customers, Activities and Commitments read services; AI Processing transient transcription adapter |
 | Calendar/Maps | Read models and scheduling views | Activities and Customers contracts |
 
 **Module rules:**
@@ -154,8 +155,16 @@ proposals and linked answers. MVP-012.4 makes a narrow exception to browser
 storage rules for owner-associated, bounded *pending captured audio* in
 IndexedDB. It does not cache server audio, private-note content, credentials
 or CRM drafts. Upload is user initiated when connectivity returns; a local
-recording is removed only after the server acknowledges durable receipt.
-Browser storage can be evicted and cannot guarantee preservation.
+recording is removed only after the server acknowledges durable receipt. An
+uncertain upload reuses the original request and idempotency key for seven days;
+after that the audio remains local and resend is blocked to avoid duplicates.
+The existing recording timestamp validation may omit the capture date after an
+offline delay, which the UI discloses. Browser storage can be evicted and cannot
+guarantee preservation. Owner-ID partitioning is not cryptographic isolation
+from another person with access to the same browser profile or developer tools;
+the UI explains this and provides explicit local deletion.
+The app shell must already be loaded to capture while offline; no offline
+cold-start or browser background synchronization guarantee is provided.
 
 Active Admin members see an Administration submenu with separate
 `/admin/users`, `/admin/invitations` and `/admin/integrations` pages. The frontend
@@ -415,15 +424,16 @@ sequenceDiagram
   A-->>C: Idempotent confirmed result
 ```
 
-Structured questions follow a separate path: text or a completed transcript
-enters a bounded query/record intent interpreter; validated parameters enter
-ordinary authorized CRM query services or narrow aggregate reads; the API
-returns deterministic facts and typed links for visual rendering. An ambiguous
-intent asks for clarification. A record instruction enters the private
-proposal/review path and cannot write directly. MVP-012.2 needs the relevant
-CRM query capabilities and transcription infrastructure for voice, not
-AI-assisted Customer creation. Calendar and map read the existing CRM modules
-and have no AI-processing dependency.
+Structured questions use `POST /api/v1/assistant/queries` or the transient
+`/voice` operation. Only a bounded intent and parameters reach the application;
+validated parameters enter ordinary authorized CRM query services or narrow
+aggregate reads, and the API returns deterministic facts and typed links. Voice
+reuses the existing transcription adapter without creating a Private Note or
+AI Job. Responses are uncached and are not persisted. An ambiguous intent or
+Customer match asks for clarification. A record instruction opens the existing
+Private Notes review workflow and cannot write directly. MVP-012.2 does not
+depend on AI-assisted Customer creation. Calendar and map read the existing CRM
+modules and have no AI-processing dependency.
 
 ### AI boundaries
 

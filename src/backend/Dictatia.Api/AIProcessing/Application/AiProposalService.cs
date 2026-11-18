@@ -827,7 +827,7 @@ public sealed class AiProposalService(
         if (index is null && temporal.Target is "COMMITMENT" or "FOLLOW_UP" && items[sourceItemIndex].Kind is "DATE" or "FOLLOW_UP")
         {
             var supported = items.Select((item, candidateIndex) => (item, candidateIndex))
-                .Where(value => IsTeamCommitmentCandidate(value.item) && AiTemporalLinkValidator.SupportsOwner(sourceItems, sourceItemIndex, value.candidateIndex))
+                .Where(value => IsTeamCommitmentCandidate(value.item) && AiTemporalLinkValidator.SupportsRecoveredOwner(sourceItems, sourceItemIndex, value.candidateIndex))
                 .Select(value => value.candidateIndex).ToArray();
             if (supported.Length == 1) index = supported[0];
         }

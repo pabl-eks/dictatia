@@ -10,6 +10,11 @@ public sealed class FakeAiTranscriptionProvider : IAiTranscriptionProvider
             "fake",
             "deterministic-v1"));
     }
+    public Task<AiTranscriptionOutput> TranscribeTransientAsync(AiEphemeralTranscriptionRequest request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(new AiTranscriptionOutput("Deterministic simulated voice query.", "fake", "deterministic-v1"));
+    }
 }
 
 public sealed class FakeAiExtractionProvider : IAiExtractionProvider

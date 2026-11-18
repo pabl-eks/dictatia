@@ -18,7 +18,7 @@ public sealed class OpenAiAiJobProvider(
     ILogger<OpenAiAiJobProvider> logger) : IAiTranscriptionProvider, IAiExtractionProvider
 {
     public const string HttpClientName = "AiJobsOpenAI";
-    public const string ExtractionPromptVersion = "private-visit-extraction-v3.11";
+    public const string ExtractionPromptVersion = "private-visit-extraction-v3.12";
     private const string ProviderName = "openai";
     private const int MaximumResponseBytes = 1_048_576;
     private static readonly Uri ApiBaseUri = new("https://api.openai.com/v1/");
@@ -174,6 +174,23 @@ public sealed class OpenAiAiJobProvider(
         deliverable. Include the immediately preceding sentence when necessary to
         resolve "se lo enviaré", "esa respuesta" or another explicit reference.
 
+        Treat Spanish object clitics attached to an infinitive (for example
+        "enviarla" or "preparárselo") and a repeated object noun (for example
+        "La oferta tengo que enviarla") as explicit references to the action that
+        introduced that object. When the deadline is in a later sentence, include
+        both the antecedent action sentence and the deadline sentence in DATE.evidence.
+        Do not leave relatedItemIndex null only because the speaker refers back
+        instead of repeating the full action. If multiple prior actions could own
+        the reference, keep it unresolved.
+
+        Example:
+        "Prepararé y enviaré una oferta de filtros. La oferta tengo que enviarla
+        antes de una semana."
+        If item 0 is the unique offer PENDING_ACTION and item 1 is this DATE,
+        link relatedItemIndex to 0 and preserve both sentences as evidence. The
+        application resolves "antes de una semana" from the Activity date. If
+        more than one offer could be meant, leave the link unresolved.
+
         A quote such as "treinta filtros antes de una semana" is insufficient when
         it cannot uniquely identify the owning action.
 
@@ -193,6 +210,10 @@ public sealed class OpenAiAiJobProvider(
 
         If ownership is ambiguous, preserve the temporal reference and leave its
         link unresolved using the schema's supported representation. Do not guess.
+        A single eligible action is not enough to establish ownership. Do not attach
+        a general commercial follow-up period to an offer or deliverable merely
+        because it is the only action candidate; require evidence that identifies
+        that action. If no action clause supports the relationship, leave it unresolved.
 
         # 6. Useful temporal interpretations and application conventions
 
@@ -335,8 +356,13 @@ public sealed class OpenAiAiJobProvider(
 
     private readonly AiJobProviderOptions configuration = options.Value;
 
-    public async Task<AiTranscriptionOutput> TranscribeAsync(
+    public Task<AiTranscriptionOutput> TranscribeAsync(
         AiTranscriptionRequest request,
+        CancellationToken cancellationToken) =>
+        TranscribeTransientAsync(new AiEphemeralTranscriptionRequest(request.Audio, request.ContentType, request.ByteLength), cancellationToken);
+
+    public async Task<AiTranscriptionOutput> TranscribeTransientAsync(
+        AiEphemeralTranscriptionRequest request,
         CancellationToken cancellationToken)
     {
         var audio = ValidateAudioRequest(request);
@@ -518,7 +544,7 @@ public sealed class OpenAiAiJobProvider(
         return message;
     }
 
-    private AudioRequest ValidateAudioRequest(AiTranscriptionRequest request)
+    private AudioRequest ValidateAudioRequest(AiEphemeralTranscriptionRequest request)
     {
         if (request.Audio is null || !request.Audio.CanRead || !request.Audio.CanSeek ||
             request.ContentType is null || !TryGetSafeFileName(request.ContentType, out var fileName))

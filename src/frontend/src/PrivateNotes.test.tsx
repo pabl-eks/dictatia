@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PrivateNotesPage } from './PrivateNotes'
 import { cacheContextKey, queryKey, serverStateCache } from './serverStateCache'
+import { enqueueOfflineAudio } from './offlineAudioQueue'
+import { MemoryIndexedDbFactory } from './offlineAudioQueue.testSupport'
 
 const userId = '00000000-0000-0000-0000-000000000901'
 const firstNoteId = '00000000-0000-0000-0000-000000000902'
@@ -35,10 +37,10 @@ function threeClipNote(id = firstNoteId) {
   return { ...existing, audioClips: [...existing.audioClips, audioClip(`${id}-clip-3`, 'third.wav', 'audio/mpeg', 300, 3)] }
 }
 
-function renderNotes() {
+function renderNotes(currentUserId = userId) {
   return render(
     <PrivateNotesPage
-      currentUserId={userId}
+      currentUserId={currentUserId}
       readProblem={async response => `Request failed (${response.status}).`}
       onEditingChange={vi.fn()}
       onOperationPendingChange={vi.fn()}
@@ -47,14 +49,138 @@ function renderNotes() {
   )
 }
 
+beforeEach(() => vi.stubGlobal('indexedDB', new MemoryIndexedDbFactory()))
+
 afterEach(() => {
   cleanup()
   serverStateCache.clear()
   vi.useRealTimers()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 describe('PrivateNotesPage', () => {
+  it('keeps an offline microphone recording across reconnect, account switches and an ambiguous retry', async () => {
+    const ownerB = '00000000-0000-0000-0000-000000000999'
+    const originalMediaDevices = navigator.mediaDevices
+    const originalOnline = navigator.onLine
+    const track = { stop: vi.fn(), onended: null as (() => void) | null }
+    const stream = { getTracks: () => [track] } as unknown as MediaStream
+    class FakeMediaRecorder {
+      static isTypeSupported = vi.fn(() => true)
+      state = 'inactive'
+      mimeType = 'audio/webm;codecs=opus'
+      ondataavailable: ((event: { data: Blob }) => void) | null = null
+      onstop: (() => void) | null = null
+      constructor(_stream: MediaStream) {}
+      start = vi.fn(() => { this.state = 'recording' })
+      stop = vi.fn(() => {
+        this.ondataavailable?.({ data: new Blob(['fictional recording'], { type: 'audio/webm' }) })
+        this.state = 'inactive'
+        this.onstop?.()
+      })
+    }
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn(async () => stream) } })
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder)
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:offline-capture')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+    const createdNote = { ...note('00000000-0000-0000-0000-000000000999', ''), text: null, audioClips: [audioClip('offline-clip', 'recording.webm', 'audio/webm', 19, 1)] }
+    let currentIdentity = userId
+    let serverCreated = false
+    const uploadKeys: string[] = []
+    const uploadedBodies: FormData[] = []
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = String(input)
+      const method = init?.method ?? 'GET'
+      if (path.startsWith('/api/v1/private-notes?')) return Response.json({ items: serverCreated && currentIdentity === userId ? [createdNote] : [], page: 1, pageSize: 25, total: serverCreated && currentIdentity === userId ? 1 : 0 })
+      if (path.startsWith('/api/v1/customers?')) return Response.json({ items: [], page: 1, pageSize: 25, total: 0 })
+      if (path === '/api/v1/auth/csrf') return Response.json({ token: 'fictional-csrf' })
+      if (path === '/api/v1/private-notes' && method === 'POST') {
+        uploadKeys.push(new Headers(init?.headers).get('Idempotency-Key') ?? '')
+        uploadedBodies.push(init?.body as FormData)
+        if (!serverCreated) {
+          serverCreated = true
+          throw new TypeError('Simulated timeout after the server accepted the recording')
+        }
+        return Response.json(createdNote, { status: 200 })
+      }
+      throw new Error(`Unexpected request: ${path} ${method}`)
+    })
+
+    try {
+      const view = renderNotes()
+      await screen.findByText('No private notes found.')
+      fireEvent.click(screen.getByRole('button', { name: 'New private note' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Start recording' }))
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }))
+      await screen.findAllByText(/Recording saved in this browser/)
+      expect(uploadedBodies).toHaveLength(0)
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      await screen.findByText('recording.webm')
+      expect(screen.getByRole('button', { name: 'Upload when online' })).toBeDisabled()
+
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: true })
+      window.dispatchEvent(new Event('online'))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Upload when online' })).toBeEnabled())
+      fireEvent.click(screen.getByRole('button', { name: 'Upload when online' }))
+      await screen.findByText(/Upload was not confirmed/)
+      expect(screen.getByText(/outcome is uncertain/)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Retry upload' })).toBeEnabled()
+      expect(uploadedBodies[0]?.get('audio')).toBeInstanceOf(Blob)
+      expect(uploadedBodies[0]?.get('recordedAtUtc')).toEqual(expect.any(String))
+      expect(uploadedBodies[0]?.has('text')).toBe(false)
+      expect(uploadedBodies[0]?.has('customerId')).toBe(false)
+
+      currentIdentity = ownerB
+      view.rerender(<PrivateNotesPage currentUserId={ownerB} readProblem={async response => `Request failed (${response.status}).`} onEditingChange={vi.fn()} onOperationPendingChange={vi.fn()} onCreationLockChange={vi.fn()} />)
+      await waitFor(() => expect(screen.queryByText('recording.webm')).not.toBeInTheDocument())
+      currentIdentity = userId
+      view.rerender(<PrivateNotesPage currentUserId={userId} readProblem={async response => `Request failed (${response.status}).`} onEditingChange={vi.fn()} onOperationPendingChange={vi.fn()} onCreationLockChange={vi.fn()} />)
+      await screen.findByRole('button', { name: 'Retry upload' })
+
+      const stableKey = uploadKeys[0]
+      fireEvent.click(screen.getByRole('button', { name: 'Retry upload' }))
+      await screen.findAllByText(/device-only copy was removed after server confirmation/)
+      await screen.findByLabelText('Private note audio')
+      expect(uploadKeys).toHaveLength(2)
+      expect(uploadKeys[1]).toBe(stableKey)
+      expect(uploadedBodies[1]?.get('audio')).toBeInstanceOf(Blob)
+      expect(screen.queryByRole('button', { name: 'Delete from this device' })).not.toBeInTheDocument()
+    } finally {
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: originalMediaDevices })
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: originalOnline })
+    }
+  })
+
+  it('lets the owner delete a queued recording after explicit confirmation', async () => {
+    const blob = new Blob(['fictional audio'], { type: 'audio/webm' })
+    await enqueueOfflineAudio({
+      id: 'local-delete-test',
+      ownerId: userId,
+      blob,
+      originalFileName: 'delete-me.webm',
+      contentType: blob.type,
+      byteLength: blob.size,
+      durationSeconds: 2,
+      capturedAtUtc: '2026-11-15T10:00:00.000Z',
+      idempotencyKey: 'stable-delete-test-key',
+    })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.startsWith('/api/v1/private-notes?')) return Response.json({ items: [], page: 1, pageSize: 25, total: 0 })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    renderNotes()
+    await screen.findByText('delete-me.webm')
+    fireEvent.click(screen.getByRole('button', { name: 'Delete from this device' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete from device' }))
+    await waitFor(() => expect(screen.queryByText('delete-me.webm')).not.toBeInTheDocument())
+  })
+
   it('debounces private note list searches by 300 milliseconds', async () => {
     vi.useFakeTimers()
     const requests: string[] = []

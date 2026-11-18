@@ -1,7 +1,9 @@
 using System.Text.Json.Serialization;
+using Dictatia.Api.AIProcessing.Domain;
 
 namespace Dictatia.Api.AIProcessing.Application;
 
+public sealed record AiEphemeralTranscriptionRequest(Stream? Audio, string? ContentType, long ByteLength);
 public sealed record AiTranscriptionRequest(
     Guid PrivateNoteId,
     Guid ClipId,
@@ -13,6 +15,8 @@ public sealed record AiTranscriptionOutput(string Transcript, string Provider, s
 public interface IAiTranscriptionProvider
 {
     Task<AiTranscriptionOutput> TranscribeAsync(AiTranscriptionRequest request, CancellationToken cancellationToken);
+    Task<AiTranscriptionOutput> TranscribeTransientAsync(AiEphemeralTranscriptionRequest request, CancellationToken cancellationToken) =>
+        Task.FromException<AiTranscriptionOutput>(new AiProviderException(AiJobFailureCodes.ProviderRequestRejected, recoverable: false));
 }
 
 public sealed record AiExtractionRequest(string Transcript);

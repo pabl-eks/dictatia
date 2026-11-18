@@ -1,0 +1,386 @@
+using System.Text.Json;
+using System.ComponentModel.DataAnnotations;
+using System.Text;
+using System.Text.Json.Serialization;
+using Dictatia.Api.AIProcessing.Application;
+using Dictatia.Api.AIProcessing.Domain;
+using Dictatia.Api.AssistantQueries.Application;
+using Dictatia.Api.Customers.Application;
+using Dictatia.Api.Identity.Application;
+using Dictatia.Api.Identity.Infrastructure.Security;
+using Dictatia.Api.Infrastructure;
+using Dictatia.Api.Recordings.Application;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Net.Http.Headers;
+
+namespace Dictatia.Api.AssistantQueries.Api;
+
+public static class AssistantQueryEndpoints
+{
+    private const int MaxJsonBodyBytes = 262_144;
+    private const long MaxVoiceAudioBytes = 25_000_000;
+    private const long MaxMultipartBodyBytes = MaxVoiceAudioBytes + 131_072;
+    private const int MaxQueryTextLength = 2_000;
+    private const int MaxTimeZoneIdLength = 64;
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        PropertyNameCaseInsensitive = true,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    public static IEndpointRouteBuilder MapAssistantQueryEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        endpoints.MapPost("/api/v1/assistant/queries", QueryText)
+            .WithName("queryAssistant").WithTags("Assistant").RequireAuthorization()
+            .Accepts<AssistantQueryRequest>("application/json")
+            .Produces<AssistantQueryResponse>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status413PayloadTooLarge)
+            .ProducesProblem(StatusCodes.Status415UnsupportedMediaType).ProducesProblem(StatusCodes.Status422UnprocessableEntity)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests).ProducesProblem(StatusCodes.Status502BadGateway)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable).ProducesProblem(StatusCodes.Status504GatewayTimeout);
+        endpoints.MapPost("/api/v1/assistant/queries/voice", QueryVoice)
+            .WithName("queryAssistantByVoice").WithTags("Assistant").RequireAuthorization()
+            .Accepts<AssistantQueryVoiceRequest>("multipart/form-data")
+            .Produces<AssistantQueryResponse>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status413PayloadTooLarge)
+            .ProducesProblem(StatusCodes.Status415UnsupportedMediaType).ProducesProblem(StatusCodes.Status422UnprocessableEntity)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests).ProducesProblem(StatusCodes.Status502BadGateway)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable).ProducesProblem(StatusCodes.Status504GatewayTimeout);
+        return endpoints;
+    }
+
+    private static async Task<IResult> QueryText(HttpContext context, IAntiforgery antiforgery,
+        AuthenticationService authentication, AuthRateLimiter rateLimiter, AssistantQueryService service,
+        CancellationToken cancellationToken)
+    {
+        var actor = await AuthorizeAsync(context, authentication, cancellationToken);
+        if (actor is null) return Results.Empty;
+        if (actor.UserId is not null && !await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
+        if (!await TryConsumeRateLimitAsync(context, rateLimiter, actor)) return Results.Empty;
+        SetNoStore(context);
+        if (!(context.Request.ContentType?.StartsWith("application/json", StringComparison.OrdinalIgnoreCase) ?? false))
+            return await Problem(context, 415, "Unsupported Media Type", "unsupported_media_type");
+
+        var body = await ReadBoundedBodyAsync(context, MaxJsonBodyBytes, cancellationToken);
+        if (body is null) return Results.Empty;
+        if (!TryParseTextRequest(body, out var request, out var errors, out var invalidJson))
+        {
+            if (invalidJson) return await Problem(context, 400, "Bad Request", "invalid_json");
+            return await Validation(context, errors!);
+        }
+        if (!ValidateTimeZoneId(request!.TimeZoneId, out var timeZoneError))
+            return await Validation(context, new(StringComparer.Ordinal) { ["timeZoneId"] = [timeZoneError!] });
+
+        try
+        {
+            var answer = await service.QueryAsync(request.QueryText!.Trim(), actor, request.TimeZoneId, null, cancellationToken);
+            return Results.Json(ToResponse(answer), JsonOptions);
+        }
+        catch (AssistantQueryAuthorizationException) { return await Problem(context, 403, "Forbidden", "forbidden"); }
+        catch (AssistantQueryValidationException exception)
+        {
+            return await Validation(context, new(StringComparer.Ordinal) { [exception.Field] = [exception.Message] });
+        }
+        catch (AssistantQueryInterpreterException exception) when (exception.Unavailable)
+        { return await Problem(context, 503, "Service Unavailable", "assistant_query_unavailable"); }
+        catch (AssistantQueryInterpreterException exception) when (exception.Timeout)
+        { return await Problem(context, 504, "Gateway Timeout", "assistant_query_timeout"); }
+        catch (AssistantQueryInterpreterException)
+        { return await Problem(context, 502, "Bad Gateway", "assistant_query_provider_failure"); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return Results.Empty; }
+    }
+
+    private static async Task<IResult> QueryVoice(HttpContext context, IAntiforgery antiforgery,
+        AuthenticationService authentication, AuthRateLimiter rateLimiter, IPrivateNoteAudioStorage audioStorage,
+        IAiTranscriptionProvider transcriptionProvider, AssistantQueryService service, CancellationToken cancellationToken)
+    {
+        var actor = await AuthorizeAsync(context, authentication, cancellationToken);
+        if (actor is null) return Results.Empty;
+        if (actor.UserId is not null && !await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
+        if (!await TryConsumeRateLimitAsync(context, rateLimiter, actor)) return Results.Empty;
+        SetNoStore(context);
+        if (!(context.Request.ContentType?.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase) ?? false))
+            return await Problem(context, 415, "Unsupported Media Type", "unsupported_media_type");
+        if (context.Request.ContentLength > MaxMultipartBodyBytes)
+            return await Problem(context, 413, "Payload Too Large", "payload_too_large");
+
+        string? tempPath = null;
+        try
+        {
+            var upload = await StageVoiceUploadAsync(context, audioStorage, cancellationToken);
+            tempPath = upload.TempPath;
+            if (upload.Errors is not null) return await Validation(context, upload.Errors);
+            if (upload.Audio is null || tempPath is null)
+                return await Validation(context, new(StringComparer.Ordinal) { ["audio"] = ["Exactly one supported audio file is required."] });
+            if (upload.Audio.ByteLength > MaxVoiceAudioBytes)
+                return await Problem(context, 413, "Payload Too Large", "payload_too_large");
+            if (!ValidateTimeZoneId(upload.TimeZoneId, out var timezoneError))
+                return await Validation(context, new(StringComparer.Ordinal) { ["timeZoneId"] = [timezoneError!] });
+
+            await using var audio = new FileStream(tempPath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            var transcript = await transcriptionProvider.TranscribeTransientAsync(
+                new AiEphemeralTranscriptionRequest(audio, upload.Audio.ContentType, upload.Audio.ByteLength), cancellationToken);
+            if (string.IsNullOrWhiteSpace(transcript.Transcript) || transcript.Transcript.Length > MaxQueryTextLength)
+                return await Problem(context, 502, "Bad Gateway", "assistant_query_transcription_failure");
+            var text = transcript.Transcript.Trim();
+            var answer = await service.QueryAsync(text, actor, upload.TimeZoneId, text, cancellationToken);
+            return Results.Json(ToResponse(answer), JsonOptions);
+        }
+        catch (AudioValidationException exception) when (exception.Code == "payload_too_large")
+        { return await Problem(context, 413, "Payload Too Large", "payload_too_large"); }
+        catch (AudioValidationException exception)
+        { return await Validation(context, new(StringComparer.Ordinal) { ["audio"] = [exception.Code] }); }
+        catch (AiProviderException exception) when (exception.FailureCode == AiJobFailureCodes.ProviderTimeout)
+        { return await Problem(context, 504, "Gateway Timeout", "assistant_query_transcription_timeout"); }
+        catch (AiProviderException)
+        { return await Problem(context, 502, "Bad Gateway", "assistant_query_transcription_failure"); }
+        catch (AssistantQueryAuthorizationException) { return await Problem(context, 403, "Forbidden", "forbidden"); }
+        catch (AssistantQueryValidationException exception)
+        { return await Validation(context, new(StringComparer.Ordinal) { [exception.Field] = [exception.Message] }); }
+        catch (AssistantQueryInterpreterException exception) when (exception.Unavailable)
+        { return await Problem(context, 503, "Service Unavailable", "assistant_query_unavailable"); }
+        catch (AssistantQueryInterpreterException exception) when (exception.Timeout)
+        { return await Problem(context, 504, "Gateway Timeout", "assistant_query_timeout"); }
+        catch (AssistantQueryInterpreterException)
+        { return await Problem(context, 502, "Bad Gateway", "assistant_query_provider_failure"); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return Results.Empty; }
+        catch (IOException)
+        { return await Problem(context, 503, "Service Unavailable", "assistant_query_transcription_unavailable"); }
+        finally
+        {
+            if (tempPath is not null)
+            {
+                try { File.Delete(tempPath); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+    }
+    private static async Task<(string? TempPath, ValidatedAudio? Audio, string? TimeZoneId, Dictionary<string, string[]>? Errors)> StageVoiceUploadAsync(
+        HttpContext context, IPrivateNoteAudioStorage storage, CancellationToken cancellationToken)
+    {
+        if (!MediaTypeHeaderValue.TryParse(context.Request.ContentType, out var mediaType))
+            return InvalidVoice("The multipart content type is invalid.");
+        var boundary = HeaderUtilities.RemoveQuotes(mediaType.Boundary).Value;
+        if (string.IsNullOrWhiteSpace(boundary) || boundary.Length > 128)
+            return InvalidVoice("The multipart boundary is invalid.");
+
+        var reader = new MultipartReader(boundary, context.Request.Body) { BodyLengthLimit = MaxMultipartBodyBytes };
+        string? tempPath = null;
+        ValidatedAudio? audio = null;
+        string? timeZoneId = null;
+        var sawAudio = false;
+        var sawTimeZone = false;
+        try
+        {
+            MultipartSection? section;
+            while ((section = await reader.ReadNextSectionAsync(cancellationToken)) is not null)
+            {
+                if (!ContentDispositionHeaderValue.TryParse(section.ContentDisposition, out var disposition) ||
+                    !string.Equals(disposition.DispositionType.Value, "form-data", StringComparison.OrdinalIgnoreCase))
+                    return InvalidVoice("A multipart field is invalid.", tempPath, audio, timeZoneId);
+                var name = HeaderUtilities.RemoveQuotes(disposition.Name).Value;
+                if (string.Equals(name, "audio", StringComparison.Ordinal))
+                {
+                    if (sawAudio || !disposition.FileName.HasValue)
+                        return InvalidVoice("Exactly one audio file is supported.", tempPath, audio, timeZoneId);
+                    sawAudio = true;
+                    var fileName = HeaderUtilities.RemoveQuotes(disposition.FileName).Value;
+                    var staged = await storage.StageAsync(new PrivateNoteAudioUpload(section.Body, section.ContentType, fileName), cancellationToken);
+                    tempPath = staged.TempPath;
+                    audio = staged.Audio;
+                }
+                else if (string.Equals(name, "timeZoneId", StringComparison.Ordinal))
+                {
+                    if (sawTimeZone || disposition.FileName.HasValue)
+                        return new(tempPath, audio, timeZoneId, new(StringComparer.Ordinal) { ["timeZoneId"] = ["timeZoneId may be supplied once as a text field."] });
+                    sawTimeZone = true;
+                    timeZoneId = await ReadBoundedTextFieldAsync(section.Body, MaxTimeZoneIdLength, cancellationToken);
+                    if (timeZoneId is null)
+                        return new(tempPath, audio, null, new(StringComparer.Ordinal) { ["timeZoneId"] = ["timeZoneId must not exceed 64 characters."] });
+                    if (string.IsNullOrWhiteSpace(timeZoneId)) timeZoneId = null;
+                }
+                else
+                {
+                    return InvalidVoice("Only audio and timeZoneId fields are supported.", tempPath, audio, timeZoneId);
+                }
+            }
+        }
+        catch (InvalidDataException)
+        {
+            return InvalidVoice("The multipart body is malformed or exceeds its size limit.", tempPath, audio, timeZoneId);
+        }
+        if (!sawAudio) return InvalidVoice("Exactly one audio file is required.", tempPath, audio, timeZoneId);
+        return new(tempPath, audio, timeZoneId, null);
+    }
+
+    private static (string? TempPath, ValidatedAudio? Audio, string? TimeZoneId, Dictionary<string, string[]>? Errors) InvalidVoice(
+        string message, string? tempPath = null, ValidatedAudio? audio = null, string? timeZoneId = null) =>
+        (tempPath, audio, timeZoneId, new(StringComparer.Ordinal) { ["audio"] = [message] });
+
+    private static async Task<string?> ReadBoundedTextFieldAsync(Stream stream, int maxLength, CancellationToken cancellationToken)
+    {
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 1024, leaveOpen: true);
+        var buffer = new char[maxLength + 1];
+        var read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken);
+        if (read > maxLength) return null;
+        var extra = await reader.ReadAsync(buffer.AsMemory(0, 1), cancellationToken);
+        return extra > 0 ? null : new string(buffer, 0, read);
+    }
+
+    private static bool TryParseTextRequest(byte[] body, out AssistantQueryRequest? request,
+        out Dictionary<string, string[]>? errors, out bool invalidJson)
+    {
+        request = null;
+        errors = null;
+        invalidJson = false;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind != JsonValueKind.Object) { invalidJson = true; return false; }
+            var fieldErrors = new Dictionary<string, string[]>(StringComparer.Ordinal);
+            if (document.RootElement.TryGetProperty("queryText", out var text) && text.ValueKind != JsonValueKind.String)
+                fieldErrors["queryText"] = ["queryText must be a string."];
+            if (document.RootElement.TryGetProperty("timeZoneId", out var zone) && zone.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                fieldErrors["timeZoneId"] = ["timeZoneId must be a string."];
+            if (fieldErrors.Count > 0) { errors = fieldErrors; return false; }
+            request = document.RootElement.Deserialize<AssistantQueryRequest>(JsonOptions);
+            if (request is null) { invalidJson = true; return false; }
+            var queryText = request.QueryText?.Trim();
+            if (string.IsNullOrWhiteSpace(queryText)) fieldErrors["queryText"] = ["queryText is required."];
+            else if (queryText.Length > MaxQueryTextLength) fieldErrors["queryText"] = ["queryText must not exceed 2000 characters."];
+            if (request.TimeZoneId is { } timeZoneId && timeZoneId.Length is 0 or > MaxTimeZoneIdLength)
+                fieldErrors["timeZoneId"] = ["timeZoneId must contain between 1 and 64 characters."];
+            if (fieldErrors.Count > 0) { errors = fieldErrors; return false; }
+            request = request with { QueryText = queryText, TimeZoneId = string.IsNullOrWhiteSpace(request.TimeZoneId) ? null : request.TimeZoneId };
+            return true;
+        }
+        catch (JsonException) { invalidJson = true; return false; }
+    }
+
+    private static async Task<byte[]?> ReadBoundedBodyAsync(HttpContext context, int maxBytes, CancellationToken cancellationToken)
+    {
+        if (context.Request.ContentLength > maxBytes)
+        {
+            await Problem(context, 413, "Payload Too Large", "payload_too_large");
+            return null;
+        }
+        await using var output = new MemoryStream();
+        var buffer = new byte[8192];
+        int read;
+        while ((read = await context.Request.Body.ReadAsync(buffer, cancellationToken)) > 0)
+        {
+            if (output.Length + read > maxBytes)
+            {
+                await Problem(context, 413, "Payload Too Large", "payload_too_large");
+                return null;
+            }
+            await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+        }
+        return output.ToArray();
+    }
+
+    private static bool ValidateTimeZoneId(string? timeZoneId, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(timeZoneId)) return true;
+        try { _ = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId); return true; }
+        catch (Exception exception) when (exception is TimeZoneNotFoundException or InvalidTimeZoneException)
+        {
+            error = "timeZoneId must be a supported IANA time-zone identifier.";
+            return false;
+        }
+    }
+    private static async Task<AssistantQueryActor?> AuthorizeAsync(HttpContext context,
+        AuthenticationService authentication, CancellationToken cancellationToken)
+    {
+        if (context.User.IsIntegrationPrincipal())
+        {
+            if (!context.User.TryGetIntegrationId(out _))
+            {
+                await ProblemDetailsResponse.WriteAsync(context, 403, "Forbidden", "forbidden");
+                return null;
+            }
+            var permissions = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var permission in new[] { IntegrationPermissions.CommitmentsRead, IntegrationPermissions.ActivitiesRead, IntegrationPermissions.CustomersRead })
+                if (context.User.HasIntegrationPermission(permission)) permissions.Add(permission);
+            if (permissions.Count == 0)
+            {
+                await ProblemDetailsResponse.WriteAsync(context, 403, "Forbidden", "forbidden");
+                return null;
+            }
+            return new AssistantQueryActor(null, true, permissions);
+        }
+        if (await authentication.GetActiveIdentityAsync(context.User, cancellationToken) is not { } identity)
+        {
+            await ProblemDetailsResponse.WriteAsync(context, 401, "Unauthorized", "unauthorized");
+            return null;
+        }
+        return new AssistantQueryActor(identity.User.Id, false, new HashSet<string>(StringComparer.Ordinal));
+    }
+
+    private static async Task<bool> TryConsumeRateLimitAsync(HttpContext context, AuthRateLimiter limiter, AssistantQueryActor actor)
+    {
+        var identity = actor.IsIntegration ? "integration" : "user";
+        if (actor.UserId is { } userId) identity = $"user:{userId:D}";
+        else if (context.User.TryGetIntegrationId(out var integrationId)) identity = $"integration:{integrationId:D}";
+        var decision = limiter.TryConsumeAssistantQuery(context.Connection.RemoteIpAddress?.ToString() ?? "unknown", identity);
+        if (decision.Allowed) return true;
+        context.Response.Headers.RetryAfter = decision.RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        await ProblemDetailsResponse.WriteAsync(context, 429, "Too Many Requests", "rate_limited");
+        return false;
+    }
+
+    private static async Task<bool> ValidateCsrfAsync(HttpContext context, IAntiforgery antiforgery)
+    {
+        try { await antiforgery.ValidateRequestAsync(context); return true; }
+        catch (AntiforgeryValidationException)
+        {
+            await ProblemDetailsResponse.WriteAsync(context, 403, "CSRF Validation Failed", "csrf_validation_failed");
+            return false;
+        }
+    }
+
+    private static async Task<IResult> Validation(HttpContext context, Dictionary<string, string[]> errors)
+    {
+        await ProblemDetailsResponse.WriteValidationAsync(context, errors);
+        return Results.Empty;
+    }
+
+    private static async Task<IResult> Problem(HttpContext context, int status, string title, string code)
+    {
+        await ProblemDetailsResponse.WriteAsync(context, status, title, code);
+        return Results.Empty;
+    }
+
+    private static void SetNoStore(HttpContext context) => context.Response.Headers.CacheControl = "no-store";
+
+    private static AssistantQueryResponse ToResponse(AssistantQueryAnswer answer) => new(
+        Enum.Parse<AssistantQueryResponseStatus>(answer.Status),
+        Enum.Parse<AssistantQueryResponseIntent>(answer.Intent),
+        answer.Scope,
+        answer.AnswerText,
+        answer.AsOfUtc,
+        answer.Items.Select(item => new AssistantQueryItemResponse(Enum.Parse<AssistantQueryRecordType>(item.RecordType),
+            item.RecordId, item.Title, item.Detail, item.DueDate, item.StartsAtUtc, item.Status, item.Href)).ToArray(),
+        answer.Total, answer.HasMore,
+        answer.ClarificationCode is null ? null : Enum.Parse<AssistantQueryClarificationCode>(answer.ClarificationCode),
+        answer.TranscribedQueryText);
+}
+
+public sealed record AssistantQueryRequest([property: Required, StringLength(2_000, MinimumLength = 1)] string? QueryText, [property: StringLength(64, MinimumLength = 1)] string? TimeZoneId);
+public sealed record AssistantQueryVoiceRequest([property: Required] Microsoft.AspNetCore.Http.IFormFile Audio, [property: StringLength(64, MinimumLength = 1)] string? TimeZoneId);
+public enum AssistantQueryResponseStatus { ANSWER, CLARIFICATION, PROPOSAL_REQUIRED }
+public enum AssistantQueryResponseIntent { PENDING_COMMITMENTS, RECENT_VISITS, CUSTOMER_LAST_VISIT, CUSTOMER_ACTIVITY_GAPS, RECORD_INSTRUCTION, UNSUPPORTED }
+public enum AssistantQueryRecordType { COMMITMENT, ACTIVITY, CUSTOMER }
+public enum AssistantQueryClarificationCode { AMBIGUOUS_INTENT, AMBIGUOUS_CUSTOMER, UNSUPPORTED_INTENT, RECORD_REVIEW_REQUIRED, INVALID_INTENT_RESPONSE }
+public sealed record AssistantQueryResponse(AssistantQueryResponseStatus Status, AssistantQueryResponseIntent Intent,
+    AssistantQueryScope? Scope, [property: Required, StringLength(1_000, MinimumLength = 1)] string AnswerText, DateTime AsOfUtc, IReadOnlyList<AssistantQueryItemResponse> Items,
+    int Total, bool HasMore, AssistantQueryClarificationCode? ClarificationCode, [property: StringLength(2_000)] string? TranscribedQueryText);
+public sealed record AssistantQueryItemResponse(AssistantQueryRecordType RecordType, Guid RecordId, [property: Required, StringLength(300, MinimumLength = 1)] string Title,
+    [property: StringLength(500)] string? Detail, DateOnly? DueDate, DateTime? StartsAtUtc, [property: StringLength(32)] string? Status, [property: Required, StringLength(200, MinimumLength = 1)] string Href);

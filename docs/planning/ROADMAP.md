@@ -52,10 +52,10 @@ Completed CRM foundation: MVP-001..009
   -> MVP-009.1 DONE -> MVP-010 DONE (fake-provider jobs)
       -> MVP-011 DONE (real provider) -> MVP-012 DONE (editable proposals and human-confirmed CRM writes)
           -> MVP-012.1 DONE (recording-aware dates and Customer resolution/creation)
-  -> MVP-012.2 bounded structured text queries (CRM reads + intent interpretation)
+  -> MVP-012.2 IN_REVIEW bounded structured text/voice queries (CRM reads + intent interpretation)
        + MVP-010/011 transcription for real voice queries; no MVP-012.1 dependency
-  -> MVP-012.3 progressive Home/dashboard (CRM baseline first)
-  -> MVP-012.4 offline audio capture (Recordings upload, no full Home dependency)
+  -> MVP-012.3 IN_REVIEW progressive Home/dashboard (CRM baseline + 012.2 assistant integration)
+  -> MVP-012.4 IN_REVIEW offline audio capture (Recordings upload, no full Home dependency)
 MVP-007 Activities -> MVP-013 calendar
 MVP-007 Activities + MVP-005 Customers -> MVP-014 map
 All mandatory MVP increments -> MVP-015 global release gate -> V1 -> V2
@@ -160,7 +160,7 @@ MVP-010 is `DONE`: it provides persistent jobs, narrow
 transcription/extraction ports, versioned recoverable results and deterministic
 fake providers without depending on the MVP-011 provider choice. MVP-011 is
 `DONE`; MVP-012 is also `DONE`, MVP-012.1 is `DONE`, and MVP-012.2 through
-MVP-012.4 remain `PLANNED`.
+MVP-012.4 are `IN_REVIEW` following implementation and automated verification.
 Owner-private recording jobs require authenticated user ownership; current
 application-only integration credentials cannot access them. MVP-011 adds one
 approved real provider. MVP-012 delivers private, recoverable proposals and
@@ -168,10 +168,16 @@ explicit transactional confirmation for existing Customers only. MVP-012.1
 delivers resolution of unknown/ambiguous Customers, optionally creating
 them only during human-confirmed transaction, and always proposing an editable
 Activity date with coherent relative inference and a current-system fallback.
-MVP-012.2 queries authorized structured CRM data
-through a bounded intent set; it does not require customer creation by AI. MVP-012.3 may
-deliver a conventional Home/dashboard before full assistant integration.
-MVP-012.4 depends on the recording/upload boundary rather than the entire Home.
+MVP-012.2 exposes bounded transient text and voice queries, deterministic
+authorized CRM reads, typed answers and clarification; it has no persisted chat,
+model-generated SQL or CRM writes. MVP-012.3 provides Home with open/overdue
+Commitments, recent Activities, current-owner draft proposals and the integrated
+query panel. Its assistant UI depends on the MVP-012.2 API/component and is
+reviewed in that order. MVP-012.4 provides a bounded owner-specific IndexedDB
+queue using the existing upload endpoint; it remains independent of Home. Local
+audio is kept after failures, while uncertain retries stop after the existing
+seven-day idempotency window. Browser storage eviction and late capture-time
+omission remain documented limitations.
 MVP-013 and MVP-014 remain independent CRM-based MVP lines; MVP-015 closes the
 global MVP only after all required lines have been accepted and validated.
 
