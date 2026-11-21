@@ -429,6 +429,7 @@ and concurrency rules.
 ### MVP-013 — Shared calendar
 
 - **Status:** PLANNED
+- **Implementation proposal:** [Parallel MVP-013/MVP-014 plan](MVP-013-014-PARALLEL-IMPLEMENTATION-PLAN.md); component, map/privacy and coordinate decisions await approval before implementation.
 - **Value:** Planned and completed work is visible by local date.
 - **Scope:** Bounded calendar query/read model and month/week/day-equivalent UI; mutations remain in Activities.
 - **Excludes:** External sync and privileged private endpoints.
@@ -440,6 +441,7 @@ and concurrency rules.
 ### MVP-014 — Map and location correction
 
 - **Status:** PLANNED
+- **Implementation proposal:** [Parallel MVP-013/MVP-014 plan](MVP-013-014-PARALLEL-IMPLEMENTATION-PLAN.md); includes the additive coordinate model, explicit corrections, bounded queries and subagent ownership.
 - **Value:** Users locate customers and visits without blocking incomplete records.
 - **Scope:** Bounded map read model/API, Leaflet UI and manual coordinate correction.
 - **Excludes:** Route optimization; geocoding unless separately approved.
