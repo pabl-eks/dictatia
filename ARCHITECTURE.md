@@ -44,7 +44,7 @@ flowchart LR
   API --> MAP[Map tiles/geocoding provider]
 ```
 
-The browser calls the API for all business operations. Each deployment contains one shared CRM workspace: active Members collaborate on business records, while Admin-only operations remain restricted server-side except for explicit resource-level decisions. MVP-005.1 defines a narrow exception for physical address deletion, approved MVP-005.2 defines a shared commercial-group exception, and approved MVP-006 defines a shared-contact exception: active Members and the owning `customers.write`/`contacts.write` integrations may perform those mutations when ETag, object-authorization, CSRF and protected-reference checks pass. Customer deletion remains Admin-only and is additionally restricted while contacts exist; other protected business-entity deletion remains Admin-only unless its owning increment records an exception. Mapping libraries may request public map tiles directly, subject to provider policies; customer data must not be disclosed to geocoding providers without an explicit privacy decision. Integrations never access the database directly.
+The browser calls the API for all business operations. Each deployment contains one shared CRM workspace: active Members collaborate on business records, while Admin-only operations remain restricted server-side except for explicit resource-level decisions. MVP-005.1 defines a narrow exception for physical address deletion, approved MVP-005.2 defines a shared commercial-group exception, and approved MVP-006 defines a shared-contact exception: active Members and the owning `customers.write`/`contacts.write` integrations may perform those mutations when ETag, object-authorization, CSRF and protected-reference checks pass. Customer deletion remains Admin-only and is additionally restricted while contacts exist; other protected business-entity deletion remains Admin-only unless its owning increment records an exception. Mapping libraries may request public map tiles directly, subject to provider policies. The user-approved Geoapify address-suggestion flow sends only user-entered address text and country code from the API server; it never sends customer names, notes, CRM identifiers or other records. Suggestions remain optional, require explicit user selection, are not logged or cached by Dictatia, and do not replace manual entry. Geoapify credentials stay server-side. Integrations never access the database directly.
 
 ## 4. Technology decisions
 
@@ -54,7 +54,7 @@ The browser calls the API for all business operations. Each deployment contains 
 | Frontend | React + TypeScript + Vite | Mobile-first PWA and broad ecosystem |
 | Data | PostgreSQL + EF Core/Npgsql | Reliable relational persistence and migrations |
 | Vector search | pgvector **when V2 requires it** | Avoid extra database; no premature embedding pipeline |
-| Maps | Leaflet + OpenStreetMap-compatible tiles | Portable map UI; respect tile usage limits |
+| Maps | Leaflet + optional tiles; server-side Geoapify address suggestions | Portable map UI; isolate external address processing and respect provider limits |
 | Calendar | Internal calendar UI | External sync deferred to V1 |
 | Audio | Private mounted filesystem | Minimal deployment; abstract storage only when needed |
 | Background jobs | PostgreSQL-backed job state + hosted worker | Durable recovery without a broker |

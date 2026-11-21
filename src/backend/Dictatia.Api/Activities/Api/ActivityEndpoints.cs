@@ -203,7 +203,7 @@ public static class ActivityEndpoints
         var result = await service.CreateAsync(customerId,
             new ActivityService.CreateActivityCommand(request.Title, request.Type, request.Status ?? ActivityStatus.PLANNED,
                 request.StartsAtUtc, request.EndsAtUtc, request.Notes, request.Summary, request.Location,
-                request.ResponsibleUserId, request.ContactIds), actor, key, cancellationToken);
+                request.ResponsibleUserId, request.ContactIds, request.Coordinates?.Latitude, request.Coordinates?.Longitude), actor, key, cancellationToken);
         return await HandleCreate(context, customerId, result, responsibleUsers, cancellationToken);
     }
 
@@ -344,7 +344,9 @@ public static class ActivityEndpoints
     private static Activity ToResponse(Dictatia.Api.Activities.Domain.Activity activity, string? responsibleUserDisplayName = null) => new(
         activity.Id, activity.CustomerId, activity.Title, activity.Type, activity.Status, activity.CreationOrigin,
         activity.StartsAtUtc, activity.EndsAtUtc,
-        activity.Notes, activity.Summary, activity.Location, activity.ResponsibleUserId,
+        activity.Notes, activity.Summary, activity.Location,
+        activity.Latitude is { } latitude && activity.Longitude is { } longitude ? new ActivityCoordinatesResponse(latitude, longitude) : null,
+        activity.ResponsibleUserId,
         responsibleUserDisplayName, activity.Contacts.Select(link => link.ContactId).OrderBy(id => id).ToArray(), activity.CreatedAtUtc,
         activity.UpdatedAtUtc, activity.CreatedByUserId, activity.CreatedByIntegrationId,
         activity.UpdatedByUserId, activity.UpdatedByIntegrationId);

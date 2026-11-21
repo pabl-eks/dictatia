@@ -1,0 +1,301 @@
+import { createElement, useEffect, type ReactNode } from 'react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CalendarPage, toLocalDateSeed, toLocalTimeSeed } from './CalendarPage'
+
+type CalendarMockEvent = {
+  id: string
+  title: string
+  start: string
+  end?: string
+  allDay?: boolean
+  extendedProps: {
+    eventKind: 'ACTIVITY' | 'COMMITMENT'
+    resourceId: string
+    customerId: string | null
+    activityType?: string
+    commitmentCategory?: string
+    status: string
+    dueDate?: string
+    responsibleUserDisplayName?: string | null
+    assignedUserDisplayName?: string | null
+  }
+}
+
+type CalendarEventApiMock = CalendarMockEvent & { startStr: string; endStr: string }
+
+type CalendarMockProps = {
+  initialView: string
+  events: CalendarMockEvent[]
+  eventContent: (arg: { event: CalendarEventApiMock; timeText: string }) => ReactNode
+  datesSet: (info: { start: Date; end: Date; view: { title: string; type: string } }) => void
+  dateClick: (info: { date: Date; allDay: boolean; view: { type: string } }) => void
+  eventClick: (info: { event: CalendarEventApiMock; el: HTMLElement; jsEvent: { preventDefault: () => void } }) => void
+}
+
+vi.mock('@fullcalendar/react', () => ({
+  default: (props: CalendarMockProps) => {
+    useEffect(() => {
+      props.datesSet({
+        start: new Date('2026-03-28T23:00:00Z'),
+        end: new Date('2026-03-29T22:00:00Z'),
+        view: { title: 'March 29, 2026', type: 'dayGridMonth' },
+      })
+    }, [])
+
+    return createElement('div', { 'data-testid': 'calendar-mock', 'data-initial-view': props.initialView }, [
+      createElement('button', {
+        key: 'next-range',
+        onClick: () => props.datesSet({
+          start: new Date('2026-03-29T22:00:00Z'),
+          end: new Date('2026-03-30T22:00:00Z'),
+          view: { title: 'March 30, 2026', type: 'dayGridMonth' },
+        }),
+      }, 'Next calendar range'),
+      createElement('button', {
+        key: 'fall-range',
+        onClick: () => props.datesSet({
+          start: new Date('2026-10-24T22:00:00Z'),
+          end: new Date('2026-10-25T23:00:00Z'),
+          view: { title: 'October 25, 2026', type: 'timeGridDay' },
+        }),
+      }, 'Set fall range'),
+      createElement('button', {
+        key: 'month-date',
+        onClick: () => props.dateClick({ date: new Date(2026, 10, 18, 0, 0), allDay: true, view: { type: 'dayGridMonth' } }),
+      }, 'Click month date'),
+      createElement('button', {
+        key: 'timed-date',
+        onClick: () => props.dateClick({ date: new Date(2026, 10, 18, 10, 30), allDay: false, view: { type: 'timeGridDay' } }),
+      }, 'Click timed slot'),
+      createElement('button', {
+        key: 'fall-slot',
+        onClick: () => props.dateClick({ date: new Date('2026-10-25T00:30:00Z'), allDay: false, view: { type: 'timeGridDay' } }),
+      }, 'Click fall-back slot'),
+      ...props.events.map(event => {
+        const eventApi: CalendarEventApiMock = { ...event, startStr: event.start, endStr: event.end ?? '' }
+        return createElement('button', {
+          key: event.id,
+          type: 'button',
+          'aria-label': event.title,
+          'data-all-day': String(event.allDay ?? false),
+          onClick: () => props.eventClick({ event: eventApi, el: document.body, jsEvent: { preventDefault: vi.fn() } }),
+        }, props.eventContent({ event: eventApi, timeText: '' }))
+      }),
+    ])
+  },
+}))
+vi.mock('@fullcalendar/react/daygrid', () => ({ default: {} }))
+vi.mock('@fullcalendar/react/timegrid', () => ({ default: {} }))
+vi.mock('@fullcalendar/react/list', () => ({ default: {} }))
+vi.mock('@fullcalendar/react/interaction', () => ({ default: {} }))
+
+function jsonResponse(value: unknown, status = 200) {
+  return new Response(JSON.stringify(value), { status })
+}
+
+function calendarResponse(items: unknown[], nextCursor: string | null = null, hasMore = false) {
+  return { items, nextCursor, hasMore }
+}
+
+function activity(id: string, title: string) {
+  return {
+    id,
+    customerId: `customer-${id}`,
+    title,
+    type: 'VISIT',
+    status: 'PLANNED',
+    startsAtUtc: '2026-03-29T10:00:00Z',
+    endsAtUtc: null,
+    responsibleUserId: null,
+    responsibleUserDisplayName: null,
+  }
+}
+
+function commitment(id: string, description: string, dueDate: string) {
+  return {
+    id,
+    customerId: `customer-${id}`,
+    description,
+    category: 'DELIVERABLE',
+    status: 'OPEN',
+    dueDate,
+    assignedUserId: `user-${id}`,
+    assignedUserDisplayName: 'Calendar Owner',
+  }
+}
+
+function setupFetch(
+  calendarResponseHandler: (url: string) => Promise<Response> | Response,
+  commitmentResponseHandler: (url: string) => Promise<Response> | Response = () => jsonResponse(calendarResponse([])),
+) {
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(input => {
+    const url = String(input)
+    if (url.startsWith('/api/v1/users/active?')) return Promise.resolve(jsonResponse({ items: [], total: 0 }))
+    if (url.startsWith('/api/v1/calendar/activities?')) return Promise.resolve(calendarResponseHandler(url))
+    if (url.startsWith('/api/v1/calendar/commitments?')) return Promise.resolve(commitmentResponseHandler(url))
+    throw new Error(`Unexpected request: ${url}`)
+  })
+  return fetchMock
+}
+
+describe('CalendarPage', () => {
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('uses the visible local interval as instants across a 23-hour DST day and opens the exact Activity', async () => {
+    const openActivity = vi.fn()
+    const fetchMock = setupFetch(() => jsonResponse(calendarResponse([activity('activity-7', 'Visit seven')])))
+    render(<CalendarPage onOpenActivity={openActivity} onCreateActivity={vi.fn()} />)
+
+    const event = await screen.findByRole('button', { name: 'Visit seven' })
+    const calendarCall = fetchMock.mock.calls.find(([input]) => String(input).startsWith('/api/v1/calendar/activities?'))
+    expect(calendarCall).toBeDefined()
+    const url = new URL(String(calendarCall![0]), 'http://localhost')
+    expect(url.searchParams.get('fromUtc')).toBe('2026-03-28T23:00:00.000Z')
+    expect(url.searchParams.get('toUtc')).toBe('2026-03-29T22:00:00.000Z')
+    expect(new Date(url.searchParams.get('toUtc')!).getTime() - new Date(url.searchParams.get('fromUtc')!).getTime()).toBe(23 * 60 * 60 * 1000)
+    expect(fetchMock.mock.calls.find(([input]) => String(input).startsWith('/api/v1/calendar/activities?'))?.[1]).toMatchObject({ cache: 'no-store' })
+
+    fireEvent.click(event)
+    expect(openActivity).toHaveBeenCalledWith('customer-activity-7', 'activity-7')
+  })
+
+  it('preserves the 25-hour autumn calendar day and distinct API instants', async () => {
+    const fallActivities = [
+      { ...activity('summer-offset', 'First local 02:30'), startsAtUtc: '2026-10-25T00:30:00Z' },
+      { ...activity('winter-offset', 'Second local 02:30'), startsAtUtc: '2026-10-25T01:30:00Z' },
+    ]
+    const fetchMock = setupFetch(() => jsonResponse(calendarResponse(fallActivities)))
+    render(<CalendarPage onOpenActivity={vi.fn()} onCreateActivity={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Set fall range' }))
+
+    expect(await screen.findByRole('button', { name: 'First local 02:30' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Second local 02:30' })).toBeInTheDocument()
+    const urls = fetchMock.mock.calls.map(([input]) => String(input)).filter(url => url.startsWith('/api/v1/calendar/activities?'))
+    const fallUrl = new URL(urls[urls.length - 1], 'http://localhost')
+    expect(fallUrl.searchParams.get('fromUtc')).toBe('2026-10-24T22:00:00.000Z')
+    expect(fallUrl.searchParams.get('toUtc')).toBe('2026-10-25T23:00:00.000Z')
+    expect(new Date(fallUrl.searchParams.get('toUtc')!).getTime() - new Date(fallUrl.searchParams.get('fromUtc')!).getTime()).toBe(25 * 60 * 60 * 1000)
+    expect(new Date(fallActivities[0].startsAtUtc).getTime()).not.toBe(new Date(fallActivities[1].startsAtUtc).getTime())
+  })
+
+  it('creates from month dates without a placeholder time and seeds an editable time slot in week/day views', async () => {
+    setupFetch(() => jsonResponse(calendarResponse([])))
+    const createActivity = vi.fn()
+    render(<CalendarPage onOpenActivity={vi.fn()} onCreateActivity={createActivity} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Click month date' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Click timed slot' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Click fall-back slot' }))
+
+    expect(createActivity).toHaveBeenNthCalledWith(1, '2026-11-18', undefined, undefined)
+    const timedSlot = new Date(2026, 10, 18, 10, 30)
+    expect(createActivity).toHaveBeenNthCalledWith(2, '2026-11-18', toLocalTimeSeed(timedSlot), timedSlot.toISOString())
+    const fallSlot = new Date('2026-10-25T00:30:00Z')
+    expect(createActivity).toHaveBeenNthCalledWith(3, toLocalDateSeed(fallSlot), toLocalTimeSeed(fallSlot), '2026-10-25T00:30:00.000Z')
+  })
+
+  it('pages explicitly and preserves already loaded activities when a later page fails', async () => {
+    let calendarRequests = 0
+    const fetchMock = setupFetch(() => {
+      calendarRequests++
+      return calendarRequests === 1
+        ? jsonResponse(calendarResponse([activity('one', 'First activity')], 'protected-cursor', true))
+        : jsonResponse({ title: 'Unavailable' }, 503)
+    })
+    render(<CalendarPage onOpenActivity={vi.fn()} onCreateActivity={vi.fn()} />)
+
+    expect(await screen.findByText('1 activities loaded. More activities are available.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Load more activities' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Calendar request failed (503).')
+    expect(screen.getByRole('button', { name: 'First activity' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Load more activities' })).toBeEnabled()
+    const urls = fetchMock.mock.calls.map(([input]) => String(input)).filter(url => url.startsWith('/api/v1/calendar/activities?'))
+    expect(new URL(urls[1], 'http://localhost').searchParams.get('cursor')).toBe('protected-cursor')
+  })
+
+  it('discards a late response after the visible range changes', async () => {
+    let releaseFirst: ((response: Response) => void) | undefined
+    let calendarRequests = 0
+    setupFetch(() => {
+      calendarRequests++
+      if (calendarRequests === 1) return new Promise<Response>(resolve => { releaseFirst = resolve })
+      return jsonResponse(calendarResponse([activity('fresh', 'Fresh activity')]))
+    })
+    render(<CalendarPage onOpenActivity={vi.fn()} onCreateActivity={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next calendar range' }))
+    expect(await screen.findByRole('button', { name: 'Fresh activity' })).toBeInTheDocument()
+    releaseFirst?.(jsonResponse(calendarResponse([activity('stale', 'Stale activity')])))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Stale activity' })).not.toBeInTheDocument())
+  })
+
+  it('starts with the accessible agenda view on a narrow screen', async () => {
+    vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: true }))
+    setupFetch(() => jsonResponse(calendarResponse([])))
+    render(<CalendarPage onOpenActivity={vi.fn()} onCreateActivity={vi.fn()} />)
+
+    expect(await screen.findByTestId('calendar-mock')).toHaveAttribute('data-initial-view', 'listWeek')
+    expect(screen.getByRole('group', { name: 'Calendar view' })).toContainElement(screen.getByRole('button', { name: 'Agenda' }))
+  })
+
+  it('shows date-only Commitment cards by default and lets the user hide and restore them', async () => {
+    const fetchMock = setupFetch(
+      () => jsonResponse(calendarResponse([])),
+      () => jsonResponse(calendarResponse([commitment('deadline-1', 'Send the commercial offer', '2026-03-29')])),
+    )
+    render(<CalendarPage onOpenActivity={vi.fn()} onCreateActivity={vi.fn()} />)
+
+    const commitmentCard = await screen.findByRole('button', { name: 'Send the commercial offer' })
+    expect(commitmentCard).toHaveAttribute('data-all-day', 'true')
+    const toggle = screen.getByRole('checkbox', { name: 'Show Commitments' })
+    expect(toggle).toBeChecked()
+    const commitmentRequests = () => fetchMock.mock.calls.filter(([input]) => String(input).startsWith('/api/v1/calendar/commitments?'))
+    const query = new URL(commitmentRequests()[0][0] as string, 'http://localhost').searchParams
+    expect(query.get('fromDate')).toBe(toLocalDateSeed(new Date('2026-03-28T23:00:00Z')))
+    expect(query.get('toDate')).toBe(toLocalDateSeed(new Date('2026-03-29T22:00:00Z')))
+
+    fireEvent.click(toggle)
+    expect(screen.queryByRole('button', { name: 'Send the commercial offer' })).not.toBeInTheDocument()
+    expect(commitmentRequests()).toHaveLength(1)
+
+    fireEvent.click(toggle)
+    expect(await screen.findByRole('button', { name: 'Send the commercial offer' })).toBeInTheDocument()
+    expect(commitmentRequests()).toHaveLength(2)
+  })
+
+  it('shows an expanded preview on hover and a dismissible preview after a mobile long press', async () => {
+    setupFetch(
+      () => jsonResponse(calendarResponse([])),
+      () => jsonResponse(calendarResponse([commitment('deadline-2', 'Prepare the order', '2026-03-29')])),
+    )
+    render(<CalendarPage onOpenActivity={vi.fn()} onCreateActivity={vi.fn()} />)
+
+    const card = await screen.findByRole('group', { name: 'Commitment: Prepare the order' })
+    vi.useFakeTimers()
+    fireEvent.focus(card)
+    expect(screen.getByRole('tooltip', { name: 'Commitment details' })).toBeInTheDocument()
+    fireEvent.blur(card)
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    fireEvent.mouseEnter(card)
+    expect(screen.getByRole('tooltip', { name: 'Commitment details' })).toHaveTextContent('DELIVERABLE · OPEN')
+    fireEvent.mouseLeave(card)
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(screen.queryByRole('tooltip', { name: 'Commitment details' })).not.toBeInTheDocument()
+
+    fireEvent.touchStart(card, { touches: [{ identifier: 1, target: card, clientX: 20, clientY: 20 }] })
+    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    expect(screen.getByRole('dialog', { name: 'Commitment details' })).toHaveTextContent('Assigned to: Calendar Owner')
+    fireEvent.touchEnd(card, { changedTouches: [{ identifier: 1, target: card, clientX: 20, clientY: 20 }], touches: [] })
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare the order' }))
+    expect(screen.getByRole('dialog', { name: 'Commitment details' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Close event preview' }))
+    expect(screen.queryByRole('dialog', { name: 'Commitment details' })).not.toBeInTheDocument()
+    vi.useRealTimers()
+  })
+})

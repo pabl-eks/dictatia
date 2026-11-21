@@ -1,5 +1,7 @@
 namespace Dictatia.Api.Activities.Domain;
 
+using Dictatia.Api.Shared.Domain;
+
 public enum ActivityType
 {
     VISIT,
@@ -45,11 +47,13 @@ public sealed class Activity
         Guid? userId,
         Guid? integrationId,
         Guid? id = null,
-        ActivityCreationOrigin creationOrigin = ActivityCreationOrigin.STANDARD)
+        ActivityCreationOrigin creationOrigin = ActivityCreationOrigin.STANDARD,
+        Wgs84CoordinatePair? coordinates = null)
     {
         Id = id ?? Guid.NewGuid();
         CustomerId = RequireIdentifier(customerId, nameof(customerId));
         SetValues(title, type, status, startsAtUtc, endsAtUtc, notes, summary, location, responsibleUserId);
+        SetCoordinates(coordinates);
         var createdAt = ToUtc(nowUtc, nameof(nowUtc));
         CreatedAtUtc = UpdatedAtUtc = createdAt;
         CreationOrigin = RequireCreationOrigin(creationOrigin);
@@ -89,6 +93,8 @@ public sealed class Activity
     public string? Notes { get; private set; }
     public string? Summary { get; private set; }
     public string? Location { get; private set; }
+    public decimal? Latitude { get; private set; }
+    public decimal? Longitude { get; private set; }
     public Guid? ResponsibleUserId { get; private set; }
     public DateTime CreatedAtUtc { get; private set; }
     public DateTime UpdatedAtUtc { get; private set; }
@@ -120,6 +126,26 @@ public sealed class Activity
         UpdatedByUserId = userId;
         UpdatedByIntegrationId = integrationId;
         ConcurrencyToken = Guid.NewGuid();
+    }
+
+    public void ApplyUpdate(
+        string title,
+        ActivityType type,
+        ActivityStatus status,
+        DateTime startsAtUtc,
+        DateTime? endsAtUtc,
+        string? notes,
+        string? summary,
+        string? location,
+        Guid? responsibleUserId,
+        DateTime nowUtc,
+        Guid? userId,
+        Guid? integrationId,
+        Wgs84CoordinatePair? coordinates)
+    {
+        ApplyUpdate(title, type, status, startsAtUtc, endsAtUtc, notes, summary, location,
+            responsibleUserId, nowUtc, userId, integrationId);
+        SetCoordinates(coordinates);
     }
 
     public void ApplyUpdate(
@@ -202,5 +228,11 @@ public sealed class Activity
     {
         if ((userId is null) == (integrationId is null))
             throw new ArgumentException("Exactly one actor is required.", parameterName);
+    }
+
+    private void SetCoordinates(Wgs84CoordinatePair? coordinates)
+    {
+        Latitude = coordinates?.Latitude;
+        Longitude = coordinates?.Longitude;
     }
 }

@@ -9,6 +9,9 @@ using Dictatia.Api.Commitments.Api;
 using Dictatia.Api.Recordings.Api;
 using Dictatia.Api.AIProcessing.Api;
 using Dictatia.Api.AIProcessing.Application;
+using Dictatia.Api.Calendar.Api;
+using Dictatia.Api.Maps.Api;
+using Dictatia.Api.Maps.Infrastructure;
 using Microsoft.OpenApi;
 using Microsoft.AspNetCore.HttpOverrides;
 using System.Globalization;
@@ -192,6 +195,8 @@ builder.Services.AddOpenApi("v1", options =>
                                            path.StartsWith("/api/v1/private-notes", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/ai/activity-summary", StringComparison.Ordinal) ||
                                            path.StartsWith("/api/v1/assistant/queries", StringComparison.Ordinal) ||
+                                           path.StartsWith("/api/v1/calendar", StringComparison.Ordinal) ||
+                                           path.StartsWith("/api/v1/maps", StringComparison.Ordinal) ||
                                            path == "/api/v1/users/active" ||
                                            path == "/api/v1/reference/countries";
                 var customerDelete = path == "/api/v1/customers/{customerId}" && operation.OperationId == "deleteCustomer";
@@ -1353,12 +1358,69 @@ builder.Services.AddOpenApi("v1", options =>
             AddParameter(customerList, "withoutGroup", ParameterLocation.Query, false, JsonSchemaType.Boolean);
         }
 
+        if (FindOperation(document, "listCalendarActivities") is { } calendarList)
+        {
+            AddParameter(calendarList, "fromUtc", ParameterLocation.Query, true, JsonSchemaType.String, "date-time");
+            AddParameter(calendarList, "toUtc", ParameterLocation.Query, true, JsonSchemaType.String, "date-time");
+            AddParameter(calendarList, "customerId", ParameterLocation.Query, false, JsonSchemaType.String, "uuid");
+            AddParameter(calendarList, "type", ParameterLocation.Query, false, JsonSchemaType.String);
+            AddParameter(calendarList, "status", ParameterLocation.Query, false, JsonSchemaType.String);
+            AddParameter(calendarList, "responsibleUserId", ParameterLocation.Query, false, JsonSchemaType.String, "uuid");
+            AddParameter(calendarList, "limit", ParameterLocation.Query, false, JsonSchemaType.Integer, minimum: 1, maximum: 100, defaultValue: 100);
+            AddParameter(calendarList, "cursor", ParameterLocation.Query, false, JsonSchemaType.String, maxLength: 2048);
+            AddNoStoreHeader(calendarList, "200");
+        }
+
+        if (FindOperation(document, "listMapCustomers") is { } mapCustomers)
+        {
+            AddParameter(mapCustomers, "west", ParameterLocation.Query, true, JsonSchemaType.Number, "double", -180, 180);
+            AddParameter(mapCustomers, "south", ParameterLocation.Query, true, JsonSchemaType.Number, "double", -90, 90);
+            AddParameter(mapCustomers, "east", ParameterLocation.Query, true, JsonSchemaType.Number, "double", -180, 180);
+            AddParameter(mapCustomers, "north", ParameterLocation.Query, true, JsonSchemaType.Number, "double", -90, 90);
+            AddParameter(mapCustomers, "customerId", ParameterLocation.Query, false, JsonSchemaType.String, "uuid");
+            AddParameter(mapCustomers, "commercialGroupId", ParameterLocation.Query, false, JsonSchemaType.String, "uuid");
+            AddParameter(mapCustomers, "isActive", ParameterLocation.Query, false, JsonSchemaType.Boolean);
+            AddParameter(mapCustomers, "limit", ParameterLocation.Query, false, JsonSchemaType.Integer, minimum: 1, maximum: 200, defaultValue: 100);
+            AddParameter(mapCustomers, "cursor", ParameterLocation.Query, false, JsonSchemaType.String, maxLength: 2048);
+            AddNoStoreHeader(mapCustomers, "200");
+        }
+
+        if (FindOperation(document, "getMapCustomerExtent") is { } mapCustomerExtent)
+        {
+            AddParameter(mapCustomerExtent, "customerId", ParameterLocation.Query, false, JsonSchemaType.String, "uuid");
+            AddParameter(mapCustomerExtent, "commercialGroupId", ParameterLocation.Query, false, JsonSchemaType.String, "uuid");
+            AddParameter(mapCustomerExtent, "isActive", ParameterLocation.Query, false, JsonSchemaType.Boolean);
+            AddNoStoreHeader(mapCustomerExtent, "200");
+        }
+
+        if (FindOperation(document, "suggestCustomerAddresses") is { } addressSuggestions)
+            AddNoStoreHeader(addressSuggestions, "200");
+
+        if (FindOperation(document, "listMapVisits") is { } mapVisits)
+        {
+            AddParameter(mapVisits, "west", ParameterLocation.Query, true, JsonSchemaType.Number, "double", -180, 180);
+            AddParameter(mapVisits, "south", ParameterLocation.Query, true, JsonSchemaType.Number, "double", -90, 90);
+            AddParameter(mapVisits, "east", ParameterLocation.Query, true, JsonSchemaType.Number, "double", -180, 180);
+            AddParameter(mapVisits, "north", ParameterLocation.Query, true, JsonSchemaType.Number, "double", -90, 90);
+            AddParameter(mapVisits, "fromUtc", ParameterLocation.Query, true, JsonSchemaType.String, "date-time");
+            AddParameter(mapVisits, "toUtc", ParameterLocation.Query, true, JsonSchemaType.String, "date-time");
+            AddParameter(mapVisits, "customerId", ParameterLocation.Query, false, JsonSchemaType.String, "uuid");
+            AddParameter(mapVisits, "commercialGroupId", ParameterLocation.Query, false, JsonSchemaType.String, "uuid");
+            AddParameter(mapVisits, "responsibleUserId", ParameterLocation.Query, false, JsonSchemaType.String, "uuid");
+            AddParameter(mapVisits, "status", ParameterLocation.Query, false, JsonSchemaType.String);
+            AddParameter(mapVisits, "limit", ParameterLocation.Query, false, JsonSchemaType.Integer, minimum: 1, maximum: 200, defaultValue: 100);
+            AddParameter(mapVisits, "cursor", ParameterLocation.Query, false, JsonSchemaType.String, maxLength: 2048);
+            AddNoStoreHeader(mapVisits, "200");
+        }
+
         return Task.CompletedTask;
     });
 });
 builder.Services.AddHealthChecks()
     .AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"]);
 builder.Services.AddDictatiaIdentity(builder.Configuration, builder.Environment);
+builder.Services.AddCalendarModule();
+builder.Services.AddMapsModule();
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     // Forwarded headers are ignored by default. They become effective only
@@ -1476,6 +1538,8 @@ app.MapPrivateNoteEndpoints();
 app.MapAiJobEndpoints();
 app.MapAiProposalEndpoints();
 app.MapAssistantQueryEndpoints();
+app.MapCalendarEndpoints();
+app.MapMapEndpoints();
 
 if (app.Environment.IsEnvironment("Testing"))
 {

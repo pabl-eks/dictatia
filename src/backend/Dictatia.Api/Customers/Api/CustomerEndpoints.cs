@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -29,6 +30,13 @@ public static class CustomerEndpoints
         customers.MapGet("duplicate-check", DuplicateCheck).WithName("checkCustomerDuplicates")
             .Produces<IReadOnlyList<DuplicateCandidateResponse>>().ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden)
             .ProducesProblem(StatusCodes.Status422UnprocessableEntity).ProducesProblem(StatusCodes.Status429TooManyRequests);
+        customers.MapPost("address-suggestions", SuggestAddress).WithName("suggestCustomerAddresses")
+            .Accepts<AddressSuggestionRequest>("application/json").Produces<AddressSuggestionListResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status413PayloadTooLarge)
+            .ProducesProblem(StatusCodes.Status415UnsupportedMediaType).ProducesProblem(StatusCodes.Status422UnprocessableEntity)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests).ProducesProblem(StatusCodes.Status502BadGateway)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
         customers.MapPost("", Create).WithName("createCustomer")
             .Accepts<CreateCustomerRequest>("application/json").Produces<CustomerResponse>(StatusCodes.Status201Created).Produces<CustomerResponse>(StatusCodes.Status200OK)
             .ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden)
@@ -88,6 +96,71 @@ public static class CustomerEndpoints
         return Results.Ok(result.Select(item => new DuplicateCandidateResponse(item.Id, item.LegalName, item.TradeName, item.TaxIdentifier, item.TaxCountryCode, item.IsActive, item.Relevance)).ToArray());
     }
 
+    private static async Task<IResult> SuggestAddress(
+        HttpContext context,
+        IAntiforgery antiforgery,
+        AuthenticationService authentication,
+        AuthRateLimiter rateLimiter,
+        IAddressSuggestionProvider provider,
+        CancellationToken cancellationToken)
+    {
+        var actor = await AuthorizeAsync(context, authentication, write: true, cancellationToken);
+        if (actor is null) return Results.Empty;
+        if (actor.Kind == "user" && !await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
+        if (!context.Request.HasJsonContentType())
+            return await Problem(context, StatusCodes.Status415UnsupportedMediaType, "Unsupported Media Type", "unsupported_media_type");
+
+        var body = await ReadBodyAsync(context, cancellationToken, maximumBytes: 4_096);
+        if (body is null) return Results.Empty;
+
+        AddressSuggestionRequest? request;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            request = document.RootElement.Deserialize<AddressSuggestionRequest>(JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return await Problem(context, StatusCodes.Status400BadRequest, "Bad Request", "invalid_json");
+        }
+        if (request is null) return await Problem(context, StatusCodes.Status400BadRequest, "Bad Request", "invalid_json");
+
+        var text = string.Join(' ', (request.Text ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        var countryCode = request.CountryCode?.Trim().ToUpperInvariant() ?? string.Empty;
+        var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        if (text.Length is < 3 or > 200) errors["text"] = ["text must contain between 3 and 200 characters."];
+        if (countryCode.Length != 2 || !CountryCatalog.IsKnown(countryCode))
+            errors["countryCode"] = ["countryCode must be a supported ISO alpha-2 code."];
+        if (errors.Count > 0) return await Validation(context, errors);
+
+        var identity = $"{actor.Kind}:{actor.Id:N}";
+        var remoteIp = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var rateLimit = rateLimiter.TryConsumeAddressSuggestions(remoteIp, identity);
+        if (!rateLimit.Allowed)
+        {
+            context.Response.Headers.RetryAfter = rateLimit.RetryAfterSeconds.ToString(CultureInfo.InvariantCulture);
+            return await Problem(context, StatusCodes.Status429TooManyRequests, "Too Many Requests", "rate_limited");
+        }
+
+        var result = await provider.SuggestAsync(new AddressSuggestionLookup(text, countryCode), cancellationToken);
+        if (result.Status is AddressSuggestionStatus.NotConfigured or AddressSuggestionStatus.ProviderUnavailable)
+            return await Problem(context, StatusCodes.Status503ServiceUnavailable, "Address Suggestions Unavailable", "address_suggestions_unavailable");
+        if (result.Status == AddressSuggestionStatus.InvalidProviderResponse)
+            return await Problem(context, StatusCodes.Status502BadGateway, "Address Provider Error", "address_provider_error");
+
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Ok(new AddressSuggestionListResponse(result.Items.Select(item => new AddressSuggestionResponse(
+            item.FormattedAddress,
+            item.AddressLine1,
+            item.AddressLine2,
+            null,
+            item.PostalCode,
+            item.Locality,
+            item.Province,
+            item.CountryCode,
+            new CoordinatesResponse(item.Latitude, item.Longitude))).ToArray()));
+    }
+
     private static async Task<IResult> Create(HttpContext context, IAntiforgery antiforgery, AuthenticationService authentication, CustomerService service, ICustomerActorDisplayResolver actorDisplayResolver, CancellationToken cancellationToken)
     {
         var actor = await AuthorizeAsync(context, authentication, true, cancellationToken);
@@ -105,7 +178,7 @@ public static class CustomerEndpoints
         catch (JsonException) { return await Problem(context, StatusCodes.Status400BadRequest, "Bad Request", "invalid_json"); }
         if (request is null) return await Problem(context, StatusCodes.Status400BadRequest, "Bad Request", "invalid_json");
         var command = new CreateCustomerCommand(request.LegalName, request.TradeName, request.TaxIdentifier, request.TaxCountryCode, request.Email, request.Phone, request.Website, request.Notes, request.CommercialGroupId,
-            request.Addresses?.Select(address => new CreateAddressCommand(address.Label, address.AddressLine1, address.AddressLine2, address.AddressLine3, address.PostalCode, address.Locality, address.Province, address.CountryCode, address.IsPrimary)).ToArray());
+            request.Addresses?.Select(address => new CreateAddressCommand(address.Label, address.AddressLine1, address.AddressLine2, address.AddressLine3, address.PostalCode, address.Locality, address.Province, address.CountryCode, address.IsPrimary, address.Coordinates?.Latitude, address.Coordinates?.Longitude)).ToArray());
         var result = await service.CreateAsync(command, actor, key, CanonicalJson.Fingerprint(document), cancellationToken);
         if (result.Errors.Count > 0) return await Validation(context, result.Errors);
         if (result.ConflictCode is not null) return await Problem(context, StatusCodes.Status409Conflict, "Customer Conflict", result.ConflictCode);
@@ -182,7 +255,7 @@ public static class CustomerEndpoints
             try { request = document.RootElement.Deserialize<CreateCustomerAddressRequest>(JsonOptions); }
             catch (JsonException) { return await Problem(context, StatusCodes.Status400BadRequest, "Bad Request", "invalid_json"); }
             if (request is null) return await Problem(context, StatusCodes.Status400BadRequest, "Bad Request", "invalid_json");
-            var result = await service.CreateAddressAsync(customerId, new CreateAddressCommand(request.Label, request.AddressLine1, request.AddressLine2, request.AddressLine3, request.PostalCode, request.Locality, request.Province, request.CountryCode, request.IsPrimary), actor, context.Request.Headers.IfMatch.ToString(), key, CanonicalJson.Fingerprint(document), cancellationToken);
+            var result = await service.CreateAddressAsync(customerId, new CreateAddressCommand(request.Label, request.AddressLine1, request.AddressLine2, request.AddressLine3, request.PostalCode, request.Locality, request.Province, request.CountryCode, request.IsPrimary, request.Coordinates?.Latitude, request.Coordinates?.Longitude), actor, context.Request.Headers.IfMatch.ToString(), key, CanonicalJson.Fingerprint(document), cancellationToken);
             if (result.Errors.Count > 0) return await Validation(context, result.Errors);
             if (result.ConflictCode is "not_found") return await Problem(context, StatusCodes.Status404NotFound, "Not Found", result.ConflictCode);
             if (result.ConflictCode is "precondition_required") return await Problem(context, StatusCodes.Status428PreconditionRequired, "Precondition Required", result.ConflictCode);
@@ -330,11 +403,11 @@ public static class CustomerEndpoints
     private static async Task<IResult> Validation(HttpContext context, Dictionary<string, string[]> errors) { await ProblemDetailsResponse.WriteValidationAsync(context, errors); return Results.Empty; }
     private static async Task<IResult> Problem(HttpContext context, int status, string title, string code) { await ProblemDetailsResponse.WriteAsync(context, status, title, code); return Results.Empty; }
 
-    private static async Task<byte[]?> ReadBodyAsync(HttpContext context, CancellationToken cancellationToken)
+    private static async Task<byte[]?> ReadBodyAsync(HttpContext context, CancellationToken cancellationToken, int maximumBytes = MaxBodyBytes)
     {
-        if (context.Request.ContentLength > MaxBodyBytes) { await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large"); return null; }
+        if (context.Request.ContentLength > maximumBytes) { await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large"); return null; }
         await using var stream = new MemoryStream(); var buffer = new byte[8192]; var total = 0; int read;
-        while ((read = await context.Request.Body.ReadAsync(buffer, cancellationToken)) > 0) { total += read; if (total > MaxBodyBytes) { await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large"); return null; } await stream.WriteAsync(buffer.AsMemory(0, read), cancellationToken); }
+        while ((read = await context.Request.Body.ReadAsync(buffer, cancellationToken)) > 0) { total += read; if (total > maximumBytes) { await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "payload_too_large"); return null; } await stream.WriteAsync(buffer.AsMemory(0, read), cancellationToken); }
         return stream.ToArray();
     }
 
@@ -342,7 +415,9 @@ public static class CustomerEndpoints
     { try { await antiforgery.ValidateRequestAsync(context); return true; } catch (AntiforgeryValidationException) { await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status403Forbidden, "CSRF Validation Failed", "csrf_validation_failed"); return false; } }
 
     private static CustomerResponse ToResponse(Customer customer, CustomerActorDisplay display) => new(customer.Id, customer.LegalName, customer.TradeName, customer.TaxIdentifier, customer.TaxCountryCode, customer.Email, customer.Phone, customer.Website, customer.Notes, customer.IsActive, customer.CommercialGroupId, customer.CreatedAtUtc, customer.UpdatedAtUtc, customer.CreatedByUserId, customer.CreatedByIntegrationId, customer.UpdatedByUserId, customer.UpdatedByIntegrationId, display.CreatedByUserDisplayName, display.CreatedByIntegrationName, display.UpdatedByUserDisplayName, display.UpdatedByIntegrationName, customer.Addresses.OrderBy(address => address.Id).Select(ToResponse).ToArray());
-    private static CustomerAddressResponse ToResponse(CustomerAddress address) => new(address.Id, address.CustomerId, address.Label, address.AddressLine1, address.AddressLine2, address.AddressLine3, address.PostalCode, address.Locality, address.Province, address.CountryCode, address.IsPrimary, address.CreatedAtUtc, address.UpdatedAtUtc, address.CreatedByUserId, address.CreatedByIntegrationId, address.UpdatedByUserId, address.UpdatedByIntegrationId);
+    private static CustomerAddressResponse ToResponse(CustomerAddress address) => new(address.Id, address.CustomerId, address.Label, address.AddressLine1, address.AddressLine2, address.AddressLine3, address.PostalCode, address.Locality, address.Province, address.CountryCode, address.IsPrimary,
+        address.Latitude is { } latitude && address.Longitude is { } longitude ? new CoordinatesResponse(latitude, longitude) : null,
+        address.CreatedAtUtc, address.UpdatedAtUtc, address.CreatedByUserId, address.CreatedByIntegrationId, address.UpdatedByUserId, address.UpdatedByIntegrationId);
 }
 
 public static class ETagUtility

@@ -366,15 +366,21 @@ databases may be recreated and no production backfill, compatibility window or
 historical filename recovery was required.
 
 ### M5. Map and calendar
-- Map customers with valid coordinates, cluster if necessary; allow filtering visits by date and opening the activity/customer card.
+- The Customer map plots only the explicitly primary address when it has valid coordinates; secondary locations remain available in address management. Fit the initial Customer-map view to the server-calculated bounds for the matching primary addresses and active filters.
+- Customer address forms may request Geoapify suggestions from partial street/locality text. The API server sends only that text and the country code to Geoapify; the user must select a candidate before it fills address fields and coordinates. Saving remains an explicit Customer-address operation, and manual entry remains available when Geoapify is unavailable or unconfigured. Geoapify credentials are server-only and suggestions are rate-limited, uncached and never logged.
+- Allow filtering visits by date and opening the activity/customer card.
 - Missing coordinates must not prevent customer creation; provide manual location correction.
-- Calendar has month/week/day or equivalent, shows past/future activities, permits creating/updating planned visits and uses local timezone correctly.
+- Calendar has month/week/day or equivalent, shows past/future Activities and due-date Commitments, permits creating/updating planned visits and uses local timezone correctly. Commitments are optional all-day events controlled by a visibility toggle; date-only due dates remain local calendar dates, and undated Commitments are omitted.
+- Calendar event cards have expanded mouse-hover/keyboard-focus previews and a dismissible mobile long-press preview; previews are read-only and never write CRM data.
 - External calendar sync is **not** required in MVP.
 
-### M6. Deployment and operability
-- Documented Docker Compose installation with API, web and PostgreSQL; worker is optional until background processing demands a separate process.
-- Persistent volumes for DB and audio; health endpoint, database migrations, config examples, backup/restore guidance.
-- Local development via documented commands; no production secrets in examples.
+### M6. MVP-015 localization, demo data and release readiness
+MVP-015 is one increment with an internal delivery order. Complete localization and demo-data work before deployment and release operations.
+- Provide complete English and Castilian Spanish translations with an accessible language selector on authentication/onboarding and authenticated application screens. Persist a user's preference, localize transactional emails for the recipient, and format dates/numbers for the selected locale without changing UTC/timezone or API semantics. Translate interface/system messages only; do not translate stored CRM text, transcripts or AI output.
+- After the first Owner/Admin initializes the workspace, permit an explicit Admin choice to load an optional, versioned, entirely fictional demo dataset. It contains 10 Customers with primary map addresses and 100 Activities: two of each Activity type per Customer, one historical `COMPLETED` and one past-start `PLANNED` overdue item. Loading is atomic, one-time and idempotent; it is refused for a non-empty workspace. Skipping leaves the workspace unchanged. Do not seed during startup or migrations.
+- Then complete the documented Docker Compose deployment with API, web and PostgreSQL; the worker is optional until background processing demands a separate process.
+- Verify persistent volumes for DB and audio; health endpoint, database migrations, config examples, backup/restore guidance, reverse proxy/HTTPS, controlled Swagger, integration credential walkthrough, fictional end-to-end flows, mobile/accessibility and AI-outage fallback.
+- Local development is documented through reproducible commands; no production secrets appear in examples.
 
 ### MVP release acceptance
 - A user can create a customer, dictate or upload a visit note, correct the extracted fields and save a complete activity.
@@ -384,6 +390,8 @@ historical filename recovery was required.
 - All activities appear in customer timeline and calendar; geocoded activities/customers appear on map.
 - Automated integration tests prove shared access between active Members and denial of inactive, anonymous, insufficient-permission and Member-to-Admin operations.
 - Failure of AI provider leaves manual CRUD operational.
+- The user can switch the application between English and Spanish, and the selected language is retained across sessions; transactional emails use the recipient's preferred language.
+- On a fresh workspace, the Admin may explicitly load 10 fictional Customers and 100 correctly dated Activities once; retry/concurrency does not create duplicates and an existing CRM is not modified.
 - CI runs unit, integration, architecture-boundary and frontend smoke tests; critical security checks pass.
 - End-to-end demo uses fictional customer data and no live personal data.
 
@@ -451,7 +459,7 @@ and cleanup mechanism. Contact and customer foreign keys follow their approved
 restrictive deletion rules.
 
 ### API outline (indicative)
-Current `/api/v1` resources include Customers, Contacts, Commercial Groups, Activities, Commitments and Private Notes with audio clips. AI jobs, proposals/confirmation, structured queries, dashboard, calendar and map are planned surfaces whose exact paths must be reviewed in OpenAPI before their implementation. Document request/response schemas, paging, authorization and problem details incrementally; do not present planned paths as runtime operations.
+Current `/api/v1` resources include Customers, Contacts, Commercial Groups, Activities, Commitments and Private Notes with audio clips. Calendar Activity and due-date Commitment read operations and Map read operations are documented in the current OpenAPI contract. Other planned surfaces such as AI jobs, proposals/confirmation, structured queries and dashboard must have their paths reviewed in OpenAPI before implementation. Document request/response schemas, paging, authorization and problem details incrementally; do not present planned paths as runtime operations.
 
 ## 7. Security, privacy and AI threat model
 - Align with OWASP Top 10 (web), OWASP API Security Top 10 and ASVS as verification checklist; use OWASP LLM Top 10 for AI-specific risks. Review against current published versions during implementation.

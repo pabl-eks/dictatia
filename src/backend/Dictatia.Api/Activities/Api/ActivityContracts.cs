@@ -12,6 +12,7 @@ public sealed record CreateActivityRequest(
     string? Notes,
     string? Summary,
     string? Location,
+    ActivityCoordinatesRequest? Coordinates,
     Guid? ResponsibleUserId,
     IReadOnlyList<Guid>? ContactIds);
 
@@ -27,6 +28,7 @@ public sealed record Activity(
     string? Notes,
     string? Summary,
     string? Location,
+    ActivityCoordinatesResponse? Coordinates,
     Guid? ResponsibleUserId,
     string? ResponsibleUserDisplayName,
     IReadOnlyList<Guid> ContactIds,
@@ -47,8 +49,16 @@ public sealed record ActivityMergePatch(
     string? Notes,
     string? Summary,
     string? Location,
+    ActivityCoordinatesRequest? Coordinates,
     Guid? ResponsibleUserId,
     IReadOnlyList<Guid>? ContactIds);
+
+public sealed record ActivityCoordinatesRequest
+{
+    public required decimal Latitude { get; init; }
+    public required decimal Longitude { get; init; }
+}
+public sealed record ActivityCoordinatesResponse(decimal Latitude, decimal Longitude);
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum ActivitySection

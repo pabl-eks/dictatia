@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+import { serverStateCache } from './serverStateCache'
 
 function mockLoginFlow(loginResponse: Response) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
@@ -104,6 +105,7 @@ describe('App', () => {
   })
 
   it('opens the authenticated Home dashboard at the root route for a workspace Member', async () => {
+    serverStateCache.clear()
     const calls: string[] = []
     window.history.replaceState({}, '', '/')
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
@@ -126,7 +128,7 @@ describe('App', () => {
     expect(screen.getByRole('button', { name: 'Home' })).toHaveClass('active')
     expect(screen.getByRole('button', { name: 'Home' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('navigation', { name: 'CRM shortcuts' })).toBeInTheDocument()
-    expect(calls.filter(path => path.startsWith('/api/v1/ai-proposals')).length).toBe(1)
+    await waitFor(() => expect(calls.filter(path => path.startsWith('/api/v1/ai-proposals')).length).toBe(1))
     expect(calls.some(path => path.includes('/api/v1/private-notes') || path.startsWith('/api/v1/ai-jobs'))).toBe(false)
   })
   it('renders the login fields in a vertical form', async () => {
@@ -653,7 +655,7 @@ describe('App', () => {
     expect((request.headers as Record<string, string>)['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/i)
     expect(JSON.parse(request.body as string)).toEqual(expect.objectContaining({
       legalName: 'Created Customer', tradeName: 'Created', email: 'created@example.com',
-      addresses: [{ label: 'Head office', addressLine1: 'Main street', addressLine2: null, addressLine3: null, locality: 'Madrid', province: null, postalCode: null, countryCode: null, isPrimary: true }],
+      addresses: [{ label: 'Head office', addressLine1: 'Main street', addressLine2: null, addressLine3: null, locality: 'Madrid', province: null, postalCode: null, countryCode: null, isPrimary: true, coordinates: null }],
     }))
   })
 
@@ -777,6 +779,12 @@ describe('App', () => {
     fireEvent.change(within(addressForm).getByLabelText('Label *'), { target: { value: 'Office' } })
     fireEvent.change(within(addressForm).getByLabelText('Address line 1 *'), { target: { value: 'Second street' } })
     fireEvent.change(within(addressForm).getByLabelText('City'), { target: { value: 'Barcelona' } })
+    await waitFor(() => expect(within(addressForm).getByLabelText('Latitude')).toBeInTheDocument())
+    fireEvent.change(within(addressForm).getByLabelText('Latitude'), { target: { value: '41.3879' } })
+    await act(async () => { fireEvent.submit(addressForm); await Promise.resolve(); await Promise.resolve() })
+    expect(screen.getAllByRole('alert').some(alert => alert.textContent?.includes('Enter both valid latitude and longitude'))).toBe(true)
+    expect(fetchMock.mock.calls.filter(([input, request]) => String(input) === `/api/v1/customers/${customerId}/addresses` && request?.method === 'POST')).toHaveLength(0)
+    fireEvent.change(within(addressForm).getByLabelText('Longitude'), { target: { value: '2.1699' } })
     await act(async () => { fireEvent.submit(addressForm); await Promise.resolve(); await Promise.resolve() })
 
     await waitFor(() => expect(screen.getByText('Second street')).toBeInTheDocument())
@@ -792,7 +800,7 @@ describe('App', () => {
     expect(request.credentials).toBe('include')
     expect(request.headers).toEqual(expect.objectContaining({ 'Content-Type': 'application/json', 'X-CSRF-TOKEN': 'csrf-address', 'If-Match': '"address-etag-1"' }))
     expect((request.headers as Record<string, string>)['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/i)
-    expect(JSON.parse(request.body as string)).toEqual({ label: 'Office', addressLine1: 'Second street', addressLine2: null, addressLine3: null, locality: 'Barcelona', province: null, postalCode: null, countryCode: null, isPrimary: false })
+    expect(JSON.parse(request.body as string)).toEqual({ label: 'Office', addressLine1: 'Second street', addressLine2: null, addressLine3: null, locality: 'Barcelona', province: null, postalCode: null, countryCode: null, isPrimary: false, coordinates: { latitude: 41.3879, longitude: 2.1699 } })
   })
 
   it('cancels address creation without writing and keeps rejected drafts open', async () => {
@@ -904,8 +912,8 @@ describe('App', () => {
     expect(addressPayloads.map(item => item.path)).toEqual([`/api/v1/customers/${customerId}/addresses`, `/api/v1/customers/${customerId}/addresses`])
     expect(addressPayloads.map(item => item.request.headers && (item.request.headers as Record<string, string>)['If-Match'])).toEqual(['"multi-etag-1"', '"multi-etag-2"'])
     expect(addressPayloads.map(item => item.body)).toEqual([
-      { label: 'Warehouse', addressLine1: 'Second street', addressLine2: null, addressLine3: null, locality: 'Barcelona', province: null, postalCode: null, countryCode: null, isPrimary: false },
-      { label: 'Branch', addressLine1: 'Third street', addressLine2: null, addressLine3: null, locality: 'Valencia', province: null, postalCode: null, countryCode: null, isPrimary: false },
+      { label: 'Warehouse', addressLine1: 'Second street', addressLine2: null, addressLine3: null, locality: 'Barcelona', province: null, postalCode: null, countryCode: null, isPrimary: false, coordinates: null },
+      { label: 'Branch', addressLine1: 'Third street', addressLine2: null, addressLine3: null, locality: 'Valencia', province: null, postalCode: null, countryCode: null, isPrimary: false, coordinates: null },
     ])
     expect(new Set(addressPayloads.map(item => (item.request.headers as Record<string, string>)['Idempotency-Key']).filter(Boolean)).size).toBe(2)
     expect(fetchMock.mock.calls.filter(([input, request]) => String(input) === `/api/v1/customers/${customerId}` && (!request || request.method === undefined))).toHaveLength(3)
@@ -1075,7 +1083,7 @@ describe('App', () => {
     expect(patchCall).toBeDefined()
     const request = patchCall?.[1] as RequestInit
     expect(request.headers).toEqual({ 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': 'csrf-edit', 'If-Match': '"edit-etag-1"' })
-    expect(JSON.parse(request.body as string)).toEqual({ label: 'Warehouse updated', addressLine1: 'Updated street', addressLine2: 'Suite 5', addressLine3: 'Building C', locality: 'Girona', province: 'Girona', postalCode: '17001', countryCode: 'FR', isPrimary: false })
+    expect(JSON.parse(request.body as string)).toEqual({ label: 'Warehouse updated', addressLine1: 'Updated street', addressLine2: 'Suite 5', addressLine3: 'Building C', locality: 'Girona', province: 'Girona', postalCode: '17001', countryCode: 'FR', isPrimary: false, coordinates: null })
 
     const thirdAddressCard = screen.getByText('Third street').closest('li')!
     await within(thirdAddressCard).getByRole('button', { name: 'Edit address' }).click()

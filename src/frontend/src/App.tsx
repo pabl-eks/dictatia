@@ -1,6 +1,9 @@
-import { Fragment, FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, FormEvent, KeyboardEvent, ReactNode, Suspense, lazy, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { NavigationIcon, type NavigationIconName } from './icons'
 import { ActivityTimelinePage } from './Activities'
+import { activityCreationPath, activityDetailPath, parseActivityRoute } from './activityNavigation'
+import { resolveMapTileConfiguration } from './mapTileConfiguration'
+import { AddressAutocomplete, type AddressSuggestion } from './AddressAutocomplete'
 import { CommitmentsWorkspace } from './CommitmentsWorkspace'
 import { HomeDashboard } from './HomeDashboard'
 import { AssistantQueryPanel } from './AssistantQueryPanel'
@@ -9,6 +12,11 @@ import { ConfirmationDialog, type ConfirmationDialogConfig } from './Confirmatio
 import { EntityFormDialog } from './EntityFormDialog'
 import { SearchableSelect } from './SearchableSelect'
 import { cacheContextKey, isAccessFailure, queryKey, serverStateCache, ServerQueryError } from './serverStateCache'
+import type { CoordinatePair } from './CoordinateEditor'
+
+const CalendarPage = lazy(() => import('./Calendar/CalendarPage').then(module => ({ default: module.CalendarPage })))
+const MapWorkspace = lazy(() => import('./MapWorkspace').then(module => ({ default: module.MapWorkspace })))
+const CoordinateEditor = lazy(() => import('./CoordinateEditor').then(module => ({ default: module.CoordinateEditor })))
 
 type Screen = 'checking' | 'unavailable' | 'bootstrap' | 'login' | 'invite-request' | 'invite-accept' | 'password-recovery-request' | 'password-recovery-confirm' | 'change-password' | 'authenticated'
 type User = { id: string; email: string; displayName: string; role: 'ADMIN' | 'MEMBER' }
@@ -23,7 +31,7 @@ type IntegrationSecretResponse = { integration: Integration; credential: Integra
 type PagedResponse<T> = { items: T[]; page: number; pageSize: number; totalCount: number }
 type CommercialGroup = { id: string; name: string; description: string | null }
 type Customer = { id: string; legalName: string; tradeName: string | null; taxIdentifier: string | null; taxCountryCode: string; commercialGroupId: string | null; email: string | null; phone: string | null; website: string | null; notes: string | null; isActive: boolean; addresses: CustomerAddress[] }
-type CustomerAddress = { id: string; customerId: string; label: string | null; addressLine1: string | null; addressLine2: string | null; addressLine3: string | null; postalCode: string | null; locality: string | null; province: string | null; countryCode: string; isPrimary: boolean }
+type CustomerAddress = { id: string; customerId: string; label: string | null; addressLine1: string | null; addressLine2: string | null; addressLine3: string | null; postalCode: string | null; locality: string | null; province: string | null; countryCode: string; isPrimary: boolean; coordinates?: CoordinatePair | null }
 type Contact = { id: string; customerId: string; name: string; role: string | null; email: string | null; phone: string | null; createdAtUtc: string; updatedAtUtc: string; createdByUserId: string | null; createdByIntegrationId: string | null; updatedByUserId: string | null; updatedByIntegrationId: string | null }
 type CustomerListItem = Pick<Customer, 'id' | 'legalName' | 'tradeName' | 'taxIdentifier' | 'taxCountryCode' | 'commercialGroupId' | 'email' | 'phone' | 'isActive'> & { updatedAtUtc: string }
 type AdminSection = 'users' | 'invitations' | 'integrations'
@@ -79,6 +87,14 @@ function isCommercialGroupsPath(path: string) {
 
 function isActivitiesPath(path: string) {
   return getPathWithoutQuery(path) === '/activities'
+}
+
+function isCalendarPath(path: string) {
+  return getPathWithoutQuery(path) === '/calendar'
+}
+
+function isMapsPath(path: string) {
+  return getPathWithoutQuery(path) === '/maps'
 }
 
 function isCommitmentsPath(path: string) {
@@ -477,7 +493,7 @@ export default function App() {
       return
     }
     if (path === '/' && window.location.pathname !== '/') return
-    if (path !== '/' && (!isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && !isPrivateNotesPath(locationPath) && adminSectionFromPath(locationPath) === null)) {
+    if (path !== '/' && (!isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCalendarPath(locationPath) && !isMapsPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && !isPrivateNotesPath(locationPath) && adminSectionFromPath(locationPath) === null)) {
       navigate(defaultPathForUser(), true)
     }
   }, [locationPath, navigate, screen, user])
@@ -856,6 +872,8 @@ export default function App() {
     if (screen === 'change-password') return <ChangePasswordForm onSubmit={submitPasswordChange} error={error} onBack={() => setScreen('authenticated')} />
 
     const adminSection = adminSectionFromPath(locationPath) ?? 'invitations'
+    const activityRoute = parseActivityRoute(locationPath.split('?')[1] ?? '')
+    const mapTiles = resolveMapTileConfiguration(import.meta.env.VITE_MAP_TILE_URL, import.meta.env.VITE_MAP_TILE_ATTRIBUTION)
     const navigationBlocked = creationLock || addressEditing || commercialGroupOperationPending || activityOperationPending || commitmentOperationPending || privateNoteOperationPending
     const navigationBlockedReason = activityOperationPending
       ? ACTIVITY_EDITING_REASON
@@ -867,12 +885,14 @@ export default function App() {
       {message && <p role="status" className="feedback success-feedback">{message}</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{navigationWarning && <p role="status" className="feedback warning-feedback">{navigationWarning}</p>}
       {isHomePath(locationPath) && <HomeDashboard readProblem={readProblem} navigate={guardedNavigate} assistantSlot={<AssistantQueryPanel />} />}
       {isCustomerPath(locationPath) && <CustomerArea locationPath={locationPath} navigate={guardedNavigate} forceNavigate={navigate} readProblem={readProblem} role={user!.role} creationLock={creationLock} activityOperationPending={activityOperationPending} commitmentEditing={commitmentEditing} commitmentOperationPending={commitmentOperationPending} onAddressEditingChange={setAddressEditing} onGeneralEditingChange={setGeneralEditing} onActivityEditingChange={setActivityEditing} onActivityOperationPendingChange={setActivityOperationPending} onCommitmentEditingChange={setCommitmentEditing} onCommitmentOperationPendingChange={setCommitmentOperationPending} onCreationLockChange={setCreationLockImmediate} currentUserId={user!.id} />}
-      {isActivitiesPath(locationPath) && <ActivityTimelinePage scope="global" groupId={new URLSearchParams(locationPath.split('?')[1] ?? '').get('commercialGroupId') ?? undefined} currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setActivityEditing} onOperationPendingChange={setActivityOperationPending} onCreationLockChange={setCreationLockImmediate} />}
+      {isActivitiesPath(locationPath) && <ActivityTimelinePage scope="global" groupId={new URLSearchParams(locationPath.split('?')[1] ?? '').get('commercialGroupId') ?? undefined} customerFilterId={activityRoute.customerFilterId} directActivity={activityRoute.activity} creationSeed={activityRoute.creation} navigationError={activityRoute.error} currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setActivityEditing} onOperationPendingChange={setActivityOperationPending} onCreationLockChange={setCreationLockImmediate} />}
+      {isCalendarPath(locationPath) && <Suspense fallback={<p role="status">Loading Calendar…</p>}><CalendarPage onOpenActivity={(customerId, activityId) => { guardedNavigate(activityDetailPath(customerId, activityId)) }} onCreateActivity={(localDate, localTime, startsAtUtc) => { guardedNavigate(activityCreationPath(localDate, localTime, startsAtUtc)) }} /></Suspense>}
+      {isMapsPath(locationPath) && <Suspense fallback={<p role="status">Loading Map…</p>}>{mapTiles.problem && <p role="status" className="feedback warning-feedback">{mapTiles.problem}</p>}<MapWorkspace tileLayerUrl={mapTiles.tileLayerUrl} tileAttribution={mapTiles.tileAttribution} onOpenActivity={(customerId, activityId) => { guardedNavigate(activityDetailPath(customerId, activityId)) }} onOpenCustomer={customerId => { guardedNavigate('/customers/' + encodeURIComponent(customerId)) }} /></Suspense>}
       {isCommitmentsPath(locationPath) && <CommitmentsWorkspace currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setCommitmentEditing} onOperationPendingChange={setCommitmentOperationPending} navigate={guardedNavigate} />}
       {isCommercialGroupsPath(locationPath) && <CommercialGroupsPage currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setCommercialGroupEditing} onOperationPendingChange={setCommercialGroupOperationPending} navigate={guardedNavigate} onCreationLockChange={setCreationLockImmediate} />}
       {isPrivateNotesPath(locationPath) && <PrivateNotesPage currentUserId={user!.id} readProblem={readProblem} onEditingChange={setPrivateNoteEditing} onOperationPendingChange={setPrivateNoteOperationPending} onCreationLockChange={setCreationLockImmediate} />}
       {user?.role === 'ADMIN' && adminSectionFromPath(locationPath) !== null && <AdminPanel section={adminSection} invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} />}
-      {!isHomePath(locationPath) && !isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && !isPrivateNotesPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>Choose a workspace area</h2><p className="page-description">Use the navigation to open Customers, Activities, Commitments, Commercial Groups or Private Notes{user?.role === 'ADMIN' ? ' or an administration page' : ''}.</p></section>}
+      {!isHomePath(locationPath) && !isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCalendarPath(locationPath) && !isMapsPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && !isPrivateNotesPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>Choose a workspace area</h2><p className="page-description">Use the navigation to open Customers, Activities, Calendar, Map, Commitments, Commercial Groups or Private Notes{user?.role === 'ADMIN' ? ' or an administration page' : ''}.</p></section>}
     </ApplicationShell>
   }
 
@@ -899,6 +919,8 @@ function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked
   const customerActive = activePath === '/customers' || activePath === '/customers/new' || activePath.startsWith('/customers/')
   const commercialGroupsActive = activePath === '/commercial-groups'
   const activitiesActive = activePath === '/activities'
+  const calendarActive = activePath === '/calendar'
+  const mapsActive = activePath === '/maps'
   const commitmentsActive = activePath === '/commitments'
   const privateNotesActive = activePath === '/private-notes'
   const adminSection = adminSectionFromPath(path)
@@ -913,6 +935,8 @@ function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked
         {navButton('Customers', '/customers', customerActive, 'users')}
         {navButton('Commercial Groups', '/commercial-groups', commercialGroupsActive, 'network')}
         {navButton('Activities', '/activities', activitiesActive, 'calendar-clock')}
+        {navButton('Calendar', '/calendar', calendarActive, 'calendar-days')}
+        {navButton('Map', '/maps', mapsActive, 'map-pin')}
         {navButton('Commitments', '/commitments', commitmentsActive, 'clipboard-check')}
         {navButton('Private Notes', '/private-notes', privateNotesActive, 'file-text')}
         {isAdmin && <>
@@ -1077,7 +1101,14 @@ function LegacyCustomerArea({ readProblem }: { readProblem: (response: Response)
 }
 */
 
-type AddressFieldValue = Partial<Pick<CustomerAddress, 'label' | 'addressLine1' | 'addressLine2' | 'addressLine3' | 'locality' | 'province' | 'postalCode' | 'countryCode' | 'isPrimary'>>
+type AddressFieldValue = Omit<Partial<Pick<CustomerAddress, 'label' | 'addressLine1' | 'addressLine2' | 'addressLine3' | 'locality' | 'province' | 'postalCode' | 'countryCode' | 'isPrimary' | 'coordinates'>>, 'countryCode'> & { countryCode?: string | null }
+
+type AddressFormDraft = AddressFieldValue & {
+  coordinates: CoordinatePair | null
+  coordinatesAreValid: boolean
+  coordinatesLatitude: string
+  coordinatesLongitude: string
+}
 
 function formText(form: FormData, name: string) {
   return String(form.get(name) ?? '').trim()
@@ -1114,7 +1145,17 @@ function readGeneralFormValues(value: FormData | Customer) {
   }
 }
 
-function readAddressForm(form: FormData) {
+function readAddressForm(form: FormData): AddressFormDraft {
+  const coordinatesLatitude = formText(form, 'coordinatesLatitude').trim()
+  const coordinatesLongitude = formText(form, 'coordinatesLongitude').trim()
+  let coordinates: CoordinatePair | null = null
+  let coordinatesAreValid = !coordinatesLatitude && !coordinatesLongitude
+  if (coordinatesLatitude && coordinatesLongitude) {
+    const latitude = Number(coordinatesLatitude)
+    const longitude = Number(coordinatesLongitude)
+    coordinatesAreValid = Number.isFinite(latitude) && Number.isFinite(longitude) && latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180
+    if (coordinatesAreValid) coordinates = { latitude: Math.round(latitude * 1_000_000) / 1_000_000, longitude: Math.round(longitude * 1_000_000) / 1_000_000 }
+  }
   return {
     label: formText(form, 'label'),
     addressLine1: formText(form, 'addressLine1'),
@@ -1124,7 +1165,26 @@ function readAddressForm(form: FormData) {
     province: formText(form, 'province') || null,
     postalCode: formText(form, 'postalCode') || null,
     countryCode: formText(form, 'countryCode') || formText(form, 'addressCountryCode') || null,
-    isPrimary: form.get('isPrimary') === 'on'
+    isPrimary: form.get('isPrimary') === 'on',
+    coordinates,
+    coordinatesAreValid,
+    coordinatesLatitude,
+    coordinatesLongitude,
+  }
+}
+
+function addressPayload(value: AddressFormDraft): AddressFieldValue {
+  return {
+    label: value.label,
+    addressLine1: value.addressLine1,
+    addressLine2: value.addressLine2,
+    addressLine3: value.addressLine3,
+    locality: value.locality,
+    province: value.province,
+    postalCode: value.postalCode,
+    countryCode: value.countryCode,
+    isPrimary: value.isPrimary,
+    coordinates: value.coordinates,
   }
 }
 
@@ -1140,22 +1200,69 @@ function addressFormSnapshot(value: FormData | CustomerAddress) {
     postalCode: value.postalCode?.trim() || null,
     countryCode: value.countryCode?.trim() || null,
     isPrimary: value.isPrimary,
+    coordinates: value.coordinates ?? null,
+    coordinatesAreValid: true,
+    coordinatesLatitude: value.coordinates ? String(value.coordinates.latitude) : '',
+    coordinatesLongitude: value.coordinates ? String(value.coordinates.longitude) : '',
   }
 }
 
-function AddressFields({ value, countries, countryFieldName = 'countryCode', requiredFields = true, autoFocusFirstField = false }: { value?: AddressFieldValue; countries: { code: string; name: string }[]; countryFieldName?: string; requiredFields?: boolean; autoFocusFirstField?: boolean }) {
+function AddressFields({ value, countries, countryFieldName = 'countryCode', requiredFields = true, autoFocusFirstField = false, getCsrfToken, onProgrammaticChange }: { value?: AddressFieldValue; countries: { code: string; name: string }[]; countryFieldName?: string; requiredFields?: boolean; autoFocusFirstField?: boolean; getCsrfToken: () => Promise<string>; onProgrammaticChange?: () => void }) {
   const primaryId = useId()
+  const autocompleteId = `address-${primaryId.replaceAll(':', '')}`
+  const [addressLine1, setAddressLine1] = useState(value?.addressLine1 ?? '')
+  const [addressLine2, setAddressLine2] = useState(value?.addressLine2 ?? '')
+  const [addressLine3, setAddressLine3] = useState(value?.addressLine3 ?? '')
+  const [locality, setLocality] = useState(value?.locality ?? '')
+  const [province, setProvince] = useState(value?.province ?? '')
+  const [postalCode, setPostalCode] = useState(value?.postalCode ?? '')
+  const [countryCode, setCountryCode] = useState(value?.countryCode ?? '')
+  const [coordinates, setCoordinates] = useState<CoordinatePair | null>(value?.coordinates ?? null)
+  const [programmaticChangeVersion, setProgrammaticChangeVersion] = useState(0)
+  const notifiedChangeVersion = useRef(0)
+  const mapTiles = resolveMapTileConfiguration(import.meta.env.VITE_MAP_TILE_URL, import.meta.env.VITE_MAP_TILE_ATTRIBUTION)
+
+  useEffect(() => {
+    setAddressLine1(value?.addressLine1 ?? '')
+    setAddressLine2(value?.addressLine2 ?? '')
+    setAddressLine3(value?.addressLine3 ?? '')
+    setLocality(value?.locality ?? '')
+    setProvince(value?.province ?? '')
+    setPostalCode(value?.postalCode ?? '')
+    setCountryCode(value?.countryCode ?? '')
+    setCoordinates(value?.coordinates ?? null)
+  }, [value?.addressLine1, value?.addressLine2, value?.addressLine3, value?.locality, value?.province, value?.postalCode, value?.countryCode, value?.coordinates?.latitude, value?.coordinates?.longitude])
+
+  useEffect(() => {
+    if (programmaticChangeVersion <= notifiedChangeVersion.current) return
+    notifiedChangeVersion.current = programmaticChangeVersion
+    onProgrammaticChange?.()
+  }, [programmaticChangeVersion, onProgrammaticChange])
+
+  const applySuggestion = (suggestion: AddressSuggestion) => {
+    setAddressLine1(suggestion.addressLine1)
+    setAddressLine2(suggestion.addressLine2 ?? '')
+    setAddressLine3(suggestion.addressLine3 ?? '')
+    setLocality(suggestion.locality ?? '')
+    setProvince(suggestion.province ?? '')
+    setPostalCode(suggestion.postalCode ?? '')
+    setCountryCode(suggestion.countryCode)
+    setCoordinates(suggestion.coordinates)
+    setProgrammaticChangeVersion(version => version + 1)
+  }
 
   return <div className="form-grid">
     <label>Label *<input name="label" required={requiredFields} maxLength={80} defaultValue={value?.label ?? ''} autoFocus={autoFocusFirstField} data-dialog-autofocus={autoFocusFirstField ? true : undefined} /></label>
-    <label>Address line 1 *<input name="addressLine1" required={requiredFields} maxLength={200} defaultValue={value?.addressLine1 ?? ''} /></label>
-    <label>Address line 2<input name="addressLine2" maxLength={200} defaultValue={value?.addressLine2 ?? ''} /></label>
-    <label>Address line 3<input name="addressLine3" maxLength={200} defaultValue={value?.addressLine3 ?? ''} /></label>
-    <label>City<input name="locality" maxLength={120} defaultValue={value?.locality ?? ''} /></label>
-    <label>Province<input name="province" maxLength={120} defaultValue={value?.province ?? ''} /></label>
-    <label>Postal code<input name="postalCode" maxLength={32} pattern="[A-Za-z0-9 -]*" defaultValue={value?.postalCode ?? ''} /></label>
-    <label>Country<select name={countryFieldName} defaultValue={value?.countryCode ?? ''}><option value="">Select a country (optional)</option>{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label>
+    <AddressAutocomplete value={addressLine1} locality={locality} countryCode={countryCode || 'ES'} required={requiredFields} idPrefix={autocompleteId} getCsrfToken={getCsrfToken}
+      onTextChange={next => { setAddressLine1(next); if (coordinates) setCoordinates(null) }} onSelect={applySuggestion} />
+    <label>Address line 2<input name="addressLine2" maxLength={200} value={addressLine2} onChange={event => setAddressLine2(event.target.value)} /></label>
+    <label>Address line 3<input name="addressLine3" maxLength={200} value={addressLine3} onChange={event => setAddressLine3(event.target.value)} /></label>
+    <label>City<input name="locality" maxLength={120} value={locality} onChange={event => { setLocality(event.target.value); if (coordinates) setCoordinates(null) }} /></label>
+    <label>Province<input name="province" maxLength={120} value={province} onChange={event => setProvince(event.target.value)} /></label>
+    <label>Postal code<input name="postalCode" maxLength={32} pattern="[A-Za-z0-9 -]*" value={postalCode} onChange={event => setPostalCode(event.target.value)} /></label>
+    <label>Country<select name={countryFieldName} value={countryCode} onChange={event => { setCountryCode(event.target.value); if (coordinates) setCoordinates(null) }}><option value="">Select a country (optional)</option>{countries.map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label>
     <label className="checkbox-label" htmlFor={primaryId}><input id={primaryId} name="isPrimary" type="checkbox" defaultChecked={value?.isPrimary ?? false} /> Primary</label>
+    <div className="address-coordinate-editor"><Suspense fallback={<p role="status">Loading coordinate editor…</p>}><CoordinateEditor value={coordinates} onChange={setCoordinates} tileLayerUrl={mapTiles.tileLayerUrl} tileAttribution={mapTiles.tileAttribution} idPrefix={`address-coordinates-${primaryId}`} /></Suspense></div>
   </div>
 }
 
@@ -1181,10 +1288,11 @@ function AddressReadOnlyCard({ address, countryName, onEdit, onDelete, disabled 
   </li>
 }
 
-function AddressEditCard({ address, countries, onSubmit, onCancel, onDelete, onDirtyChange, isSubmitting, returnFocus }: { address: CustomerAddress; countries: { code: string; name: string }[]; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onCancel: (returnFocus?: HTMLElement | null) => void; onDelete: () => void; onDirtyChange: (form: HTMLFormElement) => void; isSubmitting: boolean; returnFocus?: HTMLElement | null }) {
+function AddressEditCard({ address, countries, onSubmit, onCancel, onDelete, onDirtyChange, isSubmitting, returnFocus, getCsrfToken }: { address: CustomerAddress; countries: { code: string; name: string }[]; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onCancel: (returnFocus?: HTMLElement | null) => void; onDelete: () => void; onDirtyChange: (form: HTMLFormElement) => void; isSubmitting: boolean; returnFocus?: HTMLElement | null; getCsrfToken: () => Promise<string> }) {
+  const formRef = useRef<HTMLFormElement>(null)
   return <EntityFormDialog open size="md" title="Edit address" description="Update the address without changing its customer." isSubmitting={isSubmitting} returnFocus={returnFocus} onRequestClose={onCancel}>
-    <form className="address-edit-form" aria-busy={isSubmitting} onSubmit={onSubmit} onChange={event => onDirtyChange(event.currentTarget)}>
-      <AddressFields value={address} countries={countries} autoFocusFirstField />
+    <form ref={formRef} className="address-edit-form" aria-busy={isSubmitting} onSubmit={onSubmit} onChange={event => onDirtyChange(event.currentTarget)}>
+      <AddressFields value={address} countries={countries} autoFocusFirstField getCsrfToken={getCsrfToken} onProgrammaticChange={() => { if (formRef.current) onDirtyChange(formRef.current) }} />
       <div className="record-actions address-actions"><button type="submit" disabled={isSubmitting}>{isSubmitting ? 'Saving address…' : 'Save address'}</button><button type="button" className="secondary-button" disabled={isSubmitting} onClick={event => onCancel(event.currentTarget)}>Cancel</button><button type="button" className="danger-action" disabled title={ADDRESS_EDITING_REASON} aria-describedby={ADDRESS_EDITING_HELP_ID} onClick={onDelete}>Delete address</button></div>
     </form>
   </EntityFormDialog>
@@ -1565,11 +1673,11 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     return () => { groupCatalogRequestId.current += 1 }
   }, [cacheContext, isList, isCreate, isDetail, groupCatalogReload])
 
-  const csrf = async () => {
+  const csrf = useCallback(async () => {
     const response = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
     if (!response.ok) throw new Error('Unable to obtain a CSRF token.')
     return (await response.json() as { token: string }).token
-  }
+  }, [])
 
   const customerListKey = () => queryKey(cacheContext, 'customers:list', { page, pageSize: 25, q: query.trim(), locality: locality.trim(), countryCode, isActive: activeFilter, groupId: groupFilter, sort, direction: 'asc' })
 
@@ -1830,13 +1938,15 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       const legalName = String(form.get('legalName') ?? '')
       const tradeName = String(form.get('tradeName') ?? '').trim() || null
       if (!await confirmPossibleDuplicate(legalName, tradeName, undefined, formElement.querySelector<HTMLButtonElement>('button[type="submit"]'))) return
-      const address = readAddressForm(form)
-      const hasAddressData = Boolean(address.label || address.addressLine1 || address.addressLine2 || address.addressLine3 || address.locality || address.province || address.postalCode || address.countryCode)
+      const addressDraft = readAddressForm(form)
+      if (!addressDraft.coordinatesAreValid) { setError('Enter both valid latitude and longitude values, or clear both fields.'); return }
+      const address = addressPayload(addressDraft)
+      const hasAddressData = Boolean(address.label || address.addressLine1 || address.addressLine2 || address.addressLine3 || address.locality || address.province || address.postalCode || address.countryCode || address.coordinates)
       if (hasAddressData && (!address.label || !address.addressLine1)) { setError('Label and address line 1 are required for the initial address.'); return }
       const commercialGroupId = formText(form, 'commercialGroupId') || null
       const selectionError = groupSelectionError(commercialGroupId)
       if (selectionError) { setError(selectionError); return }
-      const payload: Record<string, unknown> = { legalName, tradeName, taxIdentifier: form.get('taxIdentifier') || null, taxCountryCode: form.get('taxCountryCode') || 'ES', email: form.get('email') || null, phone: form.get('phone') || null, website: form.get('website') || null, notes: form.get('notes') || null, addresses: hasAddressData ? [{ label: address.label, addressLine1: address.addressLine1, addressLine2: address.addressLine2, addressLine3: address.addressLine3, locality: address.locality, province: address.province, postalCode: address.postalCode, countryCode: address.countryCode, isPrimary: address.isPrimary }] : [] }
+      const payload: Record<string, unknown> = { legalName, tradeName, taxIdentifier: form.get('taxIdentifier') || null, taxCountryCode: form.get('taxCountryCode') || 'ES', email: form.get('email') || null, phone: form.get('phone') || null, website: form.get('website') || null, notes: form.get('notes') || null, addresses: hasAddressData ? [{ label: address.label, addressLine1: address.addressLine1, addressLine2: address.addressLine2, addressLine3: address.addressLine3, locality: address.locality, province: address.province, postalCode: address.postalCode, countryCode: address.countryCode, isPrimary: address.isPrimary, coordinates: address.coordinates }] : [] }
       if (commercialGroupId) payload.commercialGroupId = commercialGroupId
       const response = await fetch('/api/v1/customers', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await csrf(), 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(payload) })
       if (!response.ok) { setError(await readProblem(response)); return }
@@ -1903,7 +2013,9 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     addressCreateInFlight.current = true
     setAddressSubmitting(true)
     const formElement = event.currentTarget
-    const form = new FormData(formElement); const address = readAddressForm(form); setError(null)
+    const form = new FormData(formElement); const addressDraft = readAddressForm(form); setError(null)
+    if (!addressDraft.coordinatesAreValid) { setError('Enter both valid latitude and longitude values, or clear both fields.'); addressCreateInFlight.current = false; setAddressSubmitting(false); return }
+    const address = addressPayload(addressDraft)
     if (!address.label || !address.addressLine1) { setError('Label and address line 1 are required.'); addressCreateInFlight.current = false; setAddressSubmitting(false); return }
     try {
       const csrfToken = await csrf()
@@ -1943,7 +2055,9 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     event.preventDefault(); if (addressUpdatingId || addressUpdateInFlight.current) return
     const target = currentDetail()
     if (!target || !target.customer.addresses.some(item => item.id === address.id)) return
-    const form = new FormData(event.currentTarget); const draft = readAddressForm(form); setError(null)
+    const form = new FormData(event.currentTarget); const addressDraft = readAddressForm(form); setError(null)
+    if (!addressDraft.coordinatesAreValid) { setError('Enter both valid latitude and longitude values, or clear both fields.'); return }
+    const draft = addressPayload(addressDraft)
     if (!draft.label || !draft.addressLine1) { setError('Label and address line 1 are required.'); return }
     addressUpdateInFlight.current = true
     setAddressUpdatingId(address.id)
@@ -2143,7 +2257,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       <form className="customer-form" onSubmit={createCustomer}>
          <fieldset><legend>Identity</legend><div className="form-grid"><label>Legal name<input name="legalName" required maxLength={100} data-dialog-autofocus /></label><label>Trade name<input name="tradeName" maxLength={100} /></label><label>Tax identifier<input name="taxIdentifier" maxLength={20} /></label><label>Tax country<select name="taxCountryCode" defaultValue="ES"><option value="ES">Spain (ES)</option>{countries.filter(country => country.code !== 'ES').map(country => <option key={country.code} value={country.code}>{country.name} ({country.code})</option>)}</select></label><CommercialGroupSelect groups={commercialGroups} loading={commercialGroupsLoading} error={commercialGroupsError} onRetry={retryCommercialGroups} /></div></fieldset>
         <fieldset><legend>Contact</legend><div className="form-grid"><label>Email<input name="email" type="email" /></label><label>Phone<input name="phone" /></label><label>Website<input name="website" type="url" /></label><label>Notes<textarea name="notes" maxLength={4000} /></label></div></fieldset>
-        <fieldset><legend>Initial address (optional)</legend><AddressFields countries={countries} countryFieldName="addressCountryCode" value={{ isPrimary: true }} requiredFields={false} /></fieldset>
+        <fieldset><legend>Initial address (optional)</legend><AddressFields countries={countries} countryFieldName="addressCountryCode" value={{ isPrimary: true }} requiredFields={false} getCsrfToken={csrf} /></fieldset>
          {error && <p role="alert" className="feedback error-feedback">{error}</p>}<div className="record-actions"><button type="submit" disabled={customerSubmitting}>{customerSubmitting ? 'Creating customer…' : 'Create customer'}</button><button type="button" className="secondary-button" onClick={() => { if (!customerSubmitting) { onCreationLockChange(false); forceNavigate('/customers') } }} disabled={customerSubmitting}>Cancel</button></div>
       </form>
     </EntityFormDialog>
@@ -2161,9 +2275,9 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
           <ul className="record-list">{visibleAddresses.map(address => <AddressReadOnlyCard key={address.id} address={address} countryName={countries.find(country => country.code === address.countryCode)?.name ?? address.countryCode} disabled={detailControlsBlocked} onEdit={trigger => { if (detailControlsBlocked) return; addressEditTriggerRef.current = trigger; setError(null); setAddressEditDirtyState(false); setEditingAddressId(address.id) }} onDelete={trigger => void deleteAddress(address, trigger)} />)}</ul>
        <div className="list-footer"><span>{selected.addresses.length} address{selected.addresses.length === 1 ? '' : 'es'}</span>{addressPageCount > 1 && <Pagination ariaLabel="Address pagination" page={addressesPage} pageCount={addressPageCount} disabled={detailControlsBlocked || addressSubmitting || Boolean(addressUpdatingId)} onPageChange={setAddressesPage} />}</div>
         {!addAddressOpen && <button ref={addAddressButtonRef} type="button" className="secondary-button address-create-toggle" disabled={detailControlsBlocked} title={detailControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={detailControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => { if (detailControlsBlocked) return; setError(null); setAddAddressOpen(true) }}>Add address</button>}
-        {editingAddress && <AddressEditCard address={editingAddress} countries={countries} isSubmitting={addressUpdatingId === editingAddress.id} returnFocus={addressEditTriggerRef.current} onSubmit={event => void updateAddress(editingAddress, event)} onCancel={trigger => void cancelAddressEdit(trigger)} onDirtyChange={updateAddressEditDirty} onDelete={() => void deleteAddress(editingAddress)} />}
+        {editingAddress && <AddressEditCard address={editingAddress} countries={countries} isSubmitting={addressUpdatingId === editingAddress.id} returnFocus={addressEditTriggerRef.current} getCsrfToken={csrf} onSubmit={event => void updateAddress(editingAddress, event)} onCancel={trigger => void cancelAddressEdit(trigger)} onDirtyChange={updateAddressEditDirty} onDelete={() => void deleteAddress(editingAddress)} />}
         <EntityFormDialog open={addAddressOpen} size="md" title="Create address" description={`Add an address for ${selected.legalName}.`} isSubmitting={addressSubmitting} returnFocus={addAddressButtonRef.current} onRequestClose={cancelAddAddress}>
-          <form className="customer-form address-create-form" onSubmit={addAddress}><fieldset><legend>Address details</legend><AddressFields countries={countries} autoFocusFirstField /></fieldset><div className="record-actions address-form-actions"><button type="submit" disabled={addressSubmitting}>{addressSubmitting ? 'Adding address…' : 'Add address'}</button><button type="button" className="secondary-button" onClick={cancelAddAddress} disabled={addressSubmitting}>Cancel</button></div></form>
+          <form className="customer-form address-create-form" onSubmit={addAddress}><fieldset><legend>Address details</legend><AddressFields countries={countries} autoFocusFirstField getCsrfToken={csrf} /></fieldset><div className="record-actions address-form-actions"><button type="submit" disabled={addressSubmitting}>{addressSubmitting ? 'Adding address…' : 'Add address'}</button><button type="button" className="secondary-button" onClick={cancelAddAddress} disabled={addressSubmitting}>Cancel</button></div></form>
         </EntityFormDialog>
     </section> : detailTab === 'contacts' ? <ContactsSection contacts={contacts} total={contactsTotal} page={contactsPage} query={contactsQuery} loading={contactsLoading} error={contactsError} formMode={contactFormMode} editingContact={editingContact} submitting={contactSubmitting} deleteSubmitting={contactDeleteSubmitting} onQueryChange={value => { contactsRequestId.current += 1; setContactsLoading(false); setContactsQuery(value) }} onPageChange={value => setContactsPage(value)} onStartCreate={() => { setContactsError(null); setEditingContact(null); setContactFormMode('create'); resetContactForm() }} onStartEdit={beginContactEdit} onCancel={cancelContactForm} onCreate={createContact} onUpdate={updateContact} onDelete={(contact, trigger) => void deleteContact(contact, trigger)} onDirtyChange={updateContactFormDirty} /> : detailTab === 'commitments' ? <CommitmentsWorkspace key={selected.id} currentUserId={currentUserId} role={role} readProblem={readProblem} onEditingChange={onCommitmentEditingChange} onOperationPendingChange={onCommitmentOperationPendingChange} navigate={navigate} customerContext={{ id: selected.id, label: selected.legalName }} /> : <ActivityTimelinePage key={selected.id} scope="customer" customerId={selected.id} customerName={selected.legalName} currentUserId={currentUserId} role={role} readProblem={readProblem} onEditingChange={onActivityEditingChange} onOperationPendingChange={onActivityOperationPendingChange} onCreationLockChange={onCreationLockChange} />}
     {deleteDialogOpen && <div className="customer-delete-overlay"><div className="customer-delete-dialog" role="dialog" aria-modal="true" aria-labelledby="customer-delete-title" aria-describedby="customer-delete-description"><h2 id="customer-delete-title">Delete customer?</h2><p id="customer-delete-description">This will permanently delete <strong>{selected.legalName}</strong> and its addresses. This action cannot be undone.</p>{error && <p role="alert" className="feedback error-feedback">{error}</p>}<div className="customer-delete-actions"><button type="button" className="secondary-button" onClick={() => setDeleteDialogOpen(false)} disabled={deleteSubmitting}>Cancel</button><button type="button" className="danger-action" onClick={() => void deleteCustomer()} disabled={deleteSubmitting}>{deleteSubmitting ? 'Deleting…' : 'Delete'}</button></div></div></div>}

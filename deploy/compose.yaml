@@ -23,6 +23,7 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=dictatia;Username=dictatia;Password=${DICTATIA_DB_PASSWORD:-dictatia-dev-password};GSS Encryption Mode=Disable
+      Geoapify__ApiKey: ${DICTATIA_GEOAPIFY_API_KEY:-}
       Database__ApplyMigrations: "true"
       DataProtection__KeyDirectory: /var/lib/dictatia/keys
       PrivateNotes__Audio__StoragePath: /var/lib/dictatia/private-note-audio
@@ -88,6 +89,8 @@ services:
       dockerfile: src/frontend/Dockerfile
     environment:
       VITE_API_PROXY_TARGET: http://api:8080
+      VITE_MAP_TILE_URL: ${DICTATIA_MAP_TILE_URL:-}
+      VITE_MAP_TILE_ATTRIBUTION: ${DICTATIA_MAP_TILE_ATTRIBUTION:-}
     ports:
       - "5173:5173"
     depends_on:

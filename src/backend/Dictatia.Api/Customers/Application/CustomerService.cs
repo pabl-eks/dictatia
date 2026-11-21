@@ -2,6 +2,7 @@ using System.Net.Mail;
 using Dictatia.Api.Activities.Application;
 using Dictatia.Api.Customers.Domain;
 using Dictatia.Api.Identity.Infrastructure;
+using Dictatia.Api.Shared.Domain;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using System.Text.Json.Nodes;
@@ -74,7 +75,8 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
             foreach (var address in addresses)
             {
                 var entity = new CustomerAddress(customer.Id, address.Label, address.AddressLine1, address.AddressLine2, address.AddressLine3,
-                    address.PostalCode, address.Locality, address.Province, address.CountryCode!, address.IsPrimary, now, actor.UserId, actor.IntegrationId);
+                    address.PostalCode, address.Locality, address.Province, address.CountryCode!, address.IsPrimary, now, actor.UserId, actor.IntegrationId,
+                    coordinates: address.Coordinates);
                 customer.Addresses.Add(entity);
             }
             db.Customers.Add(customer);
@@ -138,7 +140,8 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
         foreach (var address in normalized.Addresses!)
             customer.Addresses.Add(new CustomerAddress(customer.Id, address.Label, address.AddressLine1,
                 address.AddressLine2, address.AddressLine3, address.PostalCode, address.Locality,
-                address.Province, address.CountryCode!, address.IsPrimary, now, confirmingUserId, null));
+                address.Province, address.CountryCode!, address.IsPrimary, now, confirmingUserId, null,
+                coordinates: address.Coordinates));
         db.Customers.Add(customer);
         await db.SaveChangesAsync(cancellationToken);
         return (customer, []);
@@ -227,7 +230,7 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
 
         var entity = new CustomerAddress(customerId, normalized.Label, normalized.AddressLine1, normalized.AddressLine2, normalized.AddressLine3,
             normalized.PostalCode, normalized.Locality, normalized.Province, normalized.CountryCode!, normalized.IsPrimary,
-            DateTime.UtcNow, actor.UserId, actor.IntegrationId);
+            DateTime.UtcNow, actor.UserId, actor.IntegrationId, coordinates: normalized.Coordinates);
         db.CustomerAddresses.Add(entity);
         customer.Touch(DateTime.UtcNow, actor.UserId, actor.IntegrationId);
         db.CustomerCreationOperations.Add(new CustomerCreationOperation(actor.Kind, actor.Id, "address.create", idempotencyKey,
@@ -261,6 +264,8 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
         if (errors.Count > 0) return new AddressMutationResult(null, null, false, errors, null);
         var validation = ValidateAddress(values.ToCommand(), out var normalized);
         if (validation.Count > 0) return new AddressMutationResult(null, null, false, validation, null);
+        values.Latitude = normalized.Coordinates?.Latitude;
+        values.Longitude = normalized.Coordinates?.Longitude;
         if (values.EqualsCurrent(address))
         {
             await transaction.CommitAsync(cancellationToken);
@@ -276,7 +281,8 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
                 if (previousPrimaries.Length > 0) await db.SaveChangesAsync(cancellationToken);
             }
             address.ApplyUpdate(normalized.Label, normalized.AddressLine1, normalized.AddressLine2, normalized.AddressLine3, normalized.PostalCode,
-                normalized.Locality, normalized.Province, normalized.CountryCode!, normalized.IsPrimary, DateTime.UtcNow, actor.UserId, actor.IntegrationId);
+                normalized.Locality, normalized.Province, normalized.CountryCode!, normalized.IsPrimary, DateTime.UtcNow, actor.UserId, actor.IntegrationId,
+                normalized.Coordinates);
             customer.Touch(DateTime.UtcNow, actor.UserId, actor.IntegrationId);
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
@@ -410,10 +416,50 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
                 case "province": if (ReadNullableString(item.Value, out var province, errors, item.Key)) values.Province = province; break;
                 case "countryCode": if (ReadNullableString(item.Value, out var countryCode, errors, item.Key)) values.CountryCode = countryCode; break;
                 case "isPrimary": if (ReadBoolean(item.Value, out var isPrimary, errors, item.Key)) values.IsPrimary = isPrimary; break;
+                case "coordinates":
+                    if (ReadCoordinates(item.Value, out var coordinates, errors, item.Key))
+                    {
+                        values.Latitude = coordinates?.Latitude;
+                        values.Longitude = coordinates?.Longitude;
+                    }
+                    break;
                 default: errors[item.Key] = ["The field is not writable."]; break;
             }
         }
         return errors;
+    }
+
+    private static bool ReadCoordinates(JsonNode? node, out Wgs84CoordinatePair? coordinates,
+        Dictionary<string, string[]> errors, string name)
+    {
+        coordinates = null;
+        if (node is null || node.GetValueKind() == System.Text.Json.JsonValueKind.Null) return true;
+        if (node is not JsonObject pair || pair.Count != 2 ||
+            !pair.TryGetPropertyValue("latitude", out var latitudeNode) || latitudeNode is null ||
+            !pair.TryGetPropertyValue("longitude", out var longitudeNode) || longitudeNode is null)
+        {
+            errors[name] = ["Coordinates must be null or an object containing latitude and longitude numbers."];
+            return false;
+        }
+
+        try
+        {
+            var latitude = System.Text.Json.JsonSerializer.Deserialize<decimal>(latitudeNode.ToJsonString());
+            var longitude = System.Text.Json.JsonSerializer.Deserialize<decimal>(longitudeNode.ToJsonString());
+            if (!Wgs84CoordinatePair.TryCreate(latitude, longitude, out var normalized))
+            {
+                errors[name] = ["Latitude must be between -90 and 90 and longitude between -180 and 180."];
+                return false;
+            }
+
+            coordinates = normalized;
+            return true;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            errors[name] = ["Coordinates must contain finite decimal numbers."];
+            return false;
+        }
     }
 
     private static bool ReadString(JsonNode? node, out string value, Dictionary<string, string[]> errors, string name, bool required)
@@ -508,9 +554,12 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
             if (postal is not null && postal.Any(character => !(char.IsLetterOrDigit(character) || character is ' ' or '-'))) errors[$"addresses[{index}].postalCode"] = ["Postal code contains invalid characters."];
             var primary = input.IsPrimary ?? (index == 0);
             if (primary) primaryCount++;
+            Wgs84CoordinatePair? coordinates = null;
+            if (!TryNormalizeCoordinates(input.Latitude, input.Longitude, out coordinates))
+                errors[$"addresses[{index}].coordinates"] = ["Coordinates must contain a complete WGS84 pair within the valid ranges."];
             normalizedAddresses.Add(new NormalizedAddress(
                 label, addressLine1, CustomerNormalization.Optional(input.AddressLine2), CustomerNormalization.Optional(input.AddressLine3), postal,
-                CustomerNormalization.Optional(input.Locality), CustomerNormalization.Optional(input.Province), country, primary));
+                CustomerNormalization.Optional(input.Locality), CustomerNormalization.Optional(input.Province), country, primary, coordinates));
         }
         if (primaryCount > 1) errors["addresses"] = ["At most one initial address may be primary."];
         normalized = new NormalizedCustomer(legalName, tradeName, taxInput, taxCountry, normalizedTax, email, phone, website, notes, request.CommercialGroupId, normalizedAddresses);
@@ -518,7 +567,7 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
     }
 
     private sealed record NormalizedCustomer(string? LegalName, string? TradeName, string? TaxIdentifier, string? TaxCountryCode, string? NormalizedTaxIdentifier, string? Email, string? Phone, string? Website, string? Notes, Guid? CommercialGroupId, IReadOnlyList<NormalizedAddress> Addresses);
-    private sealed record NormalizedAddress(string? Label, string? AddressLine1, string? AddressLine2, string? AddressLine3, string? PostalCode, string? Locality, string? Province, string? CountryCode, bool IsPrimary);
+    private sealed record NormalizedAddress(string? Label, string? AddressLine1, string? AddressLine2, string? AddressLine3, string? PostalCode, string? Locality, string? Province, string? CountryCode, bool IsPrimary, Wgs84CoordinatePair? Coordinates);
 
     private static Dictionary<string, string[]> Validate(CustomerPatchValues values, out NormalizedCustomer normalized) =>
         Validate(new CreateCustomerCommand(values.LegalName, values.TradeName, values.TaxIdentifier, values.TaxCountryCode,
@@ -538,8 +587,20 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
             if (value is not null && value.Trim().Length > max) errors[name] = ["Value is too long."];
         var postal = CustomerNormalization.Optional(request.PostalCode);
         if (postal is not null && postal.Any(character => !(char.IsLetterOrDigit(character) || character is ' ' or '-'))) errors["postalCode"] = ["Postal code contains invalid characters."];
-        normalized = new NormalizedAddress(label, addressLine1, CustomerNormalization.Optional(request.AddressLine2), CustomerNormalization.Optional(request.AddressLine3), postal, CustomerNormalization.Optional(request.Locality), CustomerNormalization.Optional(request.Province), country, request.IsPrimary ?? false);
+        Wgs84CoordinatePair? coordinates = null;
+        if (!TryNormalizeCoordinates(request.Latitude, request.Longitude, out coordinates))
+            errors["coordinates"] = ["Coordinates must contain a complete WGS84 pair within the valid ranges."];
+        normalized = new NormalizedAddress(label, addressLine1, CustomerNormalization.Optional(request.AddressLine2), CustomerNormalization.Optional(request.AddressLine3), postal, CustomerNormalization.Optional(request.Locality), CustomerNormalization.Optional(request.Province), country, request.IsPrimary ?? false, coordinates);
         return errors;
+    }
+
+    private static bool TryNormalizeCoordinates(decimal? latitude, decimal? longitude, out Wgs84CoordinatePair? coordinates)
+    {
+        coordinates = null;
+        if (latitude is null && longitude is null) return true;
+        if (latitude is null || longitude is null || !Wgs84CoordinatePair.TryCreate(latitude.Value, longitude.Value, out var normalized)) return false;
+        coordinates = normalized;
+        return true;
     }
 
     private sealed class CustomerPatchValues(Customer customer)
@@ -576,13 +637,16 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
         public string? Province { get; set; } = address.Province;
         public string? CountryCode { get; set; } = address.CountryCode;
         public bool IsPrimary { get; set; } = address.IsPrimary;
+        public decimal? Latitude { get; set; } = address.Latitude;
+        public decimal? Longitude { get; set; } = address.Longitude;
 
-        public CreateAddressCommand ToCommand() => new(Label, AddressLine1, AddressLine2, AddressLine3, PostalCode, Locality, Province, CountryCode, IsPrimary);
+        public CreateAddressCommand ToCommand() => new(Label, AddressLine1, AddressLine2, AddressLine3, PostalCode, Locality, Province, CountryCode, IsPrimary, Latitude, Longitude);
         public bool EqualsCurrent(CustomerAddress value) => string.Equals(value.Label, CustomerNormalization.Optional(Label), StringComparison.Ordinal) &&
             string.Equals(value.AddressLine1, CustomerNormalization.Optional(AddressLine1), StringComparison.Ordinal) && string.Equals(value.AddressLine2, CustomerNormalization.Optional(AddressLine2), StringComparison.Ordinal) &&
             string.Equals(value.AddressLine3, CustomerNormalization.Optional(AddressLine3), StringComparison.Ordinal) && string.Equals(value.PostalCode, CustomerNormalization.Optional(PostalCode), StringComparison.Ordinal) &&
             string.Equals(value.Locality, CustomerNormalization.Optional(Locality), StringComparison.Ordinal) && string.Equals(value.Province, CustomerNormalization.Optional(Province), StringComparison.Ordinal) &&
-            string.Equals(value.CountryCode, (CustomerNormalization.Optional(CountryCode) ?? "ES").ToUpperInvariant(), StringComparison.Ordinal) && value.IsPrimary == IsPrimary;
+            string.Equals(value.CountryCode, (CustomerNormalization.Optional(CountryCode) ?? "ES").ToUpperInvariant(), StringComparison.Ordinal) && value.IsPrimary == IsPrimary &&
+            value.Latitude == Latitude && value.Longitude == Longitude;
     }
 }
 

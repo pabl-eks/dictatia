@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using Dictatia.Api.Shared.Domain;
 
 namespace Dictatia.Api.Customers.Domain;
 
@@ -108,7 +109,7 @@ public sealed class CustomerAddress
 
     public CustomerAddress(Guid customerId, string? label, string? addressLine1, string? addressLine2, string? addressLine3,
         string? postalCode, string? locality, string? province, string countryCode, bool isPrimary, DateTime nowUtc,
-        Guid? userId, Guid? integrationId, Guid? id = null)
+        Guid? userId, Guid? integrationId, Guid? id = null, Wgs84CoordinatePair? coordinates = null)
     {
         Id = id ?? Guid.NewGuid();
         CustomerId = customerId;
@@ -121,6 +122,7 @@ public sealed class CustomerAddress
         Province = province;
         CountryCode = countryCode;
         IsPrimary = isPrimary;
+        SetCoordinates(coordinates);
         CreatedAtUtc = UpdatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         CreatedByUserId = UpdatedByUserId = userId;
         CreatedByIntegrationId = UpdatedByIntegrationId = integrationId;
@@ -137,6 +139,8 @@ public sealed class CustomerAddress
     public string? Province { get; private set; }
     public string CountryCode { get; private set; } = "ES";
     public bool IsPrimary { get; private set; }
+    public decimal? Latitude { get; private set; }
+    public decimal? Longitude { get; private set; }
     public DateTime CreatedAtUtc { get; private set; }
     public DateTime UpdatedAtUtc { get; private set; }
     public Guid? CreatedByUserId { get; private set; }
@@ -160,6 +164,21 @@ public sealed class CustomerAddress
         UpdatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         UpdatedByUserId = userId;
         UpdatedByIntegrationId = integrationId;
+    }
+
+    public void ApplyUpdate(string? label, string? addressLine1, string? addressLine2, string? addressLine3,
+        string? postalCode, string? locality, string? province, string countryCode, bool isPrimary,
+        DateTime nowUtc, Guid? userId, Guid? integrationId, Wgs84CoordinatePair? coordinates)
+    {
+        ApplyUpdate(label, addressLine1, addressLine2, addressLine3, postalCode, locality, province,
+            countryCode, isPrimary, nowUtc, userId, integrationId);
+        SetCoordinates(coordinates);
+    }
+
+    private void SetCoordinates(Wgs84CoordinatePair? coordinates)
+    {
+        Latitude = coordinates?.Latitude;
+        Longitude = coordinates?.Longitude;
     }
 }
 

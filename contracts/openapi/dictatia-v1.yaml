@@ -53,6 +53,10 @@ tags:
     description: Shared contacts associated with customers
   - name: Activities
     description: Shared manual visits, calls and timelines
+  - name: Calendar
+    description: Bounded read-only calendar projections over shared Activities
+  - name: Maps
+    description: Bounded, read-only projections and coordinate corrections for shared Customers and Visits
   - name: Commitments
     description: Shared commitments and follow-ups
   - name: PrivateNotes
@@ -968,6 +972,8 @@ paths:
           $ref: '#/components/responses/CommercialGroupConflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationProblem'
         '429':
@@ -3116,6 +3122,446 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
+  /api/v1/calendar/activities:
+    get:
+      operationId: listCalendarActivities
+      tags: [Calendar]
+      summary: List shared Activities overlapping a bounded calendar interval
+      description: >-
+        Returns a bounded, read-only projection for all past and future
+        Activities in the UTC half-open interval [fromUtc,toUtc), including
+        PLANNED, COMPLETED and CANCELLED records. The interval must be positive
+        and no longer than 62 elapsed days. Positive-duration Activities overlap
+        when startsAtUtc is before toUtc and endsAtUtc is after fromUtc. An
+        Activity with a null or equal end is a point event and is included only
+        when its start is inside the interval. Results are ordered by
+        startsAtUtc ascending and id ascending. Cookie callers need active
+        workspace membership; Bearer callers need activities.read. The response
+        omits private notes, summaries and Contact details. This operation does
+        not create or modify records and responses are not cached.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - name: fromUtc
+          in: query
+          required: true
+          description: Inclusive lower bound with an explicit UTC offset; normalized to UTC.
+          schema:
+            type: string
+            format: date-time
+        - name: toUtc
+          in: query
+          required: true
+          description: Exclusive upper bound with an explicit UTC offset; normalized to UTC.
+          schema:
+            type: string
+            format: date-time
+        - name: customerId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: type
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ActivityType'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ActivityStatus'
+        - name: responsibleUserId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 100
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque protected cursor bound to the interval and all filters.
+          schema:
+            type: string
+            maxLength: 2048
+      responses:
+        '200':
+          description: A bounded calendar page.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarActivityList'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/calendar/commitments:
+    get:
+      operationId: listCalendarCommitments
+      tags: [Calendar]
+      summary: List shared Commitments with due dates in a bounded calendar interval
+      description: >-
+        Returns a bounded, read-only projection of Commitments whose non-null
+        dueDate falls in the local calendar-date half-open interval
+        [fromDate,toDate). The interval must be positive and no longer than 62
+        calendar days. Results are ordered by dueDate ascending and id ascending.
+        Commitments without dueDate are omitted because they cannot be placed on
+        a calendar. Cookie callers need active workspace membership; Bearer
+        callers need commitments.read. The response contains only shared
+        Commitment fields and omits private notes, recordings, AI jobs and
+        proposals. This operation does not create or modify records and responses
+        are not cached.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - name: fromDate
+          in: query
+          required: true
+          description: Inclusive lower local calendar date in ISO 8601 date format.
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          required: true
+          description: Exclusive upper local calendar date in ISO 8601 date format.
+          schema:
+            type: string
+            format: date
+        - name: customerId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/CommitmentStatus'
+        - name: assignedUserId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 100
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque protected cursor bound to the date range and all filters.
+          schema:
+            type: string
+            maxLength: 2048
+      responses:
+        '200':
+          description: A bounded calendar page of Commitments with due dates.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarCommitmentList'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/maps/customers:
+    get:
+      operationId: listMapCustomers
+      tags: [Maps]
+      summary: List located primary customer addresses inside a map viewport
+      description: >-
+        Returns a bounded page of primary CustomerAddress points whose coordinates are
+        inside the requested WGS84 viewport. West and east may cross the
+        antimeridian when west is greater than east. Tile providers receive only
+        normal tile requests from the browser; no CRM record data is sent to
+        them. Cookie callers need active membership; Bearer callers need
+        customers.read. Responses are not cached.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MapWest'
+        - $ref: '#/components/parameters/MapSouth'
+        - $ref: '#/components/parameters/MapEast'
+        - $ref: '#/components/parameters/MapNorth'
+        - name: customerId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: commercialGroupId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: isActive
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - $ref: '#/components/parameters/MapLimit'
+        - $ref: '#/components/parameters/MapCursor'
+      responses:
+        '200':
+          description: A bounded page of located customer addresses.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MapCustomerList'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/maps/customers/extent:
+    get:
+      operationId: getMapCustomerExtent
+      tags: [Maps]
+      summary: Get the bounding box of primary customer addresses
+      description: >-
+        Returns south-west and north-east bounds containing all located primary
+        CustomerAddress records matching the same customer, group, and activity
+        filters as the map layer. The bounds are aggregated server-side so the
+        client can initially fit all matching Customers without downloading an
+        unbounded record list. Cookie callers need active membership; Bearer
+        callers need customers.read. Responses are not cached.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - name: customerId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: commercialGroupId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: isActive
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: The bounding box, or null when no matching primary address has coordinates.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MapCustomerExtent'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/customers/address-suggestions:
+    post:
+      operationId: suggestCustomerAddresses
+      tags: [Customers]
+      summary: Suggest address candidates from a partial address
+      description: >-
+        Queries Geoapify for up to five address candidates using only the supplied
+        address text and country code. The address text is sent to the configured
+        external provider; do not include customer names, notes, or other CRM data.
+        No candidate is saved automatically. Cookie callers need active membership
+        and CSRF protection; Bearer callers need customers.write. Responses are
+        not cached. If Geoapify is not configured or unavailable, manual address
+        entry remains available.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddressSuggestionRequest'
+      responses:
+        '200':
+          description: Address candidates. An empty items array means no suggestions matched.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AddressSuggestionList'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/maps/visits:
+    get:
+      operationId: listMapVisits
+      tags: [Maps]
+      summary: List located Visits inside a viewport and date range
+      description: >-
+        Returns only shared VISIT Activities with stored coordinates and a
+        start instant in the half-open UTC range [fromUtc,toUtc). The range
+        must be positive and no longer than 93 elapsed days. West/east may
+        cross the antimeridian. Cookie callers need active membership; Bearer
+        callers need both activities.read and customers.read because Customer
+        labels are included. Responses are not cached. No Activity notes,
+        summaries, Contacts or private AI resources are returned.
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MapWest'
+        - $ref: '#/components/parameters/MapSouth'
+        - $ref: '#/components/parameters/MapEast'
+        - $ref: '#/components/parameters/MapNorth'
+        - name: fromUtc
+          in: query
+          required: true
+          description: Inclusive lower start-time bound with an explicit UTC offset.
+          schema:
+            type: string
+            format: date-time
+        - name: toUtc
+          in: query
+          required: true
+          description: Exclusive upper start-time bound with an explicit UTC offset.
+          schema:
+            type: string
+            format: date-time
+        - name: customerId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: commercialGroupId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: responsibleUserId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ActivityStatus'
+        - $ref: '#/components/parameters/MapLimit'
+        - $ref: '#/components/parameters/MapCursor'
+      responses:
+        '200':
+          description: A bounded page of located Visits.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MapVisitList'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /api/v1/activities:
     get:
       operationId: listActivities
@@ -3643,6 +4089,63 @@ paths:
           $ref: '#/components/responses/RateLimited'
 components:
   parameters:
+    MapWest:
+      name: west
+      in: query
+      required: true
+      description: Western WGS84 longitude bound. west greater than east denotes antimeridian crossing.
+      schema:
+        type: number
+        format: double
+        minimum: -180
+        maximum: 180
+    MapSouth:
+      name: south
+      in: query
+      required: true
+      description: Southern WGS84 latitude bound; must be less than north.
+      schema:
+        type: number
+        format: double
+        minimum: -90
+        maximum: 90
+    MapEast:
+      name: east
+      in: query
+      required: true
+      description: Eastern WGS84 longitude bound; must not equal west.
+      schema:
+        type: number
+        format: double
+        minimum: -180
+        maximum: 180
+    MapNorth:
+      name: north
+      in: query
+      required: true
+      description: Northern WGS84 latitude bound; must be greater than south.
+      schema:
+        type: number
+        format: double
+        minimum: -90
+        maximum: 90
+    MapLimit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 100
+    MapCursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque protected cursor bound to the viewport, layer and all filters.
+      schema:
+        type: string
+        maxLength: 2048
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -4362,6 +4865,18 @@ components:
             $ref: '#/components/schemas/ProblemDetails'
     PayloadTooLarge:
       description: The request body exceeds the maximum accepted size.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    BadGateway:
+      description: The configured external address provider did not return a usable response.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ServiceUnavailable:
+      description: The address suggestion provider is not configured or is temporarily unavailable.
       content:
         application/problem+json:
           schema:
@@ -6447,6 +6962,27 @@ components:
           minLength: 1
           maxLength: 2000
           description: Untrusted proposal text. It is not persisted until the user accepts it and saves the Activity normally.
+    Coordinates:
+      type: object
+      additionalProperties: false
+      required: [latitude, longitude]
+      properties:
+        latitude:
+          type: number
+          format: double
+          minimum: -90
+          maximum: 90
+          multipleOf: 0.000001
+        longitude:
+          type: number
+          format: double
+          minimum: -180
+          maximum: 180
+          multipleOf: 0.000001
+    NullableCoordinates:
+      oneOf:
+        - $ref: '#/components/schemas/Coordinates'
+        - type: 'null'
     ActivityType:
       type: string
       enum: [VISIT, CALL, EMAIL, MEETING, MESSAGE]
@@ -6471,6 +7007,7 @@ components:
         - notes
         - summary
         - location
+        - coordinates
         - responsibleUserId
         - responsibleUserDisplayName
         - contactIds
@@ -6515,6 +7052,8 @@ components:
         location:
           type: [string, 'null']
           maxLength: 500
+        coordinates:
+          $ref: '#/components/schemas/NullableCoordinates'
         responsibleUserId:
           type: [string, 'null']
           format: uuid
@@ -6585,6 +7124,8 @@ components:
         location:
           type: [string, 'null']
           maxLength: 500
+        coordinates:
+          $ref: '#/components/schemas/NullableCoordinates'
         responsibleUserId:
           type: [string, 'null']
           format: uuid
@@ -6622,6 +7163,8 @@ components:
         location:
           type: [string, 'null']
           maxLength: 500
+        coordinates:
+          $ref: '#/components/schemas/NullableCoordinates'
         responsibleUserId:
           type: [string, 'null']
           format: uuid
@@ -6632,6 +7175,92 @@ components:
           items:
             type: string
             format: uuid
+    CalendarActivityList:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor, hasMore]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/CalendarActivityItem'
+        nextCursor:
+          type: [string, 'null']
+          maxLength: 2048
+        hasMore:
+          type: boolean
+    CalendarActivityItem:
+      type: object
+      additionalProperties: false
+      required: [id, customerId, title, type, status, startsAtUtc, endsAtUtc, responsibleUserId, responsibleUserDisplayName]
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        title:
+          type: string
+          maxLength: 200
+        type:
+          $ref: '#/components/schemas/ActivityType'
+        status:
+          $ref: '#/components/schemas/ActivityStatus'
+        startsAtUtc:
+          type: string
+          format: date-time
+        endsAtUtc:
+          type: [string, 'null']
+          format: date-time
+        responsibleUserId:
+          type: [string, 'null']
+          format: uuid
+        responsibleUserDisplayName:
+          type: [string, 'null']
+    CalendarCommitmentList:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor, hasMore]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/CalendarCommitmentItem'
+        nextCursor:
+          type: [string, 'null']
+          maxLength: 2048
+        hasMore:
+          type: boolean
+    CalendarCommitmentItem:
+      type: object
+      additionalProperties: false
+      required: [id, customerId, description, category, status, dueDate, assignedUserId, assignedUserDisplayName]
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: [string, 'null']
+          format: uuid
+        description:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        category:
+          $ref: '#/components/schemas/CommitmentCategory'
+        status:
+          $ref: '#/components/schemas/CommitmentStatus'
+        dueDate:
+          type: string
+          format: date
+        assignedUserId:
+          type: string
+          format: uuid
+        assignedUserDisplayName:
+          type: [string, 'null']
     ActivityTimelineResponse:
       type: object
       additionalProperties: false
@@ -6656,6 +7285,97 @@ components:
           description: Fixed server reference for this cursor sequence.
         section:
           $ref: '#/components/schemas/ActivitySection'
+    MapCustomerList:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor, hasMore]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/MapCustomerAddressItem'
+        nextCursor:
+          type: [string, 'null']
+          maxLength: 2048
+        hasMore:
+          type: boolean
+    MapCustomerExtent:
+      type: object
+      additionalProperties: false
+      required: [bounds]
+      properties:
+        bounds:
+          oneOf:
+            - $ref: '#/components/schemas/MapCoordinateBounds'
+            - type: 'null'
+    MapCoordinateBounds:
+      type: object
+      additionalProperties: false
+      required: [southWest, northEast]
+      properties:
+        southWest:
+          $ref: '#/components/schemas/Coordinates'
+        northEast:
+          $ref: '#/components/schemas/Coordinates'
+    MapCustomerAddressItem:
+      type: object
+      additionalProperties: false
+      required: [addressId, customerId, legalName, tradeName, coordinates]
+      properties:
+        addressId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        legalName:
+          type: string
+          maxLength: 100
+        tradeName:
+          type: [string, 'null']
+          maxLength: 100
+        coordinates:
+          $ref: '#/components/schemas/Coordinates'
+    MapVisitList:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor, hasMore]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/MapVisitItem'
+        nextCursor:
+          type: [string, 'null']
+          maxLength: 2048
+        hasMore:
+          type: boolean
+    MapVisitItem:
+      type: object
+      additionalProperties: false
+      required: [activityId, customerId, customerLegalName, title, status, startsAtUtc, coordinates]
+      properties:
+        activityId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        customerLegalName:
+          type: string
+          maxLength: 100
+        title:
+          type: string
+          maxLength: 200
+        status:
+          $ref: '#/components/schemas/ActivityStatus'
+        startsAtUtc:
+          type: string
+          format: date-time
+        coordinates:
+          $ref: '#/components/schemas/Coordinates'
     ActiveUserResponse:
       type: object
       additionalProperties: false
@@ -6794,6 +7514,63 @@ components:
           maxLength: 4000
         isActive:
           type: boolean
+    AddressSuggestionRequest:
+      type: object
+      additionalProperties: false
+      required: [text, countryCode]
+      properties:
+        text:
+          type: string
+          minLength: 3
+          maxLength: 200
+          description: Partial address text only. Do not include Customer names, notes or other CRM data.
+        countryCode:
+          type: string
+          pattern: '^[A-Z]{2}$'
+          default: ES
+    AddressSuggestionList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 5
+          items:
+            $ref: '#/components/schemas/AddressSuggestion'
+    AddressSuggestion:
+      type: object
+      additionalProperties: false
+      required: [formattedAddress, addressLine1, addressLine2, addressLine3, postalCode, locality, province, countryCode, coordinates]
+      properties:
+        formattedAddress:
+          type: string
+          minLength: 1
+          maxLength: 300
+        addressLine1:
+          type: string
+          minLength: 1
+          maxLength: 200
+        addressLine2:
+          type: [string, 'null']
+          maxLength: 200
+        addressLine3:
+          type: [string, 'null']
+          maxLength: 200
+        postalCode:
+          type: [string, 'null']
+          maxLength: 32
+        locality:
+          type: [string, 'null']
+          maxLength: 120
+        province:
+          type: [string, 'null']
+          maxLength: 120
+        countryCode:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        coordinates:
+          $ref: '#/components/schemas/Coordinates'
     CustomerAddressMergePatch:
       type: object
       additionalProperties: false
@@ -6828,6 +7605,10 @@ components:
           pattern: '^[A-Z]{2}$'
         isPrimary:
           type: boolean
+        coordinates:
+          allOf:
+            - $ref: '#/components/schemas/NullableCoordinates'
+          description: Omit to preserve coordinates, null to clear the complete pair, or provide both WGS84 numbers.
     CreateCustomerRequest:
       type: object
       additionalProperties: false
@@ -6913,6 +7694,8 @@ components:
         isPrimary:
           type: boolean
           description: The first address defaults to primary when omitted; later addresses default to non-primary.
+        coordinates:
+          $ref: '#/components/schemas/NullableCoordinates'
     Customer:
       type: object
       additionalProperties: false
@@ -7012,6 +7795,7 @@ components:
         - province
         - countryCode
         - isPrimary
+        - coordinates
         - createdAtUtc
         - updatedAtUtc
         - createdByUserId
@@ -7051,6 +7835,8 @@ components:
           pattern: '^[A-Z]{2}$'
         isPrimary:
           type: boolean
+        coordinates:
+          $ref: '#/components/schemas/NullableCoordinates'
         createdAtUtc:
           type: string
           format: date-time
