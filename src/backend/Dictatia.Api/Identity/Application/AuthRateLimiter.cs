@@ -121,6 +121,10 @@ public sealed class AuthRateLimiter(IMemoryCache cache)
     public RateLimitDecision TryConsumeAiProposalConfirmation(string remoteIp, string identity) =>
         TryConsumeWindow("ai-proposal-confirm", remoteIp, identity, TimeSpan.FromMinutes(1), ipLimit: 30, identityLimit: 5);
 
+    /// <summary>Bounds paid external address lookups by authenticated identity and source IP.</summary>
+    public RateLimitDecision TryConsumeAddressSuggestions(string remoteIp, string identity) =>
+        TryConsumeWindow("customer-address-suggestions", remoteIp, identity, TechnicalWindow, ipLimit: 60, identityLimit: 20);
+
     private RateLimitDecision TryConsumeWindow(
         string operation,
         string remoteIp,

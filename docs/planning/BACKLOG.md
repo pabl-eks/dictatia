@@ -428,36 +428,39 @@ and concurrency rules.
 
 ### MVP-013 — Shared calendar
 
-- **Status:** PLANNED
-- **Value:** Planned and completed work is visible by local date.
-- **Scope:** Bounded calendar query/read model and month/week/day-equivalent UI; mutations remain in Activities.
+- **Status:** IN_REVIEW
+- **Implementation evidence:** [Parallel MVP-013/MVP-014 plan](MVP-013-014-PARALLEL-IMPLEMENTATION-PLAN.md) records the approved decisions, implementation, integrated verification and remaining manual QA.
+- **Value:** Planned and completed work and due commitments are visible by local date.
+- **Scope:** Read-only, cursor-paged Activity and due-date Commitment calendar over bounded UTC/local-date intervals; month/week/day and mobile agenda views; a default-on Commitment visibility toggle; compact event cards with hover/focus and touch long-press previews; Activity detail links and creation seeds that reuse existing Activity writes.
 - **Excludes:** External sync and privileged private endpoints.
-- **Security/tests:** Test timezone and DST boundaries, filters, range bounds, shared visibility and invalid requests.
-- **Acceptance/demo:** Activities appear on the correct local day around a DST transition and open from the calendar.
-- **Dependencies:** MVP-007 Activities and the calendar-component decision; no AI-processing dependency.
+- **Security/tests:** Active membership; independent `activities.read` and `commitments.read` scopes; minimal projections without Notes/Summary/Contacts/private AI resources; protected filter-bound cursors. Test Activity overlap boundaries, date-only Commitment bounds, undated exclusion, paging, validation, scopes, DST, previews and navigation regressions.
+- **Acceptance/demo:** Historical/future Activities and due-date Commitments appear; Commitments can be hidden and restored; dates remain all-day local calendar dates; hover/focus and mobile long-press show an expanded preview. Europe/Madrid DST instants remain distinct; exact Activity opens and date/time selection never saves automatically.
+- **Dependencies:** MVP-007 Activities. FullCalendar Standard and the timezone behavior are approved in the implementation plan; no AI-processing dependency.
 - **Commit:** `feat(calendar): add shared activity calendar`
 
 ### MVP-014 — Map and location correction
 
-- **Status:** PLANNED
+- **Status:** IN_REVIEW
+- **Implementation evidence:** [Parallel MVP-013/MVP-014 plan](MVP-013-014-PARALLEL-IMPLEMENTATION-PLAN.md) records the approved decisions, additive migration, implementation, integrated verification and remaining manual QA.
 - **Value:** Users locate customers and visits without blocking incomplete records.
-- **Scope:** Bounded map read model/API, Leaflet UI and manual coordinate correction.
-- **Excludes:** Route optimization; geocoding unless separately approved.
-- **Security/tests:** Do not disclose addresses without an approved provider policy; test invalid/missing coordinates, authorization and bounded viewport queries.
-- **Acceptance/demo:** Valid locations render and missing coordinates do not block customer creation.
-- **Dependencies:** MVP-005 Customers, MVP-007 Activities and the map-provider/privacy decision; no AI-processing dependency.
+- **Scope:** Optional WGS84 coordinate pairs on CustomerAddress and Activity, additive migration, bounded cursor-paged Customer/Visit projections, Leaflet map/list, explicit numeric/map coordinate correction through existing CRM writes, Geoapify address suggestions, primary-address Customer markers and initial fit to all filtered primary-address bounds.
+- **Excludes:** Route optimization, bulk geocoding and geocoding of Activity free-text locations.
+- **Security/tests:** Independent `customers.read` and combined Visit-read permissions, address-suggestion access requires `customers.write`, no private fields, pair/range SQL constraints, ETag/CSRF/idempotency preserved; tiles default off and receive no CRM data. Only partial address text and country code reach Geoapify through the server; provider credentials stay server-side; requests are bounded, rate-limited, uncached and unlogged. Test provider HTTP with mocks, manual fallback, authorization, primary-only markers, filtered extents, migration preservation, antimeridian, cursor binding and pair validation.
+- **Acceptance/demo:** Located primary Customer addresses and Visits appear in bounded views; selecting an address suggestion fills editable address fields and recenters its coordinate preview; initial Customer map fits all matching primary addresses. Users can save or clear address/Activity coordinates and explicitly copy only same-Customer address coordinates to an Activity draft. Unlocated records remain usable and never receive invented coordinates.
+- **Dependencies:** MVP-005 Customers and MVP-007 Activities. Leaflet, optional tile provider behavior and coordinate snapshot semantics D2–D4 are approved in the implementation plan; no AI-processing dependency.
 - **Commit:** `feat(maps): add customer and visit map`
 
 ### MVP-015 — MVP release hardening
 
 - **Status:** PLANNED
 - **Value:** A new operator can install, protect, back up and demonstrate Dictatia.
-- **Scope:** Production-oriented Compose, reverse-proxy guidance, persistent volumes, migrations, backup/restore drill, controlled Swagger, integration-credential walkthrough, fictional E2E and mobile/accessibility review across voice registration, structured queries, Home/dashboard, offline capture, calendar and map.
+- **Implementation plan:** [MVP-015 Bilingual Application, Demo Data and Release Readiness](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md).
+- **Scope and order:** One MVP-015 increment, ordered before deployment work: (1) complete English/Castilian Spanish localization with a language selector, persistent user preference and localized transactional emails; (2) an optional, explicitly confirmed, one-time demo package after first-user bootstrap containing 10 fictional Customers and 100 Activities (two per type per Customer, one completed past and one planned overdue); then (3) production-oriented Compose, reverse-proxy guidance, persistent volumes, migrations, backup/restore drill, controlled Swagger, integration-credential walkthrough, fictional E2E and mobile/accessibility review across voice registration, structured queries, Home/dashboard, offline capture, calendar and map.
 - **Excludes:** Kubernetes and mandatory external observability.
-- **Security/tests:** HTTPS/headers guidance, no public DB/storage, secret/dependency scans, request limits and safe health. Verify fresh install, migration, restore, full UI/integration-credential flows and AI-outage fallback.
-- **Acceptance/demo:** MVP acceptance criteria pass and exact commands/results are recorded.
+- **Security/tests:** Keep API codes/data locale-neutral and enforce active membership/role/CSRF; user language is not authorization. Demo seeding is Admin-only, opt-in, API-first, limited to an empty workspace, atomic, version-marked and safe under retries/concurrency. Use fictional data only, no AI/geocoding/provider calls, no public DB/storage, HTTPS/headers guidance, secret/dependency scans, request limits and safe health. Verify language completeness, seed counts/relationships, fresh install, migration, restore, full UI/integration-credential flows and AI-outage fallback.
+- **Acceptance/demo:** The user can switch the complete application between English and Spanish and retain the preference; transactional email uses the recipient language. After first-user bootstrap, an Admin can explicitly load exactly 10 fictional Customers and 100 correctly dated Activities once, while skipping leaves a clean workspace. Then MVP acceptance criteria pass and exact release commands/results are recorded.
 - **Dependencies:** Accepted MVP-009.1, MVP-010, MVP-011, MVP-012, MVP-012.1, MVP-012.2, MVP-012.3, MVP-012.4, MVP-013 and MVP-014. MVP-015 is the global MVP closure gate, not a dependency of those parallel lines.
-- **Commit:** `chore(release): harden MVP deployment and verification`
+- **Commit:** `feat(release): localize app, add demo data and verify MVP`
 
 ## V1
 

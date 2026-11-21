@@ -32,6 +32,48 @@ public sealed class OpenApiContractTests
     }
 
     [Fact]
+    public void Geoapify_suggestions_and_primary_customer_map_extent_are_documented()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var components = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]);
+        var schemas = Assert.IsType<YamlMappingNode>(components[new YamlScalarNode("schemas")]);
+
+        var suggestionsPath = Mapping(paths, "/api/v1/customers/address-suggestions");
+        var suggestions = Mapping(suggestionsPath, "post");
+        Assert.Equal("suggestCustomerAddresses", Scalar(suggestions, "operationId"));
+        var requestSchema = Mapping(
+            Mapping(Mapping(Mapping(suggestions, "requestBody"), "content"), "application/json"), "schema");
+        Assert.Equal("#/components/schemas/AddressSuggestionRequest", Scalar(requestSchema, "$ref"));
+        var requestProperties = Mapping(Mapping(schemas, "AddressSuggestionRequest"), "properties");
+        Assert.Equal("3", Scalar(Mapping(requestProperties, "text"), "minLength"));
+        Assert.Equal("200", Scalar(Mapping(requestProperties, "text"), "maxLength"));
+        Assert.Equal("^[A-Z]{2}$", Scalar(Mapping(requestProperties, "countryCode"), "pattern"));
+        Assert.Contains(Sequence(suggestions, "parameters").Children, parameter =>
+            Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/ConditionalCsrfHeader");
+        var securitySchemes = Sequence(suggestions, "security").Children
+            .Select(security => Assert.IsType<YamlMappingNode>(security))
+            .SelectMany(security => security.Children.Keys.Select(key => key.ToString()))
+            .ToArray();
+        Assert.Contains("cookieAuth", securitySchemes);
+        Assert.Contains("bearerAuth", securitySchemes);
+        var suggestionResponses = Mapping(suggestions, "responses");
+        AssertNoStoreHeader(suggestions, "200");
+        Assert.Equal("#/components/responses/ServiceUnavailable", Scalar(Mapping(suggestionResponses, "503"), "$ref"));
+        Assert.Equal("#/components/responses/BadGateway", Scalar(Mapping(suggestionResponses, "502"), "$ref"));
+
+        var extentPath = Mapping(paths, "/api/v1/maps/customers/extent");
+        var extent = Mapping(extentPath, "get");
+        Assert.Equal("getMapCustomerExtent", Scalar(extent, "operationId"));
+        var extentResponse = Mapping(Mapping(extent, "responses"), "200");
+        var extentResponseSchema = Mapping(Mapping(Mapping(extentResponse, "content"), "application/json"), "schema");
+        Assert.Equal("#/components/schemas/MapCustomerExtent", Scalar(extentResponseSchema, "$ref"));
+        AssertNoStoreHeader(extent, "200");
+        var customerMap = Mapping(paths, "/api/v1/maps/customers");
+        Assert.Contains("primary", Scalar(Mapping(customerMap, "get"), "description") ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void Mvp003_contract_defines_admin_otp_flow_without_invitation_tokens()
     {
         var document = LoadContract();

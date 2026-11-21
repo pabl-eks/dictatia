@@ -275,6 +275,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             {
                 table.HasCheckConstraint("CK_CustomerAddresses_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
                 table.HasCheckConstraint("CK_CustomerAddresses_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
+                table.HasCheckConstraint("CK_CustomerAddresses_CoordinatesPair", "((\"Latitude\" IS NULL AND \"Longitude\" IS NULL) OR (\"Latitude\" IS NOT NULL AND \"Longitude\" IS NOT NULL AND \"Latitude\" BETWEEN -90 AND 90 AND \"Longitude\" BETWEEN -180 AND 180))");
             });
             entity.HasKey(address => address.Id);
             entity.Property(address => address.Label).HasMaxLength(80);
@@ -285,11 +286,16 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.Property(address => address.Locality).HasMaxLength(120);
             entity.Property(address => address.Province).HasMaxLength(120);
             entity.Property(address => address.CountryCode).HasMaxLength(2).IsRequired();
+            entity.Property(address => address.Latitude).HasColumnType("numeric(9,6)");
+            entity.Property(address => address.Longitude).HasColumnType("numeric(9,6)");
             entity.Property(address => address.CreatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(address => address.UpdatedAtUtc).HasColumnType("timestamp with time zone");
             entity.HasIndex(address => address.CustomerId).HasDatabaseName("IX_CustomerAddresses_CustomerId");
             entity.HasIndex(address => address.CustomerId).HasDatabaseName("UX_CustomerAddresses_Primary")
                 .HasFilter("\"IsPrimary\" = TRUE").IsUnique();
+            entity.HasIndex(address => new { address.Latitude, address.Longitude })
+                .HasDatabaseName("IX_CustomerAddresses_Coordinates")
+                .HasFilter("\"Latitude\" IS NOT NULL AND \"Longitude\" IS NOT NULL");
             entity.HasOne<Customer>().WithMany(customer => customer.Addresses).HasForeignKey(address => address.CustomerId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(address => address.CreatedByUserId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(address => address.UpdatedByUserId).OnDelete(DeleteBehavior.SetNull);
@@ -391,6 +397,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
                 table.HasCheckConstraint("CK_Activities_Status", "\"Status\" IN ('PLANNED', 'COMPLETED', 'CANCELLED')");
                 table.HasCheckConstraint("CK_Activities_CreationOrigin", "\"CreationOrigin\" IN ('STANDARD', 'HUMAN_CONFIRMED_AI_PROPOSAL')");
                 table.HasCheckConstraint("CK_Activities_EndsAtAfterStart", "\"EndsAtUtc\" IS NULL OR \"EndsAtUtc\" >= \"StartsAtUtc\"");
+                table.HasCheckConstraint("CK_Activities_CoordinatesPair", "((\"Latitude\" IS NULL AND \"Longitude\" IS NULL) OR (\"Latitude\" IS NOT NULL AND \"Longitude\" IS NOT NULL AND \"Latitude\" BETWEEN -90 AND 90 AND \"Longitude\" BETWEEN -180 AND 180))");
             });
             entity.HasKey(activity => activity.Id);
             entity.Property(activity => activity.Title).HasMaxLength(200).IsRequired();
@@ -403,6 +410,8 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.Property(activity => activity.Notes).HasMaxLength(20_000);
             entity.Property(activity => activity.Summary).HasMaxLength(2_000);
             entity.Property(activity => activity.Location).HasMaxLength(500);
+            entity.Property(activity => activity.Latitude).HasColumnType("numeric(9,6)");
+            entity.Property(activity => activity.Longitude).HasColumnType("numeric(9,6)");
             entity.Property(activity => activity.CreatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(activity => activity.UpdatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(activity => activity.ConcurrencyToken).IsConcurrencyToken();
@@ -412,6 +421,9 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.HasIndex(activity => activity.StartsAtUtc).HasDatabaseName("IX_Activities_StartsAtUtc");
             entity.HasIndex(activity => new { activity.CustomerId, activity.StartsAtUtc, activity.Id })
                 .HasDatabaseName("IX_Activities_CustomerTimeline");
+            entity.HasIndex(activity => new { activity.StartsAtUtc, activity.Latitude, activity.Longitude })
+                .HasDatabaseName("IX_Activities_VisitCoordinates")
+                .HasFilter("\"Type\" = 'VISIT' AND \"Latitude\" IS NOT NULL AND \"Longitude\" IS NOT NULL");
             entity.HasOne<Customer>().WithMany().HasForeignKey(activity => activity.CustomerId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(activity => activity.ResponsibleUserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(activity => activity.CreatedByUserId).OnDelete(DeleteBehavior.SetNull);

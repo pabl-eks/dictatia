@@ -55,9 +55,15 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                     b.Property<DateTime?>("EndsAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<decimal?>("Latitude")
+                        .HasColumnType("numeric(9,6)");
+
                     b.Property<string>("Location")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
+
+                    b.Property<decimal?>("Longitude")
+                        .HasColumnType("numeric(9,6)");
 
                     b.Property<string>("Notes")
                         .HasMaxLength(20000)
@@ -121,8 +127,14 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                     b.HasIndex("CustomerId", "StartsAtUtc", "Id")
                         .HasDatabaseName("IX_Activities_CustomerTimeline");
 
+                    b.HasIndex("StartsAtUtc", "Latitude", "Longitude")
+                        .HasDatabaseName("IX_Activities_VisitCoordinates")
+                        .HasFilter("\"Type\" = 'VISIT' AND \"Latitude\" IS NOT NULL AND \"Longitude\" IS NOT NULL");
+
                     b.ToTable("Activities", "dictatia", t =>
                         {
+                            t.HasCheckConstraint("CK_Activities_CoordinatesPair", "((\"Latitude\" IS NULL AND \"Longitude\" IS NULL) OR (\"Latitude\" IS NOT NULL AND \"Longitude\" IS NOT NULL AND \"Latitude\" BETWEEN -90 AND 90 AND \"Longitude\" BETWEEN -180 AND 180))");
+
                             t.HasCheckConstraint("CK_Activities_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
 
                             t.HasCheckConstraint("CK_Activities_CreationOrigin", "\"CreationOrigin\" IN ('STANDARD', 'HUMAN_CONFIRMED_AI_PROPOSAL')");
@@ -620,9 +632,15 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .HasMaxLength(80)
                         .HasColumnType("character varying(80)");
 
+                    b.Property<decimal?>("Latitude")
+                        .HasColumnType("numeric(9,6)");
+
                     b.Property<string>("Locality")
                         .HasMaxLength(120)
                         .HasColumnType("character varying(120)");
+
+                    b.Property<decimal?>("Longitude")
+                        .HasColumnType("numeric(9,6)");
 
                     b.Property<string>("PostalCode")
                         .HasMaxLength(32)
@@ -656,8 +674,14 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
 
                     b.HasIndex("UpdatedByUserId");
 
+                    b.HasIndex("Latitude", "Longitude")
+                        .HasDatabaseName("IX_CustomerAddresses_Coordinates")
+                        .HasFilter("\"Latitude\" IS NOT NULL AND \"Longitude\" IS NOT NULL");
+
                     b.ToTable("CustomerAddresses", "dictatia", t =>
                         {
+                            t.HasCheckConstraint("CK_CustomerAddresses_CoordinatesPair", "((\"Latitude\" IS NULL AND \"Longitude\" IS NULL) OR (\"Latitude\" IS NOT NULL AND \"Longitude\" IS NOT NULL AND \"Latitude\" BETWEEN -90 AND 90 AND \"Longitude\" BETWEEN -180 AND 180))");
+
                             t.HasCheckConstraint("CK_CustomerAddresses_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
 
                             t.HasCheckConstraint("CK_CustomerAddresses_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");

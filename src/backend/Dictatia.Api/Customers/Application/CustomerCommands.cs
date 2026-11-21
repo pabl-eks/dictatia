@@ -21,4 +21,6 @@ public sealed record CreateAddressCommand(
     string? Locality,
     string? Province,
     string? CountryCode,
-    bool? IsPrimary);
+    bool? IsPrimary,
+    decimal? Latitude = null,
+    decimal? Longitude = null);

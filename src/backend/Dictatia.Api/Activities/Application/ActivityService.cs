@@ -5,6 +5,7 @@ using Dictatia.Api.Customers.Application;
 using Dictatia.Api.Customers.Domain;
 using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Identity.Infrastructure;
+using Dictatia.Api.Shared.Domain;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -69,6 +70,8 @@ public sealed class ActivityService(
     {
         var errors = ValidateValues(request.Title, request.Type, request.Status, request.StartsAtUtc, request.EndsAtUtc,
             request.Notes, request.Summary, request.Location, request.ResponsibleUserId, request.ContactIds, out var contacts);
+        var coordinateErrors = ValidateCoordinates(request.Latitude, request.Longitude, out var coordinates);
+        foreach (var error in coordinateErrors) errors[error.Key] = error.Value;
         if (errors.Count > 0) return ActivityCreateResult.Validation(errors);
 
         var fingerprint = CanonicalJson.Fingerprint(JsonSerializer.SerializeToDocument(new
@@ -81,6 +84,8 @@ public sealed class ActivityService(
             notes = request.Notes,
             summary = request.Summary,
             location = request.Location,
+            latitude = coordinates?.Latitude,
+            longitude = coordinates?.Longitude,
             responsibleUserId = request.ResponsibleUserId,
             contactIds = contacts
         }));
@@ -112,7 +117,7 @@ public sealed class ActivityService(
 
         var activity = new Activity(customerId, request.Title!, request.Type, request.Status, request.StartsAtUtc,
             request.EndsAtUtc, request.Notes, request.Summary, request.Location, request.ResponsibleUserId,
-            now, actor.UserId, actor.IntegrationId);
+            now, actor.UserId, actor.IntegrationId, coordinates: coordinates);
         db.Activities.Add(activity);
         foreach (var contactId in contacts)
             db.ActivityContacts.Add(ActivityContact.ForCustomer(activity.Id, contactId, customerId, customerId));
@@ -214,7 +219,11 @@ public sealed class ActivityService(
         if (errors.Count > 0) return ActivityMutationResult.Validation(errors);
         errors = ValidateValues(values.Title, values.Type, values.Status, values.StartsAtUtc, values.EndsAtUtc,
             values.Notes, values.Summary, values.Location, values.ResponsibleUserId, values.ContactIds, out var contacts);
+        var coordinateErrors = ValidateCoordinates(values.Latitude, values.Longitude, out var coordinates);
+        foreach (var error in coordinateErrors) errors[error.Key] = error.Value;
         if (errors.Count > 0) return ActivityMutationResult.Validation(errors);
+        values.Latitude = coordinates?.Latitude;
+        values.Longitude = coordinates?.Longitude;
         errors = await ValidateReferencesAsync(customerId, contacts, values.ResponsibleUserId, activity.ResponsibleUserId, cancellationToken);
         if (errors.Count > 0) return ActivityMutationResult.Validation(errors);
 
@@ -226,7 +235,7 @@ public sealed class ActivityService(
         }
 
         activity.ApplyUpdate(values.Title, values.Type, values.Status, values.StartsAtUtc, values.EndsAtUtc, values.Notes,
-            values.Summary, values.Location, values.ResponsibleUserId, DateTime.UtcNow, actor.UserId, actor.IntegrationId);
+            values.Summary, values.Location, values.ResponsibleUserId, DateTime.UtcNow, actor.UserId, actor.IntegrationId, coordinates);
         if (!activity.Contacts.Select(link => link.ContactId).OrderBy(id => id).SequenceEqual(contacts.OrderBy(id => id)))
         {
             db.ActivityContacts.RemoveRange(activity.Contacts);
@@ -349,6 +358,14 @@ public sealed class ActivityService(
                     case "notes": values.Notes = ReadNullable<string>(item.Value, item.Key); break;
                     case "summary": values.Summary = ReadNullable<string>(item.Value, item.Key); break;
                     case "location": values.Location = ReadNullable<string>(item.Value, item.Key); break;
+                    case "coordinates":
+                        if (TryReadCoordinates(item.Value, out var coordinates, out var coordinateError))
+                        {
+                            values.Latitude = coordinates?.Latitude;
+                            values.Longitude = coordinates?.Longitude;
+                        }
+                        else errors[item.Key] = [coordinateError!];
+                        break;
                     case "responsibleUserId": values.ResponsibleUserId = ReadNullableGuid(item.Value); break;
                     case "contactIds": values.ContactIds = ReadRequired<List<Guid>>(item.Value, item.Key); break;
                     case "customerId": errors[item.Key] = ["CustomerId is immutable."]; break;
@@ -374,10 +391,57 @@ public sealed class ActivityService(
         var value = ReadRequired<string>(node, name);
         return Enum.TryParse<T>(value, false, out var parsed) ? parsed : throw new JsonException(name);
     }
+
+    private static Dictionary<string, string[]> ValidateCoordinates(decimal? latitude, decimal? longitude,
+        out Wgs84CoordinatePair? coordinates)
+    {
+        coordinates = null;
+        if (latitude is null && longitude is null) return [];
+        if (latitude is null || longitude is null || !Wgs84CoordinatePair.TryCreate(latitude.Value, longitude.Value, out var normalized))
+            return new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["coordinates"] = ["Coordinates must contain a complete WGS84 pair: latitude from -90 to 90 and longitude from -180 to 180."]
+            };
+        coordinates = normalized;
+        return [];
+    }
+
+    private static bool TryReadCoordinates(JsonNode? node, out Wgs84CoordinatePair? coordinates, out string? error)
+    {
+        coordinates = null;
+        error = null;
+        if (node is null || node.GetValueKind() == System.Text.Json.JsonValueKind.Null) return true;
+        if (node is not JsonObject pair || pair.Count != 2 ||
+            !pair.TryGetPropertyValue("latitude", out var latitudeNode) || latitudeNode is null ||
+            !pair.TryGetPropertyValue("longitude", out var longitudeNode) || longitudeNode is null)
+        {
+            error = "Coordinates must be null or an object containing latitude and longitude numbers.";
+            return false;
+        }
+
+        try
+        {
+            var latitude = JsonSerializer.Deserialize<decimal>(latitudeNode.ToJsonString());
+            var longitude = JsonSerializer.Deserialize<decimal>(longitudeNode.ToJsonString());
+            if (!Wgs84CoordinatePair.TryCreate(latitude, longitude, out var normalized))
+            {
+                error = "Latitude must be between -90 and 90 and longitude between -180 and 180.";
+                return false;
+            }
+            coordinates = normalized;
+            return true;
+        }
+        catch (JsonException)
+        {
+            error = "Coordinates must contain finite decimal numbers.";
+            return false;
+        }
+    }
     private static DateTime ToUtc(DateTime value) => value.Kind == DateTimeKind.Utc ? value : value.ToUniversalTime();
 
     public sealed record CreateActivityCommand(string? Title, ActivityType Type, ActivityStatus Status, DateTime StartsAtUtc, DateTime? EndsAtUtc,
-        string? Notes, string? Summary, string? Location, Guid? ResponsibleUserId, IReadOnlyList<Guid>? ContactIds);
+        string? Notes, string? Summary, string? Location, Guid? ResponsibleUserId, IReadOnlyList<Guid>? ContactIds,
+        decimal? Latitude = null, decimal? Longitude = null);
 
     private sealed class ActivityPatchValues(Activity activity)
     {
@@ -389,10 +453,13 @@ public sealed class ActivityService(
         public string? Notes { get; set; } = activity.Notes;
         public string? Summary { get; set; } = activity.Summary;
         public string? Location { get; set; } = activity.Location;
+        public decimal? Latitude { get; set; } = activity.Latitude;
+        public decimal? Longitude { get; set; } = activity.Longitude;
         public Guid? ResponsibleUserId { get; set; } = activity.ResponsibleUserId;
         public IReadOnlyList<Guid> ContactIds { get; set; } = activity.Contacts.Select(link => link.ContactId).ToArray();
 
         public bool EqualsCurrent(Activity value) => Title.Trim() == value.Title && Type == value.Type && Status == value.Status && StartsAtUtc == value.StartsAtUtc && EndsAtUtc == value.EndsAtUtc &&
-            Notes == value.Notes && Summary == value.Summary && Location == value.Location && ResponsibleUserId == value.ResponsibleUserId;
+            Notes == value.Notes && Summary == value.Summary && Location == value.Location && ResponsibleUserId == value.ResponsibleUserId &&
+            Latitude == value.Latitude && Longitude == value.Longitude;
     }
 }

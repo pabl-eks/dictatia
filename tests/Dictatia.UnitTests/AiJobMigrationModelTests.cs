@@ -20,6 +20,7 @@ public sealed class AiJobMigrationModelTests
     private const string ImportedFileModifiedTimestampMigrationId = "20261108100000_ImportedFileModifiedTimestamp";
     private const string AiProposalDraftSchemaV2MigrationId = "20261108110000_AiProposalDraftSchemaV2";
     private const string AiJobResultWarningsMigrationId = "20261113160000_AiJobResultWarnings";
+    private const string MapCoordinatesMigrationId = "20261118095537_Mvp014LocationCoordinates";
 
     [Fact]
     public void Migration_is_discovered_and_its_target_matches_the_snapshot_and_current_model()
@@ -41,9 +42,10 @@ public sealed class AiJobMigrationModelTests
         Assert.Contains(ImportedFileModifiedTimestampMigrationId, db.Database.GetMigrations());
         Assert.Contains(AiProposalDraftSchemaV2MigrationId, db.Database.GetMigrations());
         Assert.Contains(AiJobResultWarningsMigrationId, db.Database.GetMigrations());
+        Assert.Contains(MapCoordinatesMigrationId, db.Database.GetMigrations());
 
         var migrationsAssembly = db.GetService<IMigrationsAssembly>();
-        var migrationType = migrationsAssembly.Migrations[AiJobResultWarningsMigrationId];
+        var migrationType = migrationsAssembly.Migrations[MapCoordinatesMigrationId];
         var migration = (Migration)Activator.CreateInstance(migrationType)!;
         var initializer = db.GetService<IModelRuntimeInitializer>();
         var snapshotModel = initializer.Initialize(migrationsAssembly.ModelSnapshot!.Model, designTime: true).GetRelationalModel();
@@ -51,8 +53,12 @@ public sealed class AiJobMigrationModelTests
         var currentModel = db.GetService<IDesignTimeModel>().Model.GetRelationalModel();
         var differ = db.GetService<IMigrationsModelDiffer>();
 
-        Assert.Empty(differ.GetDifferences(snapshotModel, migrationTargetModel));
-        Assert.Empty(differ.GetDifferences(snapshotModel, currentModel));
+        var snapshotToMigrationDifferences = differ.GetDifferences(snapshotModel, migrationTargetModel);
+        Assert.True(snapshotToMigrationDifferences.Count == 0,
+            $"The migration target model must match the snapshot. Differences: {string.Join(", ", snapshotToMigrationDifferences.Select(operation => operation.GetType().Name))}");
+        var snapshotToCurrentDifferences = differ.GetDifferences(snapshotModel, currentModel);
+        Assert.True(snapshotToCurrentDifferences.Count == 0,
+            $"The current model must match the snapshot. Differences: {string.Join(", ", snapshotToCurrentDifferences.Select(operation => operation.GetType().Name))}");
         Assert.Contains(migrationTargetModel.Tables, table => table.Name == "AIProposals" && table.Schema == "dictatia");
         Assert.Contains(migrationTargetModel.Tables.Single(table => table.Name == "Activities" && table.Schema == "dictatia").Columns,
             column => column.Name == "CreationOrigin");

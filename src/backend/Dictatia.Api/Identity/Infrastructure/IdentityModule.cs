@@ -134,6 +134,13 @@ public static class IdentityModule
         services.AddScoped<IntegrationService>();
         services.AddScoped<Dictatia.Api.Customers.Application.CustomerService>();
         services.AddScoped<Dictatia.Api.Customers.Application.CustomerQueryService>();
+        services.AddOptions<Dictatia.Api.Customers.Infrastructure.GeoapifyOptions>()
+            .Bind(configuration.GetSection(Dictatia.Api.Customers.Infrastructure.GeoapifyOptions.SectionName));
+        services.AddHttpClient(Dictatia.Api.Customers.Infrastructure.GeoapifyAddressSuggestionProvider.HttpClientName,
+                client => client.Timeout = TimeSpan.FromSeconds(5))
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+        services.AddScoped<Dictatia.Api.Customers.Application.IAddressSuggestionProvider,
+            Dictatia.Api.Customers.Infrastructure.GeoapifyAddressSuggestionProvider>();
         services.AddScoped<Dictatia.Api.Customers.Application.CommercialGroupService>();
         services.AddScoped<Dictatia.Api.Customers.Application.ICustomerContactReferenceChecker, Dictatia.Api.Contacts.Application.ContactReferenceChecker>();
         services.AddScoped<Dictatia.Api.Contacts.Application.ContactService>();
