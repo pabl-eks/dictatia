@@ -256,7 +256,14 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
         AssertHeader(commitmentDetail.GetProperty("patch"), "200", "ETag");
         AssertCookieAndBearerSecurity(commitmentDetail.GetProperty("get"));
         AssertCookieAndBearerSecurity(commitmentDetail.GetProperty("patch"));
-        Assert.DoesNotContain("delete", commitmentDetail.EnumerateObject().Select(property => property.Name), StringComparer.OrdinalIgnoreCase);
+        var commitmentDelete = commitmentDetail.GetProperty("delete");
+        Assert.Equal("deleteCommitment", commitmentDelete.GetProperty("operationId").GetString());
+        AssertParameter(commitmentDelete, "X-CSRF-TOKEN");
+        AssertParameter(commitmentDelete, "If-Match");
+        var deleteSecurity = Assert.Single(commitmentDelete.GetProperty("security").EnumerateArray());
+        Assert.True(deleteSecurity.TryGetProperty("cookieAuth", out _));
+        Assert.False(deleteSecurity.TryGetProperty("bearerAuth", out _));
+        Assert.True(commitmentDelete.GetProperty("responses").TryGetProperty("204", out _));
 
         var privateNoteCollection = paths.GetProperty("/api/v1/private-notes");
         Assert.Equal("listPrivateNotes", privateNoteCollection.GetProperty("get").GetProperty("operationId").GetString());

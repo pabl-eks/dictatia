@@ -36,26 +36,6 @@ function getTimeZoneId() {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined } catch { return undefined }
 }
 
-async function getCsrfToken() {
-  const response = await fetch('/api/v1/auth/csrf', { credentials: 'include', cache: 'no-store' })
-  if (!response.ok) throw new Error(t('auth.sessionUnverified'))
-  const body = await response.json() as { token?: string }
-  if (!body.token) throw new Error(t('auth.sessionUnverified'))
-  return body.token
-}
-
-async function readFailure(response: Response) {
-  let problem: Problem = {}
-  try { problem = await response.json() as Problem } catch { /* Use the safe status message below. */ }
-  if (problem.code === 'rate_limited') return 'The assistant is temporarily rate limited. Please try again shortly.'
-  if (problem.code === 'forbidden') return 'Your account does not have permission to read the requested CRM information.'
-  if (problem.code === 'assistant_query_unavailable' || problem.code === 'assistant_query_transcription_unavailable') return 'The assistant is temporarily unavailable.'
-  if (problem.code === 'assistant_query_timeout' || problem.code === 'assistant_query_transcription_timeout') return 'The assistant took too long to respond. Please try again.'
-  if (problem.code === 'validation_error' || problem.code === 'invalid_json') return 'The question or recording was not accepted. Check it and try again.'
-  if (problem.code === 'assistant_query_transcription_failure') return 'The recording could not be transcribed. Try a shorter recording or type the question.'
-  return 'The assistant could not answer that request. Please try again.'
-}
-
 export function AssistantQueryPanel() {
   const { t, formatDate } = useLocalization()
   const [queryText, setQueryText] = useState('')
@@ -68,6 +48,26 @@ export function AssistantQueryPanel() {
   const audioChunks = useRef<Blob[]>([])
   const recordingTimer = useRef<number | null>(null)
   const discardRecordingOnStop = useRef(false)
+
+  const getCsrfToken = useCallback(async () => {
+    const response = await fetch('/api/v1/auth/csrf', { credentials: 'include', cache: 'no-store' })
+    if (!response.ok) throw new Error(t('auth.sessionUnverified'))
+    const body = await response.json() as { token?: string }
+    if (!body.token) throw new Error(t('auth.sessionUnverified'))
+    return body.token
+  }, [t])
+
+  const readFailure = useCallback(async (response: Response) => {
+    let problem: Problem = {}
+    try { problem = await response.json() as Problem } catch { /* Use the safe status message below. */ }
+    if (problem.code === 'rate_limited') return t('error.assistantRateLimited')
+    if (problem.code === 'forbidden') return t('error.assistantPermissionDenied')
+    if (problem.code === 'assistant_query_unavailable' || problem.code === 'assistant_query_transcription_unavailable') return t('error.assistantUnavailable')
+    if (problem.code === 'assistant_query_timeout' || problem.code === 'assistant_query_transcription_timeout') return t('error.assistantTimeout')
+    if (problem.code === 'validation_error' || problem.code === 'invalid_json') return t('error.assistantQueryInvalid')
+    if (problem.code === 'assistant_query_transcription_failure') return t('error.assistantTranscriptionFailed')
+    return t('error.assistantFailed')
+  }, [t])
 
   const submitText = useCallback(async (text: string) => {
     setPending(true)
@@ -85,11 +85,11 @@ export function AssistantQueryPanel() {
       if (!response.ok) throw new Error(await readFailure(response))
       setAnswer(await response.json() as AssistantQueryResponse)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'The assistant could not answer that request.')
+      setError(caught instanceof Error ? caught.message : t('error.assistantFailed'))
     } finally {
       setPending(false)
     }
-  }, [])
+  }, [getCsrfToken, readFailure, t])
 
   const submitVoice = useCallback(async (audio: Blob) => {
     if (audio.size > MAX_AUDIO_UPLOAD_BYTES) {
@@ -116,11 +116,11 @@ export function AssistantQueryPanel() {
       setAnswer(result)
       if (result.transcribedQueryText) setQueryText(result.transcribedQueryText)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'The recording could not be processed.')
+      setError(caught instanceof Error ? caught.message : t('error.assistantTranscriptionFailed'))
     } finally {
       setPending(false)
     }
-  }, [])
+  }, [getCsrfToken, readFailure, t])
 
   const stopRecording = useCallback(() => {
     if (recordingTimer.current !== null) window.clearTimeout(recordingTimer.current)
@@ -168,7 +168,7 @@ export function AssistantQueryPanel() {
       recordingStream.current = null
       setError(t('error.assistantMicrophoneUnavailable'))
     }
-  }, [stopRecording, submitVoice])
+  }, [stopRecording, submitVoice, t])
 
   useEffect(() => () => {
     if (recordingTimer.current !== null) window.clearTimeout(recordingTimer.current)

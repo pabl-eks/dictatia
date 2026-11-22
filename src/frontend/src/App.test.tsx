@@ -15,6 +15,15 @@ function mockLoginFlow(loginResponse: Response) {
   })
 }
 
+async function expandActivityCard(title: string) {
+  const name = new RegExp(title)
+  const toggle = screen.getByRole('button', { name })
+  if (toggle.getAttribute('aria-expanded') !== 'true') {
+    fireEvent.click(toggle)
+    await waitFor(() => expect(screen.getByRole('button', { name })).toHaveAttribute('aria-expanded', 'true'))
+  }
+}
+
 const groupId = '00000000-0000-0000-0000-000000000101'
 const secondGroupId = '00000000-0000-0000-0000-000000000102'
 type TestCommercialGroup = { id: string; name: string; description: string | null }
@@ -3523,8 +3532,9 @@ describe('App', () => {
     expect(card.querySelector('.activity-card-meta')).toHaveTextContent('Visit')
     expect(card.querySelector('.activity-card-meta')).toHaveTextContent('PLANNED')
     expect(card.querySelector('.activity-card-meta time')).toBeInTheDocument()
-    await screen.getByText('Customer visit').click()
-    const details = card.querySelector('.activity-card-details') as HTMLElement
+    await expandActivityCard('Customer visit')
+    const expandedCard = screen.getByText('Customer visit').closest('li') as HTMLElement
+    const details = expandedCard.querySelector('.activity-card-details') as HTMLElement
     expect(within(details).queryByText(/Contacts:/)).not.toBeInTheDocument()
     expect(screen.getAllByText('Contacts: Visit contact')).toHaveLength(1)
   })
@@ -3685,7 +3695,7 @@ describe('App', () => {
     window.history.replaceState({}, '', `/customers/${customerId}?tab=activities`)
     render(<App />)
     await waitFor(() => expect(screen.getByText('Customer visit')).toBeInTheDocument())
-    await screen.getByText('Customer visit').click()
+    await expandActivityCard('Customer visit')
     await screen.getByRole('button', { name: 'Edit activity' }).click()
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Edit activity' })).toBeInTheDocument())
     await screen.getByLabelText('Contacts').click()
@@ -3933,7 +3943,7 @@ describe('App', () => {
     window.history.replaceState({}, '', `/customers/${customerId}?tab=activities`)
     render(<App />)
     await waitFor(() => expect(screen.getByText('Existing visit')).toBeInTheDocument())
-    await screen.getByText('Existing visit').click()
+    await expandActivityCard('Existing visit')
     await screen.getByRole('button', { name: 'Edit activity' }).click()
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Edit activity' })).toBeInTheDocument())
     await waitFor(() => expect(screen.getByRole('button', { name: 'Generate with AI' })).toBeEnabled())
@@ -4031,7 +4041,7 @@ describe('App', () => {
     window.history.replaceState({}, '', '/activities')
     render(<App />)
     await waitFor(() => expect(screen.getByText('Renewal visit')).toBeInTheDocument())
-    await screen.getByText('Renewal visit').click()
+    await expandActivityCard('Renewal visit')
     await waitFor(() => expect(screen.getByText('Send renewal proposal')).toBeInTheDocument())
     expect(screen.getByRole('navigation', { name: 'Commitments pagination' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled()
@@ -4080,7 +4090,7 @@ describe('App', () => {
     window.history.replaceState({}, '', '/activities')
     render(<App />)
     await waitFor(() => expect(screen.getByText('Customer follow-up')).toBeInTheDocument())
-    await screen.getByText('Customer follow-up').click()
+    await expandActivityCard('Customer follow-up')
     await waitFor(() => expect(screen.getByText('Call customer')).toBeInTheDocument())
     await screen.getByRole('button', { name: 'New commitment' }).click()
     fireEvent.change(screen.getByLabelText('Description *'), { target: { value: 'Call customer tomorrow' } })

@@ -33,6 +33,13 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
   readProblem: (response: Response) => Promise<string>
 }) {
   const { t, phrase, formatDate, formatNumber } = useLocalization()
+  const getCsrfToken = async () => {
+    const response = await fetch('/api/v1/auth/csrf', { credentials: 'include', cache: 'no-store' })
+    if (!response.ok) throw new Error(t('error.csrfTokenUnavailable'))
+    const body = await response.json() as { token?: string }
+    if (!body.token) throw new Error(t('error.csrfTokenUnavailable'))
+    return body.token
+  }
   const failureMessage = (reason: unknown) => reason instanceof Error && !(reason instanceof TypeError) && !(typeof DOMException !== 'undefined' && reason instanceof DOMException)
     ? reason.message
     : t('error.requestFailed')
@@ -209,7 +216,7 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     createJobAttempt.current = { fingerprint, key }
     setLoading(true); setError(null)
     try {
-      const csrf = await csrfToken()
+      const csrf = await getCsrfToken()
       const response = await fetch('/api/v1/ai-jobs', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf, 'Idempotency-Key': key }, body: JSON.stringify({ privateNoteId: note.id, clipIds: sourceClipIds }) })
       if (!response.ok) throw new Error(await readProblem(response))
       const next = await response.json() as AiJob
@@ -240,7 +247,7 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     if (!job || job.status !== 'COMPLETED') return
     setLoading(true); setError(null)
     try {
-      const response = await fetch(`/api/v1/ai-jobs/${job.id}/proposal`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await csrfToken(), 'Idempotency-Key': idempotencyKey() }, body: JSON.stringify({ timeZoneId: Intl.DateTimeFormat().resolvedOptions().timeZone }) })
+      const response = await fetch(`/api/v1/ai-jobs/${job.id}/proposal`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await getCsrfToken(), 'Idempotency-Key': idempotencyKey() }, body: JSON.stringify({ timeZoneId: Intl.DateTimeFormat().resolvedOptions().timeZone }) })
       if (!response.ok) throw new Error(await readProblem(response))
       const created = await response.json() as Proposal
       setProposal(created); setSavedDraftSignature(JSON.stringify(created.draft)); setEtag(response.headers.get('ETag')); confirmKey.current = null
@@ -310,7 +317,7 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     setLoading(true); setError(null)
     try {
       const mappings = proposal.draft.temporalSuggestions.map(({ sourceItemId, target, targetItemId }) => ({ sourceItemId, target, targetItemId }))
-      const response = await fetch(`/api/v1/ai-proposals/${proposal.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': await csrfToken(), 'If-Match': etag }, body: JSON.stringify({ timeZoneId: proposal.draft.timeZoneId, activity: proposal.draft.activity, commitments: proposal.draft.commitments, temporalMappings: mappings }) })
+      const response = await fetch(`/api/v1/ai-proposals/${proposal.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': await getCsrfToken(), 'If-Match': etag }, body: JSON.stringify({ timeZoneId: proposal.draft.timeZoneId, activity: proposal.draft.activity, commitments: proposal.draft.commitments, temporalMappings: mappings }) })
       if (!response.ok) throw new Error(await readProblem(response))
       const saved = await response.json() as Proposal
       setProposal(saved); setSavedDraftSignature(JSON.stringify(saved.draft)); setEtag(response.headers.get('ETag')); confirmKey.current = null
@@ -324,7 +331,7 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     confirmKey.current ??= idempotencyKey()
     setLoading(true); setError(null)
     try {
-      const response = await fetch(`/api/v1/ai-proposals/${proposal.id}/confirm`, { method: 'POST', credentials: 'include', headers: { 'X-CSRF-TOKEN': await csrfToken(), 'If-Match': etag, 'Idempotency-Key': confirmKey.current } })
+      const response = await fetch(`/api/v1/ai-proposals/${proposal.id}/confirm`, { method: 'POST', credentials: 'include', headers: { 'X-CSRF-TOKEN': await getCsrfToken(), 'If-Match': etag, 'Idempotency-Key': confirmKey.current } })
       if (!response.ok) throw new Error(await readProblem(response))
       const receipt = await response.json() as Proposal['receipt']
       setProposal(current => current ? {
@@ -352,7 +359,7 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     if (!proposal || !etag) return
     setLoading(true); setError(null)
     try {
-      const response = await fetch(`/api/v1/ai-proposals/${proposal.id}/${operation}`, { method: 'POST', credentials: 'include', headers: { 'X-CSRF-TOKEN': await csrfToken(), 'If-Match': etag } })
+      const response = await fetch(`/api/v1/ai-proposals/${proposal.id}/${operation}`, { method: 'POST', credentials: 'include', headers: { 'X-CSRF-TOKEN': await getCsrfToken(), 'If-Match': etag } })
       if (!response.ok) throw new Error(await readProblem(response))
       const changed = await response.json() as Proposal
       setProposal(changed); setSavedDraftSignature(JSON.stringify(changed.draft)); setEtag(response.headers.get('ETag')); setDiscardOpen(false)
@@ -637,12 +644,6 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     } confirmLabel={t('ai.confirmButton')} isSubmitting={loading} onCancel={() => { if (!loading) setConfirmOpen(false) }} onConfirm={() => void confirm()} />}
     {discardOpen && <ConfirmationDialog title={t('ai.discardTitle')} description={t('ai.discardDescription')} confirmLabel={t('ai.discardButton')} isSubmitting={loading} onCancel={() => { if (!loading) setDiscardOpen(false) }} onConfirm={() => void changeState('discard')} />}
   </div>
-}
-
-async function csrfToken() {
-  const response = await fetch('/api/v1/auth/csrf', { credentials: 'include', cache: 'no-store' })
-  if (!response.ok) throw new Error(t('error.csrfTokenUnavailable'))
-  return (await response.json() as { token: string }).token
 }
 
 function createNewCustomerDraft(legalName: string): NewCustomerDraft {
