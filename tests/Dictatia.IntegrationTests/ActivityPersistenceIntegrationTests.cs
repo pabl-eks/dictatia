@@ -507,18 +507,7 @@ public sealed class ActivityPersistenceIntegrationTests(IdentityPostgresFixture 
         DictatiaDbContext db,
         string email = "activity@example.com")
     {
-        var userId = Guid.NewGuid();
-        db.Users.Add(new ApplicationUser
-        {
-            Id = userId,
-            UserName = email,
-            NormalizedUserName = email.ToUpperInvariant(),
-            Email = email,
-            NormalizedEmail = email.ToUpperInvariant(),
-            DisplayName = "Activity tester",
-            SecurityStamp = Guid.NewGuid().ToString(),
-            ConcurrencyStamp = Guid.NewGuid().ToString()
-        });
+        var userId = await LegacyUserSeed.InsertAsync(db, email, "Activity tester");
         var now = DateTime.UtcNow;
         var customer = new Customer("Activity customer", null, null, "ES", null, null, null, null, null, null, now, userId, null);
         var contact = new Contact(customer.Id, "Activity contact", null, null, null, now, userId, null);

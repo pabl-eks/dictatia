@@ -1,9 +1,11 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef } from 'react'
+import { useLocalization } from './localization'
 
 export type ConfirmationDialogConfig = {
   title: string
   description: ReactNode
   confirmLabel: string
+  confirmDisabled?: boolean
   confirmClassName?: string
   busyLabel?: string
   returnFocus?: HTMLElement | null
@@ -13,6 +15,7 @@ export function ConfirmationDialog({
   title,
   description,
   confirmLabel,
+  confirmDisabled = false,
   confirmClassName,
   busyLabel,
   returnFocus,
@@ -26,6 +29,7 @@ export function ConfirmationDialog({
   onCancel: () => void
   onConfirm: () => void
 }) {
+  const { t } = useLocalization()
   const cancelButtonRef = useRef<HTMLButtonElement>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const titleId = useId()
@@ -74,8 +78,8 @@ export function ConfirmationDialog({
       <div id={descriptionId} className="confirmation-dialog-description">{description}</div>
       {error && <p role="alert" className="feedback error-feedback">{error}</p>}
       <div className="confirmation-dialog-actions">
-        <button ref={cancelButtonRef} type="button" className="secondary-button" disabled={isSubmitting} onClick={onCancel}>Cancel</button>
-        <button type="button" className={confirmClassName} disabled={isSubmitting} onClick={onConfirm}>{isSubmitting ? busyLabel ?? 'Working…' : confirmLabel}</button>
+        <button ref={cancelButtonRef} type="button" className="secondary-button" disabled={isSubmitting} onClick={onCancel}>{t('common.cancel')}</button>
+        <button type="button" className={confirmClassName} disabled={isSubmitting || confirmDisabled} onClick={onConfirm}>{isSubmitting ? busyLabel ?? t('common.working') : confirmLabel}</button>
       </div>
     </div>
   </div>

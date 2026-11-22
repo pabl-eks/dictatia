@@ -31,19 +31,7 @@ public sealed class CommercialGroupIntegrationTests(IdentityPostgresFixture post
         var migrator = db.Database.GetService<IMigrator>();
         await migrator.MigrateAsync("20261014125555_CustomerAddressFieldLengths");
 
-        var userId = Guid.NewGuid();
-        db.Users.Add(new ApplicationUser
-        {
-            Id = userId,
-            UserName = "legacy@example.com",
-            NormalizedUserName = "LEGACY@EXAMPLE.COM",
-            Email = "legacy@example.com",
-            NormalizedEmail = "LEGACY@EXAMPLE.COM",
-            DisplayName = "Legacy user",
-            SecurityStamp = Guid.NewGuid().ToString(),
-            ConcurrencyStamp = Guid.NewGuid().ToString()
-        });
-        await db.SaveChangesAsync();
+        var userId = await LegacyUserSeed.InsertAsync(db, "legacy@example.com", "Legacy user");
 
         var customerId = Guid.NewGuid();
         var addressId = Guid.NewGuid();

@@ -8,11 +8,13 @@ using Dictatia.Api.Customers.Domain;
 using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Identity.Infrastructure;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Xunit;
 
@@ -126,6 +128,82 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
         var deleteCustomerResponse = await client.SendAsync(deleteCustomer);
         Assert.Equal(HttpStatusCode.Conflict, deleteCustomerResponse.StatusCode);
         Assert.Contains("customer_has_commitments", await deleteCustomerResponse.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Admin_can_delete_cancelled_commitment_with_etag_and_unblock_its_activity()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+        var csrf = await GetCsrfAsync(admin);
+        var customer = await CreateCustomerAsync(admin, csrf, "commitment-delete-customer-0001");
+        var activity = await CreateActivityAsync(admin, customer, csrf);
+        var created = await SendCreateAsync(admin, customer, "commitment-delete-create-01", csrf,
+            "Customer feedback follow-up", activity.Id);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var body = await ReadCommitmentBodyAsync(created.Content);
+
+        using var cancel = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/commitments/{body.Id}")
+        {
+            Content = JsonContent.Create(new { status = "CANCELLED" })
+        };
+        cancel.Content.Headers.ContentType = new MediaTypeHeaderValue("application/merge-patch+json");
+        cancel.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(admin));
+        cancel.Headers.TryAddWithoutValidation("If-Match", created.Headers.GetValues("ETag").Single());
+        using var cancelled = await admin.SendAsync(cancel);
+        Assert.Equal(HttpStatusCode.OK, cancelled.StatusCode);
+        var currentEtag = cancelled.Headers.GetValues("ETag").Single();
+        Assert.Equal("CANCELLED", (await ReadCommitmentBodyAsync(cancelled.Content, expectedStatus: "CANCELLED")).Status);
+
+        var memberEmail = "commitment-delete-member@example.com";
+        await CreateMemberAsync(factory, memberEmail);
+        using var member = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.NoContent, await LoginAsync(member, memberEmail));
+        using (var memberDelete = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/commitments/{body.Id}"))
+        {
+            memberDelete.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(member));
+            memberDelete.Headers.TryAddWithoutValidation("If-Match", currentEtag);
+            Assert.Equal(HttpStatusCode.Forbidden, (await member.SendAsync(memberDelete)).StatusCode);
+        }
+
+        var writeSecret = await CreateIntegrationCredentialAsync(admin, "commitment-delete-write", "commitments.write",
+            "commitment-delete-bearer-key-01");
+        using (var integration = factory.CreateClient())
+        {
+            integration.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", writeSecret);
+            using var integrationDelete = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/commitments/{body.Id}");
+            integrationDelete.Headers.TryAddWithoutValidation("If-Match", currentEtag);
+            Assert.Equal(HttpStatusCode.Forbidden, (await integration.SendAsync(integrationDelete)).StatusCode);
+        }
+
+        using (var missingIfMatch = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/commitments/{body.Id}"))
+        {
+            missingIfMatch.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(admin));
+            Assert.Equal(HttpStatusCode.PreconditionRequired, (await admin.SendAsync(missingIfMatch)).StatusCode);
+        }
+        using (var staleIfMatch = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/commitments/{body.Id}"))
+        {
+            staleIfMatch.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(admin));
+            staleIfMatch.Headers.TryAddWithoutValidation("If-Match", "\"stale\"");
+            Assert.Equal(HttpStatusCode.PreconditionFailed, (await admin.SendAsync(staleIfMatch)).StatusCode);
+        }
+
+        using (var delete = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/commitments/{body.Id}"))
+        {
+            delete.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(admin));
+            delete.Headers.TryAddWithoutValidation("If-Match", currentEtag);
+            Assert.Equal(HttpStatusCode.NoContent, (await admin.SendAsync(delete)).StatusCode);
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync($"/api/v1/commitments/{body.Id}")).StatusCode);
+
+        var activityDetail = await admin.GetAsync($"/api/v1/customers/{customer.CustomerId}/activities/{activity.Id}");
+        Assert.Equal(HttpStatusCode.OK, activityDetail.StatusCode);
+        using var deleteActivity = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/customers/{customer.CustomerId}/activities/{activity.Id}");
+        deleteActivity.Headers.Add("X-CSRF-TOKEN", await GetCsrfAsync(admin));
+        deleteActivity.Headers.TryAddWithoutValidation("If-Match", activityDetail.Headers.GetValues("ETag").Single());
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.SendAsync(deleteActivity)).StatusCode);
     }
 
     [Fact]
@@ -362,18 +440,7 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
         var migrator = db.Database.GetService<IMigrator>();
         await migrator.MigrateAsync("20261018204444_CommitmentsFoundation");
 
-        var userId = Guid.NewGuid();
-        db.Users.Add(new ApplicationUser
-        {
-            Id = userId,
-            UserName = "legacy-integrity@example.com",
-            NormalizedUserName = "LEGACY-INTEGRITY@EXAMPLE.COM",
-            Email = "legacy-integrity@example.com",
-            NormalizedEmail = "LEGACY-INTEGRITY@EXAMPLE.COM",
-            DisplayName = "Legacy integrity tester",
-            SecurityStamp = Guid.NewGuid().ToString(),
-            ConcurrencyStamp = Guid.NewGuid().ToString()
-        });
+        var userId = await LegacyUserSeed.InsertAsync(db, "legacy-integrity@example.com", "Legacy integrity tester");
         var now = DateTime.UtcNow;
         var first = new Customer("Legacy first", null, null, "ES", null, null, null, null, null, null, now, userId, null);
         var second = new Customer("Legacy second", null, null, "ES", null, null, null, null, null, null, now, userId, null);
@@ -475,6 +542,25 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
     private DictatiaDbContext CreateDbContext() => new(new DbContextOptionsBuilder<DictatiaDbContext>()
         .UseNpgsql(postgres.Container.GetConnectionString(), npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory", "dictatia"))
         .Options);
+
+    private static async Task<Guid> CreateMemberAsync(WebApplicationFactory<Program> factory, string email)
+    {
+        using var scope = factory.Services.CreateScope();
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var member = new ApplicationUser { UserName = email, Email = email, DisplayName = "Commitment member" };
+        Assert.True((await userManager.CreateAsync(member, "Password123!")).Succeeded);
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        db.Memberships.Add(new Membership(Instance.SingletonId, member.Id, WorkspaceRole.MEMBER, DateTime.UtcNow));
+        await db.SaveChangesAsync();
+        return member.Id;
+    }
+
+    private static async Task<HttpStatusCode> LoginAsync(HttpClient client, string email)
+    {
+        using var response = await PostAsync(client, "/api/v1/auth/login", await GetCsrfAsync(client),
+            new { email, password = "Password123!" });
+        return response.StatusCode;
+    }
 
     private static async Task BootstrapAsync(HttpClient client)
     {

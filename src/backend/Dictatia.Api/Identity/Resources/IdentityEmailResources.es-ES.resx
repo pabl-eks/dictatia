@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="InvitationSubject" xml:space="preserve"><value>Te han invitado a unirte a Dictatia</value></data>
+  <data name="InvitationText" xml:space="preserve"><value>Te han invitado a unirte a Dictatia. Abre {0} y solicita un código de verificación desde el formulario Completar registro por invitación. La invitación caduca el {1}. Si no esperabas esta invitación, puedes ignorar este mensaje.</value></data>
+  <data name="InvitationHtml" xml:space="preserve"><value>&lt;p&gt;Te han invitado a unirte a Dictatia.&lt;/p&gt;&lt;p&gt;&lt;a href="{0}"&gt;Completar registro por invitación&lt;/a&gt; y solicitar un código de verificación.&lt;/p&gt;&lt;p&gt;La invitación caduca el {1}. Si no esperabas esta invitación, puedes ignorar este mensaje.&lt;/p&gt;</value></data>
+  <data name="OtpSubject" xml:space="preserve"><value>Código de verificación de Dictatia</value></data>
+  <data name="OtpText" xml:space="preserve"><value>Usa el código de verificación {0} en {1} para completar tu registro en Dictatia. El código caduca el {2}.</value></data>
+  <data name="OtpHtml" xml:space="preserve"><value>&lt;p&gt;Usa el código de verificación &lt;strong&gt;{0}&lt;/strong&gt; en &lt;a href="{1}"&gt;Dictatia&lt;/a&gt; para completar tu registro.&lt;/p&gt;&lt;p&gt;El código caduca el {2}.&lt;/p&gt;</value></data>
+  <data name="RecoverySubject" xml:space="preserve"><value>Código de recuperación de contraseña de Dictatia</value></data>
+  <data name="RecoveryText" xml:space="preserve"><value>Usa el código de recuperación {0} en {1} para restablecer tu contraseña de Dictatia. El código caduca el {2}.</value></data>
+  <data name="RecoveryHtml" xml:space="preserve"><value>&lt;p&gt;Usa el código de recuperación &lt;strong&gt;{0}&lt;/strong&gt; en &lt;a href="{1}"&gt;Dictatia&lt;/a&gt; para restablecer tu contraseña.&lt;/p&gt;&lt;p&gt;El código caduca el {2}.&lt;/p&gt;</value></data>
+</root>

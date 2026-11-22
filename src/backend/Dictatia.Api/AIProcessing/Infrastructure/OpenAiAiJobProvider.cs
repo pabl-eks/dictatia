@@ -18,7 +18,7 @@ public sealed class OpenAiAiJobProvider(
     ILogger<OpenAiAiJobProvider> logger) : IAiTranscriptionProvider, IAiExtractionProvider
 {
     public const string HttpClientName = "AiJobsOpenAI";
-    public const string ExtractionPromptVersion = "private-visit-extraction-v3.12";
+    public const string ExtractionPromptVersion = "private-visit-extraction-v3.13";
     private const string ProviderName = "openai";
     private const int MaximumResponseBytes = 1_048_576;
     private static readonly Uri ApiBaseUri = new("https://api.openai.com/v1/");
@@ -120,9 +120,35 @@ public sealed class OpenAiAiJobProvider(
 
         Write supported internal action text in a concise professional infinitive.
         Preserve products, quantities, units, recipients, conditions and deadline
-        wording. Do not copy another action's deadline.
+        wording. Do not copy another action's deadline, except to the single
+        inferred customer-promise verification task described above. In that case
+        its date is only a provisional check date for owner review.
 
         Do not create additional actions from a closing summary that repeats them.
+
+        When the customer explicitly commits to a concrete, verifiable action,
+        preserve that it is the customer's responsibility. Also propose exactly
+        one separate internal verification task when checking completion would be
+        useful. This is an inferred suggestion, never an already agreed team
+        commitment or a duplicate of the customer's action:
+        - Use a concise team action such as "Confirmar con el cliente si ha enviado
+          el feedback sobre la oferta".
+        - Emit it as PENDING_ACTION with certainty INFERRED, actorRole TEAM,
+          actionIntent SUGGESTED and commitmentCategory FOLLOW_UP.
+        - Evidence must be an exact contiguous quote of the customer's commitment.
+          Do not invent its deliverable, deadline or outcome.
+        - Do not suggest checks for vague hopes, possibilities or unconfirmed ideas.
+        - When the customer commitment has a specific date/deadline, emit one
+          separate DATE linked to this task (target FOLLOW_UP and its item index)
+          as a provisional check date on the stated date. Keep the exact phrase and
+          full supporting clause as evidence, and set certainty INFERRED because
+          applying the customer's date to our check task is a proposal. Do not
+          invent a later offset. Leave ambiguous timing unresolved.
+        Example: a promise to send feedback on 2026-11-25 supports a separate,
+        inferred team task to check whether the feedback arrived, with a provisional
+        FOLLOW_UP date of 2026-11-25. Never label this check task AGREED.
+        The task remains an editable private proposal and requires human selection
+        and confirmation before any CRM write.
 
         # 4. Stable ordering and references
 
@@ -346,7 +372,7 @@ public sealed class OpenAiAiJobProvider(
         - Shared deadlines remain separate per action.
         - Service conditions are not task deadlines.
         - Combined explicit and relative cues are both preserved.
-        - Customer actions are not converted into SELF/TEAM commitments.
+        - Customer actions are not directly converted into team deliverables.
         - Missing dates do not suppress supported activity classification or times.
         - No CRM identity, assignment or write is introduced.
 
@@ -414,7 +440,9 @@ public sealed class OpenAiAiJobProvider(
             Store: false,
             Stream: false,
             Tools: [],
-            Reasoning: new ResponsesReasoningOptions("none"),
+            Reasoning: string.IsNullOrWhiteSpace(configuration.ReasoningEffort)
+                ? null
+                : new ResponsesReasoningOptions(configuration.ReasoningEffort.Trim()),
             Text: new ResponsesTextFormat(new ResponsesJsonSchema(
                 "private_visit_extraction_v3", strict: true, CreateExtractionSchema())));
 
@@ -760,7 +788,7 @@ public sealed class OpenAiAiJobProvider(
         bool Store,
         bool Stream,
         IReadOnlyList<object> Tools,
-        ResponsesReasoningOptions Reasoning,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ResponsesReasoningOptions? Reasoning,
         ResponsesTextFormat Text);
     private sealed record ResponsesReasoningOptions(string Effort);
     private sealed record ResponsesTextFormat(ResponsesJsonSchema Format);

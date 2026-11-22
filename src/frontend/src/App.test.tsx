@@ -80,6 +80,7 @@ describe('App', () => {
   afterEach(() => {
     cleanup()
     window.history.replaceState({}, '', '/')
+    window.localStorage.removeItem('dictatia.preferredLanguage')
     vi.useRealTimers()
     vi.restoreAllMocks()
   })
@@ -93,6 +94,22 @@ describe('App', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Initialize Dictatia' })).toBeInTheDocument())
     expect(screen.getByRole('button', { name: 'Create administrator' })).toBeInTheDocument()
+  })
+
+  it('allows changing the language from the unauthenticated bootstrap screen', async () => {
+    window.localStorage.removeItem('dictatia.preferredLanguage')
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ available: true }), { status: 200 }))
+
+    render(<App />)
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Initialize Dictatia' })).toBeInTheDocument())
+    fireEvent.change(screen.getByRole('combobox', { name: 'Language' }), { target: { value: 'es-ES' } })
+
+    expect(screen.getByRole('heading', { name: 'Inicializar Dictatia' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Crear administrador' })).toBeInTheDocument()
+    expect(window.localStorage.getItem('dictatia.preferredLanguage')).toBe('es-ES')
   })
 
   it('reports an unavailable API response', async () => {
@@ -354,8 +371,8 @@ describe('App', () => {
     await act(async () => { fireEvent.submit(form); await Promise.resolve(); await Promise.resolve() })
 
     expect(screen.getByRole('alert')).toHaveTextContent('Too many login attempts. Please try again in 3 minutes.')
-    expect(screen.getByText('02:05').parentElement).toHaveTextContent('Try again in 02:05.')
-    expect(screen.getByText('02:05')).toHaveAttribute('aria-live', 'off')
+    expect(screen.getByText(/02:05/).parentElement).toHaveTextContent('Try again in 02:05.')
+    expect(screen.getByText(/02:05/)).toHaveAttribute('aria-live', 'off')
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeDisabled()
     expect(form).toHaveAttribute('aria-describedby', 'login-rate-limit-error login-rate-limit-countdown')
 
@@ -363,7 +380,7 @@ describe('App', () => {
     expect(fetchMock.mock.calls.filter(([input]) => input === '/api/v1/auth/login')).toHaveLength(1)
 
     await act(async () => { vi.advanceTimersByTime(1_000) })
-    expect(screen.getByText('02:04').parentElement).toHaveTextContent('Try again in 02:04.')
+    expect(screen.getByText(/02:04/).parentElement).toHaveTextContent('Try again in 02:04.')
     await act(async () => { vi.advanceTimersByTime(124_000) })
     expect(screen.getByRole('button', { name: 'Sign in' })).not.toBeDisabled()
     expect(screen.queryByText(/Try again in/)).not.toBeInTheDocument()
@@ -593,14 +610,14 @@ describe('App', () => {
     fireEvent.change(taxId, { target: { value: 'INVALID' } })
     await screen.getByRole('button', { name: 'Save customer' }).click()
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('The tax identifier has an invalid structural format.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Review the highlighted fields and try again.')
     expect(taxId).toHaveValue('INVALID')
     const patchCall = fetchMock.mock.calls.find(([input, request]) => String(input) === `/api/v1/customers/${customerId}` && request?.method === 'PATCH')
     expect(JSON.parse((patchCall?.[1] as RequestInit).body as string)).toMatchObject({ taxIdentifier: 'INVALID' })
 
     fireEvent.change(taxId, { target: { value: 'B12345678' } })
     await screen.getByRole('button', { name: 'Save customer' }).click()
-    expect(await screen.findByRole('alert')).toHaveTextContent('The customer was changed by another user.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('This record changed elsewhere.')
     expect(taxId).toHaveValue('B12345678')
   })
 
@@ -842,7 +859,7 @@ describe('App', () => {
     fireEvent.change(within(retryForm).getByLabelText('Label *'), { target: { value: 'Retained office' } })
     fireEvent.change(within(retryForm).getByLabelText('Address line 1 *'), { target: { value: 'Retained street' } })
     fireEvent.submit(retryForm)
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The address could not be created.'))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Review the highlighted fields and try again.'))
     expect(screen.getByLabelText('Label *')).toHaveValue('Retained office')
     expect(screen.getByLabelText('Address line 1 *')).toHaveValue('Retained street')
     expect(screen.getByRole('button', { name: 'Customers' })).toBeDisabled()
@@ -965,7 +982,7 @@ describe('App', () => {
 
     await within(secondAddressCard).getByRole('button', { name: 'Delete address' }).click()
     await within(screen.getByRole('dialog', { name: 'Delete this address?' })).getByRole('button', { name: 'Delete' }).click()
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The customer has changed. Reload and retry.'))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('This record changed elsewhere.'))
     expect(screen.getByText('Initial street')).toBeInTheDocument()
     expect(screen.getByText('Second street')).toBeInTheDocument()
     expect(screen.getByText('Third street')).toBeInTheDocument()
@@ -1140,7 +1157,7 @@ describe('App', () => {
     await waitFor(() => expect(patchCount).toBe(1))
     expect(saveAddress).toBeDisabled()
     resolveFirstPatch(new Response(JSON.stringify({ title: 'Conflict' }), { status: 409 }))
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Conflict'))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('This record changed elsewhere.'))
     expect(screen.getByDisplayValue('Draft street')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save address' })).not.toBeDisabled()
 
@@ -1249,9 +1266,9 @@ describe('App', () => {
     render(<App />)
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Admin' })).toBeInTheDocument());
-    (await screen.findByRole('button', { name: 'Revoke' })).click()
+    (await screen.findByRole('button', { name: 'Revoke invitation' })).click()
 
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke invitation' })).not.toBeInTheDocument())
     const revokeCall = fetchMock.mock.calls.find(([input]) => input === `/api/v1/admin/invitations/${invitationId}/revoke`)
     expect(revokeCall).toBeDefined()
   })
@@ -1944,7 +1961,7 @@ describe('App', () => {
     window.history.replaceState({}, '', '/customers/new')
     render(<App />)
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Unavailable')
+    expect(await screen.findByRole('alert')).toHaveTextContent('The service is temporarily unavailable. Please try again.')
     expect(screen.queryByRole('option', { name: 'Retail' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
@@ -3329,7 +3346,7 @@ describe('App', () => {
     await screen.getByRole('button', { name: 'Edit contact' }).click()
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Failed draft' } })
     await screen.getByRole('button', { name: 'Save contact' }).click()
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The contact could not be saved.'))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Review the highlighted fields and try again.'))
     expect(screen.getByLabelText('Name')).toHaveValue('Failed draft')
     expect(screen.getByRole('button', { name: 'Save contact' })).not.toBeDisabled()
     expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled()
@@ -3503,7 +3520,7 @@ describe('App', () => {
     expect(screen.queryByText(contactId)).not.toBeInTheDocument()
     const card = screen.getByText('Customer visit').closest('li') as HTMLElement
     expect(card.querySelector('.activity-card-title')).toHaveTextContent('Customer visit')
-    expect(card.querySelector('.activity-card-meta')).toHaveTextContent('VISIT')
+    expect(card.querySelector('.activity-card-meta')).toHaveTextContent('Visit')
     expect(card.querySelector('.activity-card-meta')).toHaveTextContent('PLANNED')
     expect(card.querySelector('.activity-card-meta time')).toBeInTheDocument()
     await screen.getByText('Customer visit').click()
@@ -3623,8 +3640,8 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByPlaceholderText('Search statuses')).toHaveValue('CANCELLED'))
     fireEvent.change(screen.getByLabelText('Type *'), { target: { value: 'CALL' } })
     fireEvent.change(screen.getByLabelText('Starts *'), { target: { value: '2030-01-02T10:30' } })
-    fireEvent.change(screen.getByLabelText('Duration hours'), { target: { value: '1' } })
-    fireEvent.change(screen.getByLabelText('Duration minutes'), { target: { value: '30' } })
+    fireEvent.change(screen.getByLabelText('Hours'), { target: { value: '1' } })
+    fireEvent.change(screen.getByLabelText('Minutes'), { target: { value: '30' } })
     await screen.getByRole('button', { name: 'Save activity' }).click()
     await waitFor(() => expect(activityRequests).toHaveLength(1))
     const request = activityRequests[0].init
@@ -3787,9 +3804,9 @@ describe('App', () => {
     fireEvent.change(screen.getByLabelText('Type *'), { target: { value: 'CALL' } })
     await screen.getByRole('button', { name: 'Cancel' }).click()
     const discardFormDialog = await screen.findByRole('dialog', { name: 'Discard unsaved activity changes?' })
-    await waitFor(() => expect(screen.getByLabelText('Type *')).toHaveValue('CALL'))
+    await waitFor(() => expect(screen.getByLabelText('Type *')).toHaveValue('Call'))
     await within(discardFormDialog).getByRole('button', { name: 'Cancel' }).click()
-    await waitFor(() => expect(screen.getByLabelText('Type *')).toHaveValue('CALL'))
+    await waitFor(() => expect(screen.getByLabelText('Type *')).toHaveValue('Call'))
   })
 
   it('MVP-007 - blocks navigation without a discard dialog while an activity mutation is pending', async () => {
@@ -3816,7 +3833,9 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Activities' })).toBeInTheDocument())
     await screen.getByRole('button', { name: 'New activity' }).click()
     fireEvent.change(screen.getByLabelText('Title *'), { target: { value: 'Pending call' } })
-    fireEvent.change(screen.getByLabelText('Customer *'), { target: { value: customerId } })
+    await screen.getByLabelText('Customer *').click()
+    const customerOptions = await screen.findByRole('listbox', { name: 'Customer * options' })
+    await within(customerOptions).getByRole('option', { name: 'Pending customer' }).click()
     fireEvent.change(screen.getByLabelText('Type *'), { target: { value: 'CALL' } })
     fireEvent.change(screen.getByLabelText('Starts *'), { target: { value: '2030-01-02T10:30' } })
     await screen.getByRole('button', { name: 'Save activity' }).click()
@@ -4077,6 +4096,6 @@ describe('App', () => {
     await waitFor(() => expect(patches).toHaveLength(1))
     expect((patches[0].init?.headers as Record<string, string>)['If-Match']).toBe('"commitment-etag"')
     expect(screen.getByLabelText('Description *')).toHaveValue('Changed draft')
-    expect(screen.getByRole('alert')).toHaveTextContent('changed on the server')
+    expect(screen.getByRole('alert')).toHaveTextContent('This record changed elsewhere.')
   })
 })

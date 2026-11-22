@@ -3,6 +3,7 @@ import { SearchableSelect, type SearchableSelectOption } from './SearchableSelec
 import { MapCanvas } from './MapCanvas'
 import type { CoordinatePair } from './CoordinateEditor'
 import './MapWorkspace.css'
+import { useLocalization, type TranslationKey } from './localization'
 
 export type MapViewport = { west: number; south: number; east: number; north: number }
 export type MapCoordinateBounds = { southWest: CoordinatePair; northEast: CoordinatePair }
@@ -11,7 +12,7 @@ export type MapVisitItem = { activityId: string; customerId: string; customerLeg
 export type MapMarker = ({ kind: 'customer' } & MapCustomerAddressItem) | ({ kind: 'visit' } & MapVisitItem)
 type MapLayer = 'customers' | 'visits'
 type MapResponse<T> = { items: T[]; nextCursor: string | null; hasMore: boolean }
-type PageState<T> = { items: T[]; nextCursor: string | null; hasMore: boolean; loading: boolean; error: string | null }
+type PageState<T> = { items: T[]; nextCursor: string | null; hasMore: boolean; loading: boolean; error: TranslationKey | null }
 type CustomerSearchResult = { id: string; legalName: string; tradeName: string | null }
 type GroupSearchResult = { id: string; name: string }
 
@@ -25,7 +26,12 @@ type MapWorkspaceProps = {
 const PAGE_SIZE = 100
 const emptyPage = <T,>(): PageState<T> => ({ items: [], nextCursor: null, hasMore: false, loading: false, error: null })
 
+class MapRequestError extends Error {
+  constructor(readonly key: TranslationKey) { super(key) }
+}
+
 export function MapWorkspace({ tileLayerUrl, tileAttribution, onOpenActivity, onOpenCustomer }: MapWorkspaceProps) {
+  const { t, phrase, formatDate, formatNumber } = useLocalization()
   const [layer, setLayer] = useState<MapLayer>('customers')
   const [viewport, setViewport] = useState<MapViewport>({ west: -180, south: -85, east: 180, north: 85 })
   const [customerPage, setCustomerPage] = useState<PageState<MapCustomerAddressItem>>(emptyPage)
@@ -74,7 +80,7 @@ export function MapWorkspace({ tileLayerUrl, tileAttribution, onOpenActivity, on
     void Promise.resolve().then(() => fetch(`/api/v1/maps/customers/extent?${query}`, {
       credentials: 'include', cache: 'no-store', signal: controller.signal,
     })).then(async response => {
-      if (!response.ok) throw new Error('Map location bounds could not be loaded.')
+      if (!response.ok) throw new MapRequestError('maps.recordsFailed')
       return await response.json() as { bounds: MapCoordinateBounds | null }
     }).then(result => {
       if (controller.signal.aborted) return
@@ -124,7 +130,7 @@ export function MapWorkspace({ tileLayerUrl, tileAttribution, onOpenActivity, on
       else setVisitPage({ ...result, loading: false, error: null } as PageState<MapVisitItem>)
     }).catch(error => {
       if (controller.signal.aborted) return
-      const message = error instanceof Error ? error.message : 'The map records could not be loaded.'
+      const message = error instanceof MapRequestError ? error.key : 'maps.recordsFailed'
       if (currentLayer === 'customers') setCustomerPage(current => ({ ...current, loading: false, error: message }))
       else setVisitPage(current => ({ ...current, loading: false, error: message }))
     })
@@ -155,7 +161,7 @@ export function MapWorkspace({ tileLayerUrl, tileAttribution, onOpenActivity, on
       else setVisitPage(current => ({ ...result, items: [...current.items, ...(result.items as MapVisitItem[])], loading: false, error: null }))
     } catch (error) {
       if (controller.signal.aborted) return
-      const message = error instanceof Error ? error.message : 'The next map page could not be loaded.'
+      const message = error instanceof MapRequestError ? error.key : 'maps.recordsFailed'
       if (currentLayer === 'customers') setCustomerPage(current => ({ ...current, loading: false, error: message }))
       else setVisitPage(current => ({ ...current, loading: false, error: message }))
     }
@@ -166,7 +172,7 @@ export function MapWorkspace({ tileLayerUrl, tileAttribution, onOpenActivity, on
     setCustomerSearching(true)
     try {
       const response = await fetch(`/api/v1/customers?q=${encodeURIComponent(text)}&page=1&pageSize=25&sort=legalName`, { credentials: 'include', cache: 'no-store' })
-      if (!response.ok) throw new Error('Customer choices could not be loaded.')
+      if (!response.ok) throw new MapRequestError('maps.customerSearchFailed')
       const result = await response.json() as { items?: CustomerSearchResult[] }
       setCustomerSearchOptions((result.items ?? []).map(item => ({ value: item.id, label: `${item.legalName}${item.tradeName ? ` (${item.tradeName})` : ''}` })))
     } catch { setCustomerSearchOptions([]) }
@@ -179,7 +185,7 @@ export function MapWorkspace({ tileLayerUrl, tileAttribution, onOpenActivity, on
       const query = new URLSearchParams({ page: '1', pageSize: '25' })
       if (text) query.set('query', text)
       const response = await fetch(`/api/v1/commercial-groups?${query}`, { credentials: 'include', cache: 'no-store' })
-      if (!response.ok) throw new Error('Group choices could not be loaded.')
+      if (!response.ok) throw new MapRequestError('maps.groupSearchFailed')
       const result = await response.json() as { items?: GroupSearchResult[] }
       setGroupSearchOptions((result.items ?? []).map(item => ({ value: item.id, label: item.name })))
     } catch { setGroupSearchOptions([]) }
@@ -193,36 +199,36 @@ export function MapWorkspace({ tileLayerUrl, tileAttribution, onOpenActivity, on
 
   return <main className="maps-workspace" aria-labelledby="maps-heading">
     <header className="maps-header">
-      <div><p className="eyebrow">Shared workspace</p><h1 id="maps-heading">Customer and visit map</h1></div>
-      <div className="maps-layer-switch" role="group" aria-label="Map layer">
-        <button type="button" aria-pressed={layer === 'customers'} onClick={() => setLayer('customers')}>Customers</button>
-        <button type="button" aria-pressed={layer === 'visits'} onClick={() => setLayer('visits')}>Visits</button>
+      <div><p className="eyebrow">{t('nav.sharedWorkspace')}</p><h1 id="maps-heading">{t('maps.title')}</h1></div>
+      <div className="maps-layer-switch" role="group" aria-label={t('maps.layer')}>
+        <button type="button" aria-pressed={layer === 'customers'} onClick={() => setLayer('customers')}>{t('maps.customers')}</button>
+        <button type="button" aria-pressed={layer === 'visits'} onClick={() => setLayer('visits')}>{t('maps.visits')}</button>
       </div>
     </header>
 
-    <section className="maps-filters" aria-label="Map filters">
-      <SearchableSelect label="Customer" value={customerId} options={customerSearchOptions}
+    <section className="maps-filters" aria-label={t('maps.filters')}>
+      <SearchableSelect label={phrase('Customer')} value={customerId} options={customerSearchOptions}
         selectedOption={customerSelectedOption} onChange={value => {
           setCustomerId(value)
           setCustomerSelectedOption(value ? customerSearchOptions.find(option => option.value === value) : undefined)
-        }} onQueryChange={searchCustomers} loading={customerSearching} placeholder="Search customers"
-        emptyLabel="Type a customer name to search." />
-      <SearchableSelect label="Commercial group" value={groupId} options={groupSearchOptions}
+        }} onQueryChange={searchCustomers} loading={customerSearching} placeholder={phrase('Search customers')}
+        emptyLabel={phrase('Type a customer name to search.')} />
+      <SearchableSelect label={phrase('Commercial group')} value={groupId} options={groupSearchOptions}
         selectedOption={groupSelectedOption} onChange={value => {
           setGroupId(value)
           setGroupSelectedOption(value ? groupSearchOptions.find(option => option.value === value) : undefined)
-        }} onQueryChange={searchGroups} loading={groupSearching} placeholder="Search groups" />
-      {layer === 'customers' ? <label>Customer state
+        }} onQueryChange={searchGroups} loading={groupSearching} placeholder={phrase('Search groups')} />
+      {layer === 'customers' ? <label>{t('maps.customerState')}
         <select value={activeFilter} onChange={event => setActiveFilter(event.target.value)}>
-          <option value="true">Active</option><option value="">All</option><option value="false">Inactive</option>
+          <option value="true">{t('common.active')}</option><option value="">{phrase('All')}</option><option value="false">{t('common.inactive')}</option>
         </select>
       </label> : <>
-        <label>From (local date)<input type="date" value={fromDate} onChange={event => setFromDate(event.target.value)} /></label>
-        <label>To (local date)<input type="date" value={toDate} onChange={event => setToDate(event.target.value)} /></label>
+        <label>{t('maps.fromLocalDate')}<input type="date" value={fromDate} onChange={event => setFromDate(event.target.value)} /></label>
+        <label>{t('maps.toLocalDate')}<input type="date" value={toDate} onChange={event => setToDate(event.target.value)} /></label>
       </>}
       {(customerId || groupId) && <button type="button" className="link-button maps-clear-filters" onClick={() => {
         setCustomerId(''); setCustomerSelectedOption(undefined); setGroupId(''); setGroupSelectedOption(undefined)
-      }}>Clear customer and group filters</button>}
+      }}>{t('maps.clearFilters')}</button>}
     </section>
 
     <MapCanvas tileLayerUrl={tileLayerUrl} tileAttribution={tileAttribution} markers={markers}
@@ -230,21 +236,21 @@ export function MapWorkspace({ tileLayerUrl, tileAttribution, onOpenActivity, on
       onOpenActivity={onOpenActivity} onOpenCustomer={onOpenCustomer} />
 
     <section className="map-record-list" aria-labelledby="map-record-list-heading">
-      <header><h2 id="map-record-list-heading">{layer === 'customers' ? 'Primary customer addresses' : 'Located visits'}</h2>
-        <span>{recordCount}{page.hasMore ? '+' : ''} shown in this viewport</span></header>
-      {page.loading && <p role="status">{page.items.length > 0 ? 'Updating visible records…' : 'Loading map records…'}</p>}
-      {page.error && <p role="alert">{page.error}</p>}
-      {!page.loading && !page.error && recordCount === 0 && <p>No located records are visible in this viewport. Records without coordinates remain available from the normal Customer and Activity lists.</p>}
+      <header><h2 id="map-record-list-heading">{layer === 'customers' ? t('maps.primaryAddresses') : t('maps.locatedVisits')}</h2>
+        <span>{t('maps.viewportCount', { count: recordCount, more: page.hasMore ? '+' : '' })}</span></header>
+      {page.loading && <p role="status">{page.items.length > 0 ? t('maps.updatingRecords') : t('maps.loadingRecords')}</p>}
+      {page.error && <p role="alert">{t(page.error)}</p>}
+      {!page.loading && !page.error && recordCount === 0 && <p>{t('maps.noLocatedRecords')}</p>}
       {layer === 'customers' ? <ul>{customerPage.items.map(address => <li key={address.addressId}>
         <div><strong>{address.legalName}</strong>{address.tradeName && <span> ({address.tradeName})</span>}
-          <small>{formatCoordinate(address.coordinates.latitude)}, {formatCoordinate(address.coordinates.longitude)}</small></div>
-        <button type="button" onClick={() => onOpenCustomer(address.customerId)}>Open customer</button>
+          <small>{formatNumber(address.coordinates.latitude, { maximumFractionDigits: 6 })}, {formatNumber(address.coordinates.longitude, { maximumFractionDigits: 6 })}</small></div>
+        <button type="button" onClick={() => onOpenCustomer(address.customerId)}>{t('maps.openCustomer')}</button>
       </li>)}</ul> : <ul>{visitPage.items.map(visit => <li key={visit.activityId}>
         <div><strong>{visit.customerLegalName}</strong><span> · {visit.title}</span>
-          <small>{new Date(visit.startsAtUtc).toLocaleString()} · {visit.status} · {formatCoordinate(visit.coordinates.latitude)}, {formatCoordinate(visit.coordinates.longitude)}</small></div>
-        <button type="button" onClick={() => onOpenActivity(visit.customerId, visit.activityId)}>Open visit</button>
+          <small>{formatDate(visit.startsAtUtc, { dateStyle: 'medium', timeStyle: 'short' })} · {t(visit.status === 'PLANNED' ? 'activityStatus.planned' : visit.status === 'COMPLETED' ? 'activityStatus.completed' : 'activityStatus.cancelled')} · {formatNumber(visit.coordinates.latitude, { maximumFractionDigits: 6 })}, {formatNumber(visit.coordinates.longitude, { maximumFractionDigits: 6 })}</small></div>
+        <button type="button" onClick={() => onOpenActivity(visit.customerId, visit.activityId)}>{t('maps.openVisit')}</button>
       </li>)}</ul>}
-      {page.hasMore && <button type="button" onClick={showMore} disabled={page.loading}>Load more visible records</button>}
+      {page.hasMore && <button type="button" onClick={showMore} disabled={page.loading}>{t('maps.loadingVisibleRecords')}</button>}
     </section>
   </main>
 }
@@ -252,10 +258,10 @@ export function MapWorkspace({ tileLayerUrl, tileAttribution, onOpenActivity, on
 async function fetchMapPage<T>(path: string, signal: AbortSignal): Promise<MapResponse<T>> {
   const response = await fetch(path, { credentials: 'include', cache: 'no-store', signal })
   if (!response.ok) {
-    const message = response.status === 401 ? 'Sign in to view map records.'
-      : response.status === 403 ? 'Your account or integration does not have permission to view these map records.'
-        : response.status === 429 ? 'Too many map requests. Wait and try again.' : 'Map records could not be loaded.'
-    throw new Error(message)
+    const key = response.status === 401 ? 'maps.signInToView'
+      : response.status === 403 ? 'maps.permissionDenied'
+        : response.status === 429 ? 'maps.rateLimited' : 'maps.recordsFailed'
+    throw new MapRequestError(key)
   }
   return await response.json() as MapResponse<T>
 }
@@ -267,14 +273,14 @@ function localDateDaysAgo(days: number) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
-export function localDateRange(fromDate: string, toDate: string): { fromUtc: string; toUtc: string; error: string | null } {
+export function localDateRange(fromDate: string, toDate: string): { fromUtc: string; toUtc: string; error: TranslationKey | null } {
   const fromParts = parseDateParts(fromDate)
   const toParts = parseDateParts(toDate)
-  if (!fromParts || !toParts) return { fromUtc: '', toUtc: '', error: 'Choose both visit date boundaries.' }
+  if (!fromParts || !toParts) return { fromUtc: '', toUtc: '', error: 'maps.chooseDateBounds' }
   const from = new Date(fromParts.year, fromParts.month - 1, fromParts.day)
   const to = new Date(toParts.year, toParts.month - 1, toParts.day + 1)
-  if (from.getTime() >= to.getTime()) return { fromUtc: '', toUtc: '', error: 'The end date must be on or after the start date.' }
-  if (to.getTime() - from.getTime() > 93 * 24 * 60 * 60 * 1000) return { fromUtc: '', toUtc: '', error: 'Visit searches are limited to 93 elapsed days.' }
+  if (from.getTime() >= to.getTime()) return { fromUtc: '', toUtc: '', error: 'maps.dateOrder' }
+  if (to.getTime() - from.getTime() > 93 * 24 * 60 * 60 * 1000) return { fromUtc: '', toUtc: '', error: 'maps.rangeLimit' }
   return { fromUtc: from.toISOString(), toUtc: to.toISOString(), error: null }
 }
 
@@ -285,8 +291,4 @@ function parseDateParts(value: string) {
 
 function sameViewport(left: MapViewport, right: MapViewport) {
   return left.west === right.west && left.south === right.south && left.east === right.east && left.north === right.north
-}
-
-function formatCoordinate(value: number) {
-  return value.toFixed(6).replace(/\.?(?:0+)$/, '')
 }

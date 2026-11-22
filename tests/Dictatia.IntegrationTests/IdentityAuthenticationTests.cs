@@ -140,6 +140,8 @@ public sealed class IdentityAuthenticationTests(IdentityPostgresFixture postgres
 
         var inactiveMe = await client.GetAsync("/api/v1/auth/me");
         Assert.Equal(HttpStatusCode.Unauthorized, inactiveMe.StatusCode);
+        var inactivePreference = await PutAsync(client, "/api/v1/auth/preferred-language", await GetCsrfAsync(client), new PreferredLanguageRequest("en"));
+        Assert.Equal(HttpStatusCode.Unauthorized, inactivePreference.StatusCode);
     }
 
     [Fact]
@@ -191,6 +193,33 @@ public sealed class IdentityAuthenticationTests(IdentityPostgresFixture postgres
         Assert.False(cookieOptions.SlidingExpiration);
     }
 
+    [Fact]
+    public async Task Preferred_language_is_cookie_authenticated_csrf_protected_and_persisted()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.Created, (await PostAsync(client, "/api/v1/auth/bootstrap", await GetCsrfAsync(client),
+            new BootstrapRequest("admin@example.com", "First Admin", "Password123!"))).StatusCode);
+
+        var initial = await client.GetFromJsonAsync<AuthenticatedUserResponse>("/api/v1/auth/me");
+        Assert.Null(initial!.PreferredLanguage);
+
+        var missingCsrf = await PutAsync(client, "/api/v1/auth/preferred-language", null, new PreferredLanguageRequest("es-ES"));
+        Assert.Equal(HttpStatusCode.Forbidden, missingCsrf.StatusCode);
+
+        var invalid = await PutAsync(client, "/api/v1/auth/preferred-language", await GetCsrfAsync(client), new PreferredLanguageRequest("fr-FR"));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+
+        var updated = await PutAsync(client, "/api/v1/auth/preferred-language", await GetCsrfAsync(client), new PreferredLanguageRequest("es-ES"));
+        Assert.Equal(HttpStatusCode.NoContent, updated.StatusCode);
+        Assert.Equal("es-ES", (await client.GetFromJsonAsync<AuthenticatedUserResponse>("/api/v1/auth/me"))?.PreferredLanguage);
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        Assert.Equal("es-ES", (await db.Users.SingleAsync()).PreferredLanguage);
+    }
+
     private WebApplicationFactory<Program> CreateFactory(string environment = "Testing") => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
     {
         builder.UseEnvironment(environment);
@@ -218,8 +247,16 @@ public sealed class IdentityAuthenticationTests(IdentityPostgresFixture postgres
         return await client.SendAsync(request);
     }
 
+    private static async Task<HttpResponseMessage> PutAsync(HttpClient client, string path, string? csrf, object body)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Put, path) { Content = JsonContent.Create(body) };
+        if (csrf is not null) request.Headers.Add("X-CSRF-TOKEN", csrf);
+        return await client.SendAsync(request);
+    }
+
     private sealed record BootstrapRequest(string Email, string DisplayName, string Password);
     private sealed record LoginRequest(string Email, string Password);
+    private sealed record PreferredLanguageRequest(string PreferredLanguage);
     private sealed record CsrfTokenResponse(string Token);
-    private sealed record AuthenticatedUserResponse(Guid Id, string Email, string DisplayName, string Role);
+    private sealed record AuthenticatedUserResponse(Guid Id, string Email, string DisplayName, string Role, string? PreferredLanguage = null);
 }

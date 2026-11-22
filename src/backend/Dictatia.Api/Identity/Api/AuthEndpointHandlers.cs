@@ -52,6 +52,14 @@ public static class AuthEndpoints
             .RequireAuthorization()
             .Produces<AuthenticatedUserResponse>()
             .ProducesProblem(StatusCodes.Status401Unauthorized);
+        group.MapPut("/preferred-language", UpdatePreferredLanguage)
+            .WithName("updatePreferredLanguage")
+            .RequireAuthorization()
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status422UnprocessableEntity)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests);
         group.MapPost("/password-recovery/request", RequestPasswordRecovery)
             .WithName("requestPasswordRecovery")
             .AllowAnonymous()
@@ -202,6 +210,53 @@ public static class AuthEndpoints
             : Results.Ok(ToResponse(identity.User, identity.Role));
     }
 
+    private static async Task<IResult> UpdatePreferredLanguage(
+        PreferredLanguageRequest? request,
+        ClaimsPrincipal principal,
+        HttpContext context,
+        IAntiforgery antiforgery,
+        AuthenticationService authenticationService,
+        AuthRateLimiter rateLimiter,
+        CancellationToken cancellationToken)
+    {
+        if (principal.IsIntegrationPrincipal())
+        {
+            return await ProblemAsync(context, StatusCodes.Status403Forbidden, "Forbidden", "forbidden");
+        }
+
+        if (!await ValidateCsrfAsync(context, antiforgery))
+        {
+            return Results.Empty;
+        }
+
+        if (request is null || !Validate(request) || !SupportedLanguage.IsSupported(request.PreferredLanguage))
+        {
+            return await ProblemAsync(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
+        }
+
+        var identity = await authenticationService.GetActiveIdentityAsync(principal, cancellationToken);
+        if (identity is null)
+        {
+            return await ProblemAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
+        }
+
+        var rate = rateLimiter.TryConsume(
+            "preferred-language",
+            RemoteIp(context),
+            identity.User.Id.ToString("N"),
+            ipLimit: 60,
+            identityLimit: 20);
+        if (!rate.Allowed)
+        {
+            return await ProblemAsync(context, StatusCodes.Status429TooManyRequests, "Too Many Requests", "rate_limited", rate.RetryAfterSeconds);
+        }
+
+        var updated = await authenticationService.UpdatePreferredLanguageAsync(identity.User, request.PreferredLanguage);
+        return updated
+            ? Results.NoContent()
+            : await ProblemAsync(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
+    }
+
     private static async Task<IResult> RequestPasswordRecovery(
         PasswordRecoveryRequest? request,
         HttpContext context,
@@ -300,5 +355,5 @@ public static class AuthEndpoints
     private static string RemoteIp(HttpContext context) => context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
     private static AuthenticatedUserResponse ToResponse(ApplicationUser user, WorkspaceRole role) =>
-        new(user.Id, user.Email!, user.DisplayName, role.ToString());
+        new(user.Id, user.Email!, user.DisplayName, role.ToString(), user.PreferredLanguage);
 }

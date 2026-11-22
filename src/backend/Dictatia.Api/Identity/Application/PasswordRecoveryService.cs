@@ -44,6 +44,7 @@ public sealed class PasswordRecoveryService(
         string? code = null;
         DateTime? expiresAt = null;
         string? recipient = null;
+        string? preferredLanguage = null;
 
         await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
         {
@@ -96,13 +97,14 @@ public sealed class PasswordRecoveryService(
                 expiresAt.Value,
                 challengeId.Value));
             recipient = user.Email;
+            preferredLanguage = user.PreferredLanguage;
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }
 
         try
         {
-            await emailSender.SendAsync(BuildMessage(recipient!, code!, expiresAt!.Value), cancellationToken);
+            await emailSender.SendAsync(BuildMessage(recipient!, code!, expiresAt!.Value, preferredLanguage), cancellationToken);
             await MarkSentAsync(challengeId!.Value, cancellationToken);
         }
         catch (OperationCanceledException)
@@ -293,13 +295,14 @@ public sealed class PasswordRecoveryService(
             cancellationToken);
     }
 
-    private EmailMessage BuildMessage(string recipient, string code, DateTime expiresAtUtc)
+    private EmailMessage BuildMessage(string recipient, string code, DateTime expiresAtUtc, string? preferredLanguage)
     {
-        var expiresText = expiresAtUtc.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'");
+        var language = SupportedLanguage.OrEnglish(preferredLanguage);
+        var expiresText = IdentityEmailText.FormatUtcDateTime(expiresAtUtc, language);
         var publicAppUrl = publicAppOptions.Value.PublicAppUrl;
-        var text = $"Use password recovery code {code} at {publicAppUrl} to reset your Dictatia password. The code expires at {expiresText}.";
-        var html = $"<p>Use password recovery code <strong>{WebUtility.HtmlEncode(code)}</strong> at <a href=\"{WebUtility.HtmlEncode(publicAppUrl)}\">Dictatia</a> to reset your password.</p><p>The code expires at {WebUtility.HtmlEncode(expiresText)}.</p>";
-        return new EmailMessage(recipient, "Dictatia password recovery code", text, html);
+        var text = IdentityEmailText.Get("RecoveryText", language, code, publicAppUrl, expiresText);
+        var html = IdentityEmailText.Get("RecoveryHtml", language, WebUtility.HtmlEncode(code), WebUtility.HtmlEncode(publicAppUrl), WebUtility.HtmlEncode(expiresText));
+        return new EmailMessage(recipient, IdentityEmailText.Get("RecoverySubject", language), text, html);
     }
 }
 

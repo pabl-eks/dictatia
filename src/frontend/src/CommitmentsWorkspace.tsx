@@ -5,6 +5,7 @@ import { ReferenceLabel, referenceOption } from './ReferenceLabel'
 import { SearchableSelect, type SearchableSelectOption } from './SearchableSelect'
 import type { Commitment } from './Commitments'
 import { cacheContextKey, isAccessFailure, queryKey as buildCacheKey, serverStateCache, ServerQueryError } from './serverStateCache'
+import { localizedFailureMessage, PageCount, Phrase, useLocalization } from './localization'
 
 type ActiveUser = { id: string; displayName: string; email: string }
 type CustomerOption = { id: string; legalName: string; tradeName: string | null }
@@ -84,11 +85,11 @@ function commitmentError(response: Response, fallback: string) {
   return fallback
 }
 
-async function searchPaged<T>(path: string, query: string, signal: AbortSignal) {
+async function searchPaged<T>(path: string, query: string, signal: AbortSignal, unavailableMessage: string) {
   const params = new URLSearchParams({ page: '1', pageSize: '25' })
   if (query.trim()) params.set('q', query.trim())
   const response = await fetch(`${path}${path.includes('?') ? '&' : '?'}${params.toString()}`, { credentials: 'include', cache: 'no-store', signal })
-  if (!response.ok) throw new ServerQueryError(response.status, 'Reference options could not be loaded.')
+  if (!response.ok) throw new ServerQueryError(response.status, unavailableMessage)
   const result = await response.json() as { items?: T[] }
   return result.items ?? []
 }
@@ -156,28 +157,30 @@ function CommitmentForm({
   onRequestClose: () => void
   returnFocus: HTMLElement | null
 }) {
+  const { t, phrase } = useLocalization()
   const customer = customers.find(item => item.id === draft.customerId)
   const activity = activities.find(item => item.id === draft.activityId)
   const dirty = JSON.stringify(draft) !== JSON.stringify(initialDraft)
   useEffect(() => { onDirtyChange(open && dirty) }, [dirty, onDirtyChange, open])
-  return <EntityFormDialog open={open} size="lg" className="commitment-form-dialog" title={editing ? 'Edit commitment' : 'New commitment'} description="Shared workspace commitment." isSubmitting={submitting} returnFocus={returnFocus} onRequestClose={onRequestClose}>
+  const translatedCategoryOptions = CATEGORY_OPTIONS.filter(option => option.value).map(option => ({ ...option, label: t(option.value === 'FOLLOW_UP' ? 'commitment.category.followUp' : option.value === 'DELIVERABLE' ? 'commitment.category.deliverable' : option.value === 'OTHER' ? 'commitment.category.other' : 'commitment.category.task') }))
+  return <EntityFormDialog open={open} size="lg" className="commitment-form-dialog" title={t(editing ? 'commitment.dialog.editTitle' : 'commitment.dialog.newTitle')} description={t('commitment.dialog.sharedDescription')} isSubmitting={submitting} returnFocus={returnFocus} onRequestClose={onRequestClose}>
     {open && <form className="customer-form commitment-form workspace-commitment-form" onSubmit={onSubmit}>
-      <fieldset><legend>{editing ? 'Edit commitment details' : 'New commitment details'}</legend>
-        <label>Description *<textarea required maxLength={2000} data-dialog-autofocus value={draft.description} onChange={event => onDraftChange('description', event.target.value)} /></label>
+      <fieldset><legend>{t(editing ? 'commitment.dialog.editDetails' : 'commitment.dialog.newDetails')}</legend>
+        <label><Phrase source={"Description *"} /><textarea required maxLength={2000} data-dialog-autofocus value={draft.description} onChange={event => onDraftChange('description', event.target.value)} /></label>
         <div className="form-grid">
-          <SearchableSelect label="Category *" value={draft.category} options={CATEGORY_OPTIONS.filter(option => option.value)} onChange={value => onDraftChange('category', value as Commitment['category'])} disabled={Boolean(editing && editing.status !== 'OPEN') || submitting} />
-          <SearchableSelect label="Assigned user *" value={draft.assignedUserId} selectedOption={draft.assignedUserId && !assignedUsers.some(user => user.id === draft.assignedUserId) ? { value: draft.assignedUserId, label: editing?.assignedUserDisplayName ?? 'Unknown user' } : undefined} options={assignedUsers.map(user => ({ value: user.id, label: user.displayName || user.email || 'Unknown user' }))} onQueryChange={onSearchUsers} onChange={value => onDraftChange('assignedUserId', value)} disabled={Boolean(editing && editing.status !== 'OPEN') || submitting} />
-          <label>Due date<input type="date" value={draft.dueDate} onChange={event => onDraftChange('dueDate', event.target.value)} disabled={Boolean(editing && editing.status !== 'OPEN') || submitting} /></label>
+          <SearchableSelect label={t('commitment.dialog.categoryRequired')} value={draft.category} options={translatedCategoryOptions} onChange={value => onDraftChange('category', value as Commitment['category'])} disabled={Boolean(editing && editing.status !== 'OPEN') || submitting} />
+          <SearchableSelect label={t('commitment.dialog.assignedUserRequired')} value={draft.assignedUserId} selectedOption={draft.assignedUserId && !assignedUsers.some(user => user.id === draft.assignedUserId) ? { value: draft.assignedUserId, label: editing?.assignedUserDisplayName ?? phrase('Unknown user') } : undefined} options={assignedUsers.map(user => ({ value: user.id, label: user.displayName || user.email || phrase('Unknown user') }))} onQueryChange={onSearchUsers} onChange={value => onDraftChange('assignedUserId', value)} disabled={Boolean(editing && editing.status !== 'OPEN') || submitting} />
+          <label><Phrase source={"Due date"} /><input type="date" value={draft.dueDate} onChange={event => onDraftChange('dueDate', event.target.value)} disabled={Boolean(editing && editing.status !== 'OPEN') || submitting} /></label>
         </div>
         <div className="form-grid commitment-reference-grid">
-          {customerContext ? <label>Customer<input value={customerContext.label} readOnly aria-readonly="true" /></label> : <SearchableSelect label="Customer" value={draft.customerId} selectedOption={referenceOption(draft.customerId, displayCustomer(customer), customerLoading || customerReferenceLoading, 'Loading customer…', 'Unavailable customer')} options={[{ value: '', label: 'No customer' }, ...customers.map(item => ({ value: item.id, label: displayCustomer(item) ?? 'Unavailable customer' }))]} loading={customerLoading} error={customerError} placeholder="Search customers" emptyLabel="No matching customers." onQueryChange={onSearchCustomers} onChange={onCustomerChange} disabled={Boolean(editing) || submitting} />}
-          <SearchableSelect label="Activity" value={draft.activityId} selectedOption={referenceOption(draft.activityId, activity?.title, activityLoading || activityReferenceLoading, 'Loading activity…', 'Unavailable activity')} options={[...(activityDisabled ? [] : [{ value: '', label: 'No activity' }]), ...activities.map(item => ({ value: item.id, label: item.title || 'Unavailable activity' }))]} loading={activityLoading} error={activityError} placeholder={activityDisabled ? 'Select a customer first' : 'Search activities'} emptyLabel="No matching activities for this customer." onQueryChange={onSearchActivities} onLoadMore={onLoadMoreActivities} hasMore={activitiesHaveMore} onChange={onActivityChange} disabled={activityDisabled || Boolean(editing) || submitting} />
+          {customerContext ? <label><Phrase source={"Customer"} /><input value={customerContext.label} readOnly aria-readonly="true" /></label> : <SearchableSelect label={t('customer.customer')} value={draft.customerId} selectedOption={referenceOption(draft.customerId, displayCustomer(customer), customerLoading || customerReferenceLoading, phrase('Loading customer…'), t('commitment.dialog.unavailableCustomer'))} options={[{ value: '', label: t('commitment.dialog.noCustomer') }, ...customers.map(item => ({ value: item.id, label: displayCustomer(item) ?? t('commitment.dialog.unavailableCustomer') }))]} loading={customerLoading} error={customerError} placeholder={phrase('Search customers')} emptyLabel={phrase('No matching customers.')} onQueryChange={onSearchCustomers} onChange={onCustomerChange} disabled={Boolean(editing) || submitting} />}
+          <SearchableSelect label={t('calendar.activityTitle')} value={draft.activityId} selectedOption={referenceOption(draft.activityId, activity?.title, activityLoading || activityReferenceLoading, phrase('Loading activity…'), t('commitment.dialog.unavailableActivity'))} options={[...(activityDisabled ? [] : [{ value: '', label: t('commitment.dialog.noActivity') }]), ...activities.map(item => ({ value: item.id, label: item.title || t('commitment.dialog.unavailableActivity') }))]} loading={activityLoading} error={activityError} placeholder={activityDisabled ? t('commitment.dialog.selectCustomerFirst') : t('commitment.dialog.searchActivities')} emptyLabel={t('commitment.dialog.noActivitiesForCustomer')} onQueryChange={onSearchActivities} onLoadMore={onLoadMoreActivities} hasMore={activitiesHaveMore} onChange={onActivityChange} disabled={activityDisabled || Boolean(editing) || submitting} />
         </div>
-        {editing && <p className="field-hint">Customer and Activity references are immutable after creation.</p>}
+        {editing && <p className="field-hint"><Phrase source={"Customer and Activity references are immutable after creation."} /></p>}
       </fieldset>
       {formError && <p role="alert" className="feedback error-feedback">{formError}</p>}
-      <div className="record-actions"><button type="submit" disabled={submitting || (editing?.status !== undefined && editing.status !== 'OPEN')}>{submitting ? 'Saving...' : 'Save commitment'}</button><button type="button" className="secondary-button" disabled={submitting} onClick={onCancel}>Cancel</button></div>
-      {dirty && <span className="visually-hidden" aria-live="polite">Unsaved commitment changes</span>}
+      <div className="record-actions"><button type="submit" disabled={submitting || (editing?.status !== undefined && editing.status !== 'OPEN')}>{submitting ? phrase('Saving...') : phrase('Save commitment')}</button><button type="button" className="secondary-button" disabled={submitting} onClick={onCancel}><Phrase source={"Cancel"} /></button></div>
+      {dirty && <span className="visually-hidden" aria-live="polite"><Phrase source={"Unsaved commitment changes"} /></span>}
     </form>}
   </EntityFormDialog>
 }
@@ -199,6 +202,17 @@ export function CommitmentsWorkspace({
   navigate: (path: string) => boolean
   customerContext?: CommitmentCustomerContext
 }) {
+  const { t, phrase, formatDate, formatNumber } = useLocalization()
+  const statusLabel = (status: Commitment['status']) => t(status === 'COMPLETED' ? 'commitment.status.completed' : status === 'CANCELLED' ? 'commitment.status.cancelled' : 'commitment.status.open')
+  const categoryLabel = (category: Commitment['category']) => t(category === 'FOLLOW_UP' ? 'commitment.category.followUp' : category === 'DELIVERABLE' ? 'commitment.category.deliverable' : category === 'OTHER' ? 'commitment.category.other' : 'commitment.category.task')
+  const translatedStatusOptions = STATUS_OPTIONS.map(option => ({ ...option, label: option.value ? statusLabel(option.value as Commitment['status']) : t('customer.allStatuses') }))
+  const translatedCategoryOptions = CATEGORY_OPTIONS.map(option => ({ ...option, label: option.value ? categoryLabel(option.value as Commitment['category']) : phrase('All categories') }))
+  const commitmentErrorMessage = (response: Response, fallback: string) => response.status === 412 ? t('error.conflict')
+    : response.status === 428 ? t('error.preconditionRequired')
+      : response.status === 401 ? t('error.sessionExpired')
+        : response.status === 403 ? t('error.permissionDenied')
+          : response.status === 404 ? t('error.notFound')
+            : response.status === 409 ? t('error.conflict') : response.status === 429 ? t('error.rateLimited') : fallback
   const cacheContext = cacheContextKey(currentUserId, role)
   const [items, setItems] = useState<Commitment[]>([])
   const [page, setPage] = useState(1)
@@ -231,6 +245,9 @@ export function CommitmentsWorkspace({
   const [transitionTarget, setTransitionTarget] = useState<{ commitment: Commitment; status: 'COMPLETED' | 'CANCELLED' } | null>(null)
   const [transitionError, setTransitionError] = useState<string | null>(null)
   const [transitionSubmitting, setTransitionSubmitting] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<Commitment | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false)
   const [discardOpen, setDiscardOpen] = useState(false)
   const requestGeneration = useRef(0)
   const itemsRef = useRef<Commitment[]>([])
@@ -245,6 +262,7 @@ export function CommitmentsWorkspace({
   const activitySearchState = useRef<{ customerId: string; query: string }>({ customerId: '', query: '' })
   const formTrigger = useRef<HTMLElement | null>(null)
   const discardTrigger = useRef<HTMLElement | null>(null)
+  const deleteTrigger = useRef<HTMLButtonElement | null>(null)
   const etags = useRef<Record<string, string>>({})
   const idempotency = useRef<{ key: string; fingerprint: string } | null>(null)
 
@@ -297,7 +315,7 @@ export function CommitmentsWorkspace({
       setTotal(returnedTotal)
     } catch (reason) {
       if (isAccessFailure(reason)) { setItems([]); itemsRef.current = []; setTotal(0) }
-      if (request === requestGeneration.current && !(reason instanceof DOMException && reason.name === 'AbortError')) setError(reason instanceof Error ? reason.message : 'Commitments could not be loaded.')
+      if (request === requestGeneration.current && !(reason instanceof DOMException && reason.name === 'AbortError')) setError(localizedFailureMessage(reason, t))
     } finally {
       if (request === requestGeneration.current) { setLoading(false); setRefreshing(false) }
     }
@@ -485,7 +503,7 @@ export function CommitmentsWorkspace({
     if (cached.data) { setCustomers(cached.data); setCustomerLoading(cached.refreshing) }
     else setCustomerLoading(true)
     setCustomerError(null)
-    void serverStateCache.ensure(key, signal => searchPaged<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', query, signal), { staleTimeMs: 15_000, signal: controller.signal }).then(value => { if (searchGeneration.current === request && value) setCustomers(value) }).catch(reason => { if (searchGeneration.current === request && !(reason instanceof DOMException && reason.name === 'AbortError')) { if (isAccessFailure(reason)) setCustomers([]); setCustomerError(reason instanceof Error ? reason.message : 'Customers could not be searched.') } }).finally(() => { if (searchGeneration.current === request) setCustomerLoading(false) })
+    void serverStateCache.ensure(key, signal => searchPaged<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', query, signal, t('error.referenceOptionsUnavailable')), { staleTimeMs: 15_000, signal: controller.signal }).then(value => { if (searchGeneration.current === request && value) setCustomers(value) }).catch(reason => { if (searchGeneration.current === request && !(reason instanceof DOMException && reason.name === 'AbortError')) { if (isAccessFailure(reason)) setCustomers([]); setCustomerError(localizedFailureMessage(reason, t)) } }).finally(() => { if (searchGeneration.current === request) setCustomerLoading(false) })
   }, [cacheContext])
   const searchUsers = useCallback((query: string) => {
     const request = ++userSearchGeneration.current
@@ -495,7 +513,7 @@ export function CommitmentsWorkspace({
     const key = buildCacheKey(cacheContext, 'users:search', { q: query.trim(), pageSize: 25 })
     const cached = serverStateCache.getState<ActiveUser[]>(key)
     if (cached.data) setUsers(cached.data)
-    void serverStateCache.ensure(key, signal => searchPaged<ActiveUser>('/api/v1/users/active', query, signal), { staleTimeMs: 15_000, signal: controller.signal }).then(value => { if (userSearchGeneration.current === request && value) setUsers(value) }).catch(reason => { if (isAccessFailure(reason)) setUsers([]) })
+    void serverStateCache.ensure(key, signal => searchPaged<ActiveUser>('/api/v1/users/active', query, signal, t('error.referenceOptionsUnavailable')), { staleTimeMs: 15_000, signal: controller.signal }).then(value => { if (userSearchGeneration.current === request && value) setUsers(value) }).catch(reason => { if (isAccessFailure(reason)) setUsers([]) })
   }, [cacheContext])
 
   const openCreate = (trigger: HTMLElement) => {
@@ -512,7 +530,7 @@ export function CommitmentsWorkspace({
       const etag = response.headers.get('ETag'); if (etag) etags.current[detail.id] = etag
       const next: Draft = { description: detail.description, category: detail.category, assignedUserId: detail.assignedUserId, dueDate: detail.dueDate ?? '', customerId: detail.customerId ?? '', activityId: detail.activityId ?? '' }
       setEditing(detail); setDraft(next); setBaseline(next)
-    } catch (reason) { setFormOpen(false); onEditingChange(false); setError(reason instanceof Error ? reason.message : 'Commitment could not be loaded.') }
+    } catch (reason) { setFormOpen(false); onEditingChange(false); setError(localizedFailureMessage(reason, t)) }
     finally { setSubmitting(false); onOperationPendingChange(false) }
   }
   const closeForm = (force = false) => { if (submitting && !force) return; setDiscardOpen(false); setFormOpen(false); setEditing(null); setFormError(null); idempotency.current = null; onEditingChange(false) }
@@ -534,25 +552,25 @@ export function CommitmentsWorkspace({
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); setFormError(null)
     const description = draft.description.trim()
-    if (!description || description.length > 2000) { setFormError('Description is required and must not exceed 2000 characters.'); return }
-    if (!draft.assignedUserId) { setFormError('An assigned user is required.'); return }
-    if (draft.activityId && draft.customerId && activities.find(item => item.id === draft.activityId)?.customerId && activities.find(item => item.id === draft.activityId)?.customerId !== draft.customerId) { setFormError('The selected Activity belongs to another Customer.'); return }
+    if (!description || description.length > 2000) { setFormError(t('error.commitmentDescriptionRequired')); return }
+    if (!draft.assignedUserId) { setFormError(t('error.commitmentAssignedUserRequired')); return }
+    if (draft.activityId && draft.customerId && activities.find(item => item.id === draft.activityId)?.customerId && activities.find(item => item.id === draft.activityId)?.customerId !== draft.customerId) { setFormError(t('error.commitmentCustomerMismatch')); return }
     const body = { description, category: draft.category, assignedUserId: draft.assignedUserId, dueDate: draft.dueDate || null, ...(!editing ? { activityId: draft.activityId || null, customerId: draft.customerId || null } : {}) }
     const fingerprint = JSON.stringify(body)
     if (!editing && (!idempotency.current || idempotency.current.fingerprint !== fingerprint)) idempotency.current = { key: crypto.randomUUID(), fingerprint }
     setSubmitting(true); onOperationPendingChange(true)
     try {
-      const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' }); if (!csrfResponse.ok) throw new Error('Unable to obtain a CSRF token.')
+      const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' }); if (!csrfResponse.ok) throw new Error(t('error.csrfTokenUnavailable'))
       const csrf = await csrfResponse.json() as { token: string }
       const headers: Record<string, string> = { 'Content-Type': editing ? 'application/merge-patch+json' : 'application/json', 'X-CSRF-TOKEN': csrf.token }
       if (editing) headers['If-Match'] = etags.current[editing.id] ?? ''
       else headers['Idempotency-Key'] = idempotency.current?.key ?? crypto.randomUUID()
       const response = await fetch(editing ? `/api/v1/commitments/${editing.id}` : '/api/v1/commitments', { method: editing ? 'PATCH' : 'POST', credentials: 'include', headers, body: JSON.stringify(body), cache: 'no-store' })
-      if (!response.ok) { setFormError(commitmentError(response, await readProblem(response))); return }
+      if (!response.ok) { setFormError(commitmentErrorMessage(response, await readProblem(response))); return }
       const etag = response.headers.get('ETag'); if (editing && etag) etags.current[editing.id] = etag
       serverStateCache.invalidate(buildCacheKey(cacheContext, 'commitments:list'))
       closeForm(true); await loadPage(page)
-    } catch (reason) { setFormError(reason instanceof Error ? reason.message : 'Commitment could not be saved.') }
+    } catch (reason) { setFormError(localizedFailureMessage(reason, t)) }
     finally { setSubmitting(false); onOperationPendingChange(false) }
   }
 
@@ -561,15 +579,45 @@ export function CommitmentsWorkspace({
     setTransitionSubmitting(true); setTransitionError(null); onOperationPendingChange(true)
     try {
       const detailResponse = await fetch(`/api/v1/commitments/${transitionTarget.commitment.id}`, { credentials: 'include', cache: 'no-store' }); if (!detailResponse.ok) { setTransitionError(await readProblem(detailResponse)); return }
-      const etag = detailResponse.headers.get('ETag'); if (!etag) { setTransitionError('A current commitment version is required before saving.'); return }
-      const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' }); if (!csrfResponse.ok) throw new Error('Unable to obtain a CSRF token.')
+      const etag = detailResponse.headers.get('ETag'); if (!etag) { setTransitionError(t('error.preconditionRequired')); return }
+      const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' }); if (!csrfResponse.ok) throw new Error(t('error.csrfTokenUnavailable'))
       const csrf = await csrfResponse.json() as { token: string }
       const response = await fetch(`/api/v1/commitments/${transitionTarget.commitment.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': csrf.token, 'If-Match': etag }, body: JSON.stringify({ status: transitionTarget.status }), cache: 'no-store' })
-      if (!response.ok) { setTransitionError(commitmentError(response, await readProblem(response))); return }
+      if (!response.ok) { setTransitionError(commitmentErrorMessage(response, await readProblem(response))); return }
       serverStateCache.invalidate(buildCacheKey(cacheContext, 'commitments:list'))
       setTransitionTarget(null); await loadPage(page)
-    } catch (reason) { setTransitionError(reason instanceof Error ? reason.message : 'Commitment could not be updated.') }
+    } catch (reason) { setTransitionError(localizedFailureMessage(reason, t)) }
     finally { setTransitionSubmitting(false); onOperationPendingChange(false) }
+  }
+
+  const openDelete = (commitment: Commitment, trigger: HTMLButtonElement) => {
+    deleteTrigger.current = trigger
+    setDeleteError(null)
+    setDeleteTarget(commitment)
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || role !== 'ADMIN') return
+    setDeleteSubmitting(true); setDeleteError(null); onOperationPendingChange(true)
+    try {
+      const detailResponse = await fetch(`/api/v1/commitments/${deleteTarget.id}`, { credentials: 'include', cache: 'no-store' })
+      if (!detailResponse.ok) { setDeleteError(await readProblem(detailResponse)); return }
+      const etag = detailResponse.headers.get('ETag')
+      if (!etag) { setDeleteError(t('error.preconditionRequired')); return }
+      const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
+      if (!csrfResponse.ok) throw new Error(t('error.csrfTokenUnavailable'))
+      const csrf = await csrfResponse.json() as { token: string }
+      const response = await fetch(`/api/v1/commitments/${deleteTarget.id}`, {
+        method: 'DELETE', credentials: 'include', cache: 'no-store',
+        headers: { 'X-CSRF-TOKEN': csrf.token, 'If-Match': etag },
+      })
+      if (!response.ok) { setDeleteError(commitmentErrorMessage(response, await readProblem(response))); return }
+      delete etags.current[deleteTarget.id]
+      setDeleteTarget(null)
+      serverStateCache.invalidate(buildCacheKey(cacheContext, 'commitments:list'))
+      await loadPage(page)
+    } catch (reason) { setDeleteError(localizedFailureMessage(reason, t)) }
+    finally { setDeleteSubmitting(false); onOperationPendingChange(false) }
   }
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
@@ -578,19 +626,19 @@ export function CommitmentsWorkspace({
   const activitiesHaveMore = Boolean(activityCursors.current.upcoming || activityCursors.current.history)
   const searchFilterActivities = useCallback((query: string) => searchActivities(query, filters.customerId), [filters.customerId, searchActivities])
   return <section className="page-section commitments-workspace" aria-labelledby="commitments-title">
-    <div className="page-header"><div><p className="eyebrow">{customerContext ? 'Customer / Commitments' : 'Workspace / Commitments'}</p><h2 id="commitments-title">Commitments</h2><p className="page-description">{customerContext ? `Shared follow-ups for ${customerContext.label}.` : 'Shared follow-ups across customers and activities.'}</p></div><button type="button" onClick={event => openCreate(event.currentTarget)} disabled={submitting || transitionSubmitting}>New commitment</button></div>
+    <div className="page-header"><div><p className="eyebrow">{phrase(customerContext ? 'Customer / Commitments' : 'Workspace / Commitments')}</p><h2 id="commitments-title"><Phrase source={"Commitments"} /></h2><p className="page-description">{customerContext ? t('commitment.sharedFollowUpFor', { customer: customerContext.label }) : t('commitment.sharedFollowUpsDescription')}</p></div><button type="button" onClick={event => openCreate(event.currentTarget)} disabled={submitting || transitionSubmitting}><Phrase source={"New commitment"} /></button></div>
     <div className="customer-filters commitment-filters">
-      <SearchableSelect label="Status" ariaLabel="Filter commitments by status" value={filters.status} options={STATUS_OPTIONS} onChange={value => updateFilter('status', value)} disabled={formOpen || submitting || transitionSubmitting} />
-      <SearchableSelect label="Category" ariaLabel="Filter commitments by category" value={filters.category} options={CATEGORY_OPTIONS} onChange={value => updateFilter('category', value)} disabled={formOpen || submitting || transitionSubmitting} />
-      <SearchableSelect label="Assigned user" ariaLabel="Filter commitments by assigned user" value={filters.assignedUserId} selectedOption={referenceOption(filters.assignedUserId, users.find(user => user.id === filters.assignedUserId)?.displayName, false, 'Loading user…', 'Unknown user')} options={[{ value: '', label: 'All users' }, ...users.map(user => ({ value: user.id, label: user.displayName || user.email || 'Unknown user' }))]} onQueryChange={searchUsers} onChange={value => updateFilter('assignedUserId', value)} disabled={formOpen || submitting || transitionSubmitting} />
-      {!customerContext && <SearchableSelect label="Customer" ariaLabel="Filter commitments by customer" value={filters.customerId} selectedOption={referenceOption(filters.customerId, displayCustomer(filterCustomer), customerLoading, 'Loading customer…', 'Unavailable customer')} options={[{ value: '', label: 'All customers' }, ...customers.map(item => ({ value: item.id, label: displayCustomer(item) ?? 'Unavailable customer' }))]} loading={customerLoading} error={customerError} placeholder="Search customers" onQueryChange={searchCustomers} onChange={value => updateFilter('customerId', value)} disabled={formOpen || submitting || transitionSubmitting} />}
-      <SearchableSelect label="Activity" ariaLabel="Filter commitments by activity" value={filters.activityId} selectedOption={referenceOption(filters.activityId, filterActivity?.title, activityLoading, 'Loading activity…', 'Unavailable activity')} options={[{ value: '', label: 'All activities' }, ...activities.map(item => ({ value: item.id, label: item.title || 'Unavailable activity' }))]} loading={activityLoading} error={activityError} placeholder="Search activities" onQueryChange={searchFilterActivities} onLoadMore={loadMoreActivities} hasMore={activitiesHaveMore} onChange={value => updateFilter('activityId', value)} disabled={formOpen || submitting || transitionSubmitting} />
-      <label>Due from<input type="date" value={filters.dueDateFrom} onChange={event => updateFilter('dueDateFrom', event.target.value)} disabled={filters.withoutDueDate || formOpen || submitting || transitionSubmitting} /></label>
-      <label>Due to<input type="date" value={filters.dueDateTo} onChange={event => updateFilter('dueDateTo', event.target.value)} disabled={filters.withoutDueDate || formOpen || submitting || transitionSubmitting} /></label>
-      <label className="checkbox-label"><input type="checkbox" checked={filters.withoutDueDate} onChange={event => updateFilter('withoutDueDate', event.target.checked)} disabled={formOpen || submitting || transitionSubmitting} />Without due date</label>
+      <SearchableSelect label={t('activity.status')} ariaLabel={t('commitment.filter.status')} value={filters.status} options={translatedStatusOptions} onChange={value => updateFilter('status', value)} disabled={formOpen || submitting || transitionSubmitting} />
+      <SearchableSelect label={t('commitment.categoryLabel')} ariaLabel={t('commitment.filter.category')} value={filters.category} options={translatedCategoryOptions} onChange={value => updateFilter('category', value)} disabled={formOpen || submitting || transitionSubmitting} />
+      <SearchableSelect label={phrase('Assigned user')} ariaLabel={phrase('Filter commitments by assigned user')} value={filters.assignedUserId} selectedOption={referenceOption(filters.assignedUserId, users.find(user => user.id === filters.assignedUserId)?.displayName, false, phrase('Loading user…'), phrase('Unknown user'))} options={[{ value: '', label: phrase('All users') }, ...users.map(user => ({ value: user.id, label: user.displayName || user.email || phrase('Unknown user') }))]} onQueryChange={searchUsers} onChange={value => updateFilter('assignedUserId', value)} disabled={formOpen || submitting || transitionSubmitting} />
+      {!customerContext && <SearchableSelect label={t('customer.customer')} ariaLabel={phrase('Filter commitments by customer')} value={filters.customerId} selectedOption={referenceOption(filters.customerId, displayCustomer(filterCustomer), customerLoading, phrase('Loading customer…'), t('commitment.dialog.unavailableCustomer'))} options={[{ value: '', label: phrase('All customers') }, ...customers.map(item => ({ value: item.id, label: displayCustomer(item) ?? t('commitment.dialog.unavailableCustomer') }))]} loading={customerLoading} error={customerError} placeholder={phrase('Search customers')} onQueryChange={searchCustomers} onChange={value => updateFilter('customerId', value)} disabled={formOpen || submitting || transitionSubmitting} />}
+      <SearchableSelect label={t('calendar.activityTitle')} ariaLabel={phrase('Filter commitments by activity')} value={filters.activityId} selectedOption={referenceOption(filters.activityId, filterActivity?.title, activityLoading, phrase('Loading activity…'), t('commitment.dialog.unavailableActivity'))} options={[{ value: '', label: phrase('All activities') }, ...activities.map(item => ({ value: item.id, label: item.title || t('commitment.dialog.unavailableActivity') }))]} loading={activityLoading} error={activityError} placeholder={t('commitment.dialog.searchActivities')} onQueryChange={searchFilterActivities} onLoadMore={loadMoreActivities} hasMore={activitiesHaveMore} onChange={value => updateFilter('activityId', value)} disabled={formOpen || submitting || transitionSubmitting} />
+      <label><Phrase source={"Due from"} /><input type="date" value={filters.dueDateFrom} onChange={event => updateFilter('dueDateFrom', event.target.value)} disabled={filters.withoutDueDate || formOpen || submitting || transitionSubmitting} /></label>
+      <label><Phrase source={"Due to"} /><input type="date" value={filters.dueDateTo} onChange={event => updateFilter('dueDateTo', event.target.value)} disabled={filters.withoutDueDate || formOpen || submitting || transitionSubmitting} /></label>
+      <label className="checkbox-label"><input type="checkbox" checked={filters.withoutDueDate} onChange={event => updateFilter('withoutDueDate', event.target.checked)} disabled={formOpen || submitting || transitionSubmitting} /><Phrase source={"Without due date"} /></label>
     </div>
-    {loading && <p role="status">Loading commitments...</p>}{refreshing && !loading && <p role="status">Refreshing commitments...</p>}{error && <p role="alert" className="feedback error-feedback">{error} <button type="button" className="link-button inline-action" onClick={() => void loadPage(page)}>Retry</button></p>}
-    {!loading && !error && items.length === 0 && <p role="status" className="empty-state">No commitments match the selected filters.</p>}
+    {loading && <p role="status"><Phrase source={"Loading commitments..."} /></p>}{refreshing && !loading && <p role="status"><Phrase source={"Refreshing commitments..."} /></p>}{error && <p role="alert" className="feedback error-feedback">{error} <button type="button" className="link-button inline-action" onClick={() => void loadPage(page)}><Phrase source={"Retry"} /></button></p>}
+    {!loading && !error && items.length === 0 && <p role="status" className="empty-state"><Phrase source={"No commitments match the selected filters."} /></p>}
     {items.length > 0 && <ul className="record-list commitment-workspace-list">{items.map(commitment => {
       const overdue = commitmentIsOverdue(commitment)
       const mapped = labels[commitment.customerId ?? ''] ?? {}
@@ -599,15 +647,16 @@ export function CommitmentsWorkspace({
       const activityLabelPending = Boolean(commitment.activityId) && !Object.prototype.hasOwnProperty.call(activityMapped, 'activity')
       return <li className="commitment-card commitment-workspace-card" key={commitment.id}>
         <div className="commitment-card-header"><strong>{commitment.description}</strong><span className={`status-pill status-${commitment.status.toLowerCase()}`}>{statusLabel(commitment.status)}</span></div>
-        <div className="commitment-card-meta"><span>{categoryLabel(commitment.category)}</span><span>Responsible: <ReferenceLabel label={commitment.assignedUserDisplayName} loadingLabel="Loading user…" unavailableLabel="Unknown user" /></span>{commitment.dueDate && <time dateTime={commitment.dueDate} className={overdue ? 'commitment-overdue' : undefined}>Due {commitment.dueDate}{overdue ? ' (overdue)' : ''}</time>}</div>
-        <div className="commitment-card-links"><span>Customer: <ReferenceLabel label={mapped.customer} loading={customerLabelPending} loadingLabel="Loading customer…" unavailableLabel={commitment.customerId ? 'Unavailable customer' : 'None'} /></span><span>Activity: <ReferenceLabel label={activityMapped.activity} loading={activityLabelPending} loadingLabel="Loading activity…" unavailableLabel={commitment.activityId ? 'Unavailable activity' : 'None'} /></span></div>
-        {detailsId === commitment.id && <div className="commitment-card-details"><p><strong>Created:</strong> {new Date(commitment.createdAtUtc).toLocaleString()}</p><p><strong>Updated:</strong> {new Date(commitment.updatedAtUtc).toLocaleString()}</p></div>}
-        <div className="record-actions"><button type="button" className="secondary-button" onClick={() => setDetailsId(current => current === commitment.id ? null : commitment.id)}>{detailsId === commitment.id ? 'Hide details' : 'View details'}</button>{commitment.customerId && <button type="button" className="secondary-button" onClick={() => navigate(`/customers/${commitment.customerId}?tab=activities`)}>Open customer</button>}{commitment.status === 'OPEN' && <><button type="button" onClick={event => void openEdit(commitment, event.currentTarget)}>Edit commitment</button><button type="button" className="secondary-button" onClick={() => { setTransitionError(null); setTransitionTarget({ commitment, status: 'COMPLETED' }) }}>Mark completed</button><button type="button" className="danger-action" onClick={() => { setTransitionError(null); setTransitionTarget({ commitment, status: 'CANCELLED' }) }}>Cancel commitment</button></>}</div>
+        <div className="commitment-card-meta"><span>{categoryLabel(commitment.category)}</span><span><Phrase source={"Responsible: "} /><ReferenceLabel label={commitment.assignedUserDisplayName} loadingLabel={phrase('Loading user…')} unavailableLabel={phrase('Unknown user')} /></span>{commitment.dueDate && <time dateTime={commitment.dueDate} className={overdue ? 'commitment-overdue' : undefined}>{t('calendar.due')} {formatDate(new Date(`${commitment.dueDate}T12:00:00Z`), { dateStyle: 'medium', timeZone: 'UTC' })}{overdue ? ` (${phrase('Overdue')})` : ''}</time>}</div>
+        <div className="commitment-card-links"><span><Phrase source={"Customer:"} /> <ReferenceLabel label={mapped.customer} loading={customerLabelPending} loadingLabel={phrase('Loading customer…')} unavailableLabel={commitment.customerId ? t('commitment.dialog.unavailableCustomer') : phrase('None')} /></span><span><Phrase source={"Activity:"} /> <ReferenceLabel label={activityMapped.activity} loading={activityLabelPending} loadingLabel={phrase('Loading activity…')} unavailableLabel={commitment.activityId ? t('commitment.dialog.unavailableActivity') : phrase('None')} /></span></div>
+        {detailsId === commitment.id && <div className="commitment-card-details"><p><strong><Phrase source={"Created:"} /></strong> {formatDate(commitment.createdAtUtc, { dateStyle: 'medium', timeStyle: 'short' })}</p><p><strong><Phrase source={"Updated:"} /></strong> {formatDate(commitment.updatedAtUtc, { dateStyle: 'medium', timeStyle: 'short' })}</p></div>}
+        <div className="record-actions"><button type="button" className="secondary-button" onClick={() => setDetailsId(current => current === commitment.id ? null : current)}><Phrase source={detailsId === commitment.id ? 'Hide details' : 'View details'} /></button>{commitment.customerId && <button type="button" className="secondary-button" onClick={() => navigate(`/customers/${commitment.customerId}?tab=activities`)}><Phrase source={"Open customer"} /></button>}{commitment.status === 'OPEN' && <><button type="button" onClick={event => void openEdit(commitment, event.currentTarget)}><Phrase source={"Edit commitment"} /></button><button type="button" className="secondary-button" onClick={() => { setTransitionError(null); setTransitionTarget({ commitment, status: 'COMPLETED' }) }}><Phrase source={"Mark completed"} /></button><button type="button" className="danger-action" onClick={() => { setTransitionError(null); setTransitionTarget({ commitment, status: 'CANCELLED' }) }}><Phrase source={"Cancel commitment"} /></button></>}{role === 'ADMIN' && <button type="button" className="danger-action" onClick={event => openDelete(commitment, event.currentTarget)}>{t('commitment.delete')}</button>}</div>
       </li>
     })}</ul>}
-    {totalPages > 1 && <nav className="pagination commitment-pagination" aria-label="Commitments pagination"><button type="button" className="secondary-button" disabled={page <= 1 || loading || refreshing} onClick={() => setPage(current => Math.max(1, current - 1))}>Previous</button><span>Page {page} of {totalPages}</span><button type="button" className="secondary-button" disabled={page >= totalPages || loading || refreshing} onClick={() => setPage(current => Math.min(totalPages, current + 1))}>Next</button></nav>}
+    {totalPages > 1 && <nav className="pagination commitment-pagination" aria-label={phrase('Commitments pagination')}><button type="button" className="secondary-button" disabled={page <= 1 || loading || refreshing} onClick={() => setPage(current => Math.max(1, current - 1))}><Phrase source={"Previous"} /></button><span><PageCount page={page} total={totalPages} /></span><button type="button" className="secondary-button" disabled={page >= totalPages || loading || refreshing} onClick={() => setPage(current => Math.min(totalPages, current + 1))}><Phrase source={"Next"} /></button></nav>}
     <CommitmentForm open={formOpen} editing={editing} draft={draft} initialDraft={baseline} assignedUsers={users} customers={customers} activities={activities} customerLoading={customerLoading} customerReferenceLoading={customerReferenceLoading} customerError={customerError} activityLoading={activityLoading} activityReferenceLoading={activityReferenceLoading} activityError={activityError} activityDisabled={!draft.customerId} customerContext={customerContext} onSearchActivities={searchActivities} onLoadMoreActivities={loadMoreActivities} activitiesHaveMore={activitiesHaveMore} formError={formError} submitting={submitting} onDraftChange={updateDraft} onSearchCustomers={searchCustomers} onSearchUsers={searchUsers} onDirtyChange={onEditingChange} onCustomerChange={onCustomerChange} onActivityChange={onActivityChange} onSubmit={submit} onCancel={cancelForm} onRequestClose={cancelForm} returnFocus={formTrigger.current} />
-    {transitionTarget && <ConfirmationDialog title={`${transitionTarget.status === 'COMPLETED' ? 'Complete' : 'Cancel'} commitment?`} description="This state transition cannot be reversed." confirmLabel={transitionTarget.status === 'COMPLETED' ? 'Mark completed' : 'Cancel commitment'} confirmClassName={transitionTarget.status === 'CANCELLED' ? 'danger-action' : undefined} busyLabel="Saving..." error={transitionError} isSubmitting={transitionSubmitting} onCancel={() => { if (!transitionSubmitting) setTransitionTarget(null) }} onConfirm={() => void confirmTransition()} />}
-    {discardOpen && <ConfirmationDialog title="Discard unsaved commitment changes?" description="Finish editing the commitment to continue." confirmLabel="Discard changes" returnFocus={discardTrigger.current} onCancel={() => setDiscardOpen(false)} onConfirm={() => closeForm(true)} />}
+    {transitionTarget && <ConfirmationDialog title={t(transitionTarget.status === 'COMPLETED' ? 'commitment.transition.completeQuestion' : 'commitment.transition.cancelQuestion')} description={t('commitment.transition.description', { status: statusLabel(transitionTarget.status) })} confirmLabel={phrase(transitionTarget.status === 'COMPLETED' ? 'Mark completed' : 'Cancel commitment')} confirmClassName={transitionTarget.status === 'CANCELLED' ? 'danger-action' : undefined} busyLabel={phrase('Saving...')} error={transitionError} isSubmitting={transitionSubmitting} onCancel={() => { if (!transitionSubmitting) setTransitionTarget(null) }} onConfirm={() => void confirmTransition()} />}
+    {deleteTarget && <ConfirmationDialog title={t('commitment.deleteQuestion')} description={t('commitment.deleteDescription')} confirmLabel={t('commitment.delete')} confirmClassName="danger-action" busyLabel={t('commitment.deleting')} error={deleteError} isSubmitting={deleteSubmitting} returnFocus={deleteTrigger.current} onCancel={() => { if (!deleteSubmitting) { setDeleteTarget(null); setDeleteError(null) } }} onConfirm={() => void confirmDelete()} />}
+    {discardOpen && <ConfirmationDialog title={t('commitment.discardQuestion')} description={t('navigation.commitmentDiscardDescription')} confirmLabel={t('common.discardChanges')} returnFocus={discardTrigger.current} onCancel={() => setDiscardOpen(false)} onConfirm={() => closeForm(true)} />}
   </section>
 }

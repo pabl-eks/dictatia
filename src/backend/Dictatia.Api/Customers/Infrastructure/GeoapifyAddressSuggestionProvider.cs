@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Dictatia.Api.Customers.Application;
 using Microsoft.Extensions.Options;
 
@@ -109,7 +110,7 @@ public sealed class GeoapifyAddressSuggestionProvider(
         candidate = new AddressSuggestionCandidate(
             formatted.Trim(),
             addressLine1.Trim(),
-            ReadBoundedText(result, "address_line2", 200),
+            ReadStreetAddressRemainder(result),
             ReadBoundedText(result, "postcode", 32),
             ReadBoundedText(result, "city", 120),
             ReadBoundedText(result, "state", 120),
@@ -117,6 +118,32 @@ public sealed class GeoapifyAddressSuggestionProvider(
             decimal.Round(latitude, 6, MidpointRounding.AwayFromZero),
             decimal.Round(longitude, 6, MidpointRounding.AwayFromZero));
         return true;
+    }
+
+    private static string? ReadStreetAddressRemainder(JsonElement result)
+    {
+        var addressLine2 = ReadBoundedText(result, "address_line2", 200);
+        if (addressLine2 is null) return null;
+
+        var locationComponents = new[] { "postcode", "city", "state", "county", "district", "suburb", "country" }
+            .Select(name => ReadText(result, name))
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Select(value => value!)
+            .ToArray();
+
+        var streetParts = addressLine2
+            .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(part => !locationComponents.Any(component => ContainsWholeAddressComponent(part, component)))
+            .ToArray();
+        var remaining = string.Join(", ", streetParts);
+        return string.IsNullOrWhiteSpace(remaining) ? null : remaining;
+    }
+
+    private static bool ContainsWholeAddressComponent(string segment, string component)
+    {
+        if (component.Length < 2) return false;
+        var pattern = $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(component)}(?![\p{{L}}\p{{N}}])";
+        return Regex.IsMatch(segment, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
     private static string? ReadText(JsonElement parent, string name) =>

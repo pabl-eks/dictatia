@@ -21,7 +21,7 @@ describe('visit map local date range', () => {
   it('uses an exclusive end boundary and rejects an invalid or too-long range', () => {
     const oneDay = localDateRange('2026-11-16', '2026-11-16')
     expect(Date.parse(oneDay.toUtc) - Date.parse(oneDay.fromUtc)).toBeGreaterThan(0)
-    expect(localDateRange('2026-11-17', '2026-11-16').error).toContain('end date')
-    expect(localDateRange('2026-01-01', '2026-04-10').error).toContain('93 elapsed days')
+    expect(localDateRange('2026-11-17', '2026-11-16').error).toBe('maps.dateOrder')
+    expect(localDateRange('2026-01-01', '2026-04-10').error).toBe('maps.rangeLimit')
   })
 })

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useLocalization } from './localization'
 
 type DurationInputProps = {
   valueMinutes: number | null
@@ -13,6 +14,7 @@ function parts(valueMinutes: number | null) {
 
 /** A bounded, reusable duration editor. The API continues to use UTC instants. */
 export function DurationInput({ valueMinutes, onChange, disabled = false }: DurationInputProps) {
+  const { t, phrase } = useLocalization()
   const initial = parts(valueMinutes)
   const [hours, setHours] = useState(initial.hours)
   const [minutes, setMinutes] = useState(initial.minutes)
@@ -35,7 +37,7 @@ export function DurationInput({ valueMinutes, onChange, disabled = false }: Dura
     const parsedHours = nextHours === '' ? 0 : Number(nextHours)
     const parsedMinutes = nextMinutes === '' ? 0 : Number(nextMinutes)
     if (!Number.isInteger(parsedHours) || parsedHours < 0 || !Number.isInteger(parsedMinutes) || parsedMinutes < 0 || parsedMinutes > 59) {
-      setError('Enter a non-negative duration; minutes must be between 0 and 59.')
+      setError(t('activity.durationInvalid'))
       return
     }
     setError(null)
@@ -43,10 +45,10 @@ export function DurationInput({ valueMinutes, onChange, disabled = false }: Dura
   }
 
   return <fieldset className="duration-input" disabled={disabled}>
-    <legend>Duration (optional)</legend>
+    <legend>{phrase('Duration (optional)')}</legend>
     <div className="duration-input-fields">
-      <label>Hours<input aria-label="Duration hours" type="number" min="0" step="1" inputMode="numeric" value={hours} onChange={event => change(event.target.value, minutes)} /></label>
-      <label>Minutes<input aria-label="Duration minutes" type="number" min="0" max="59" step="1" inputMode="numeric" value={minutes} onChange={event => change(hours, event.target.value)} /></label>
+      <label>{phrase('Hours')}<input aria-label={phrase('Duration hours')} type="number" min="0" step="1" inputMode="numeric" value={hours} onChange={event => change(event.target.value, minutes)} /></label>
+      <label>{phrase('Minutes')}<input aria-label={phrase('Duration minutes')} type="number" min="0" max="59" step="1" inputMode="numeric" value={minutes} onChange={event => change(hours, event.target.value)} /></label>
     </div>
     {error && <p role="alert" className="field-error">{error}</p>}
   </fieldset>

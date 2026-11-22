@@ -246,10 +246,10 @@ and concurrency rules.
 
 - **Status:** DONE - Slices 1-3 implemented, validated and accepted
 - **Value:** Follow-ups become trackable shared records.
-- **Detailed plan:** [MVP-008 - Commitments](MVP-008-COMMITMENTS.md). The approved baseline defines shared records, `OPEN`/`COMPLETED`/`CANCELLED` lifecycle, required responsible member, optional due date and immutable Activity/Customer references, independent Bearer scopes, ETags and seven-day idempotent creation. Every Activity has a Customer; PostgreSQL now enforces Activity-linked Commitment same-Customer integrity with a composite FK and an Activity-requires-Customer CHECK, while legacy inconsistencies fail migration with remediation guidance. Slices 1-3 are `DONE`, including backend paths, migration, enum serialization, PostgreSQL/Testcontainers tests, Activity-context integration, workspace navigation, server-side pagination, filters and ETag/idempotency UX.
-- **Scope:** Shared Commitment create/list/get/update, description/category/responsible member, optional calendar due date, terminal status transitions, optional originating Activity and Customer, bounded filters/pagination, attribution, concurrency and Activity/customer UI integration.
-- **Excludes:** Physical deletion, reminders, notifications, recurring work, calendar synchronization, private ownership and AI auto-creation.
-- **Security/tests:** Enforce active membership, CSRF, independent `commitments.read`/`commitments.write`, same-workspace references, Activity/Customer consistency, strong ETags, idempotency, restrictive deletion references and safe denial paths with PostgreSQL concurrency coverage. Commitment forms report actual dirty state, pending writes remain locked, and customer-scoped Activity searches issue one logical request sequence without stale-response contamination.
+- **Detailed plan:** [MVP-008 - Commitments](MVP-008-COMMITMENTS.md). The approved baseline defines shared records, `OPEN`/`COMPLETED`/`CANCELLED` lifecycle, required responsible member, optional due date and immutable Activity/Customer references, independent Bearer scopes, ETags and seven-day idempotent creation. A post-acceptance correction adds Admin-only physical deletion in any status using CSRF and `If-Match`; Members and Bearer integrations remain denied. Every Activity has a Customer; PostgreSQL enforces Activity-linked Commitment same-Customer integrity with a composite FK and an Activity-requires-Customer CHECK. Slices 1-3 remain `DONE`.
+- **Scope:** Shared Commitment create/list/get/update and Admin-only physical deletion in any status; description/category/responsible member, optional calendar due date, terminal status transitions, optional originating Activity and Customer, bounded filters/pagination, attribution, concurrency and Activity/customer UI integration.
+- **Excludes:** Reminders, notifications, recurring work, calendar synchronization, private ownership and AI auto-creation.
+- **Security/tests:** Enforce active membership, CSRF, independent `commitments.read`/`commitments.write`, same-workspace references, Activity/Customer consistency, strong ETags, idempotency, Admin-only deletion with `If-Match`, denial for Members/Bearer credentials and safe denial paths with PostgreSQL concurrency coverage. Commitment forms report actual dirty state, pending writes remain locked, and customer-scoped Activity searches issue one logical request sequence without stale-response contamination.
 - **Acceptance/demo:** A Member creates a shared commitment, another Member reads and updates it, and the Activity flow can create or update a commitment without cross-customer references.
 - **Dependencies:** MVP-007.
 - **Implementation:** One functional increment with internal implementation slices for domain/API, Activity/customer integration and workspace UX/release hardening. Slices 1-3 and the final release review are complete; the increment is `DONE`.
@@ -452,16 +452,35 @@ and concurrency rules.
 
 ### MVP-015 — MVP release hardening
 
-- **Status:** PLANNED
+- **Status:** IN_PROGRESS
 - **Value:** A new operator can install, protect, back up and demonstrate Dictatia.
 - **Implementation plan:** [MVP-015 Bilingual Application, Demo Data and Release Readiness](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md).
-- **Scope and order:** One MVP-015 increment, ordered before deployment work: (1) complete English/Castilian Spanish localization with a language selector, persistent user preference and localized transactional emails; (2) an optional, explicitly confirmed, one-time demo package after first-user bootstrap containing 10 fictional Customers and 100 Activities (two per type per Customer, one completed past and one planned overdue); then (3) production-oriented Compose, reverse-proxy guidance, persistent volumes, migrations, backup/restore drill, controlled Swagger, integration-credential walkthrough, fictional E2E and mobile/accessibility review across voice registration, structured queries, Home/dashboard, offline capture, calendar and map.
-- **Excludes:** Kubernetes and mandatory external observability.
-- **Security/tests:** Keep API codes/data locale-neutral and enforce active membership/role/CSRF; user language is not authorization. Demo seeding is Admin-only, opt-in, API-first, limited to an empty workspace, atomic, version-marked and safe under retries/concurrency. Use fictional data only, no AI/geocoding/provider calls, no public DB/storage, HTTPS/headers guidance, secret/dependency scans, request limits and safe health. Verify language completeness, seed counts/relationships, fresh install, migration, restore, full UI/integration-credential flows and AI-outage fallback.
-- **Acceptance/demo:** The user can switch the complete application between English and Spanish and retain the preference; transactional email uses the recipient language. After first-user bootstrap, an Admin can explicitly load exactly 10 fictional Customers and 100 correctly dated Activities once, while skipping leaves a clean workspace. Then MVP acceptance criteria pass and exact release commands/results are recorded.
-- **Dependencies:** Accepted MVP-009.1, MVP-010, MVP-011, MVP-012, MVP-012.1, MVP-012.2, MVP-012.3, MVP-012.4, MVP-013 and MVP-014. MVP-015 is the global MVP closure gate, not a dependency of those parallel lines.
-- **Commit:** `feat(release): localize app, add demo data and verify MVP`
+- **Delivery order:** MVP-015.1 localization, MVP-015.2 demo data, then MVP-015.3 release readiness. The localization slice is implemented and IN_REVIEW; the remaining slices stay PLANNED.
+- **Security/tests:** Keep API codes and data locale-neutral; user language is not authorization. Demo seeding remains Admin-only, opt-in, atomic, version-marked and restricted to an empty workspace. No live providers or real customer data.
+- **Dependencies:** Accepted MVP-009.1, MVP-010, MVP-011, MVP-012, MVP-012.1, MVP-012.2, MVP-012.3, MVP-012.4, MVP-013 and MVP-014. MVP-015 remains the global MVP closure gate.
 
+### MVP-015.1 — Complete application localization
+
+- **Status:** IN_REVIEW
+- **Value:** Every application screen and transactional identity email can be used in English or Castilian Spanish.
+- **Scope:** Typed en/es-ES catalogs, selector on public and authenticated screens, persisted account and invitation language, email resource localization, locale-aware date/number/country formatting, and localized stable API errors. CRM text, transcripts, AI content, API field names and enum values remain unchanged.
+- **Security/tests:** Preference writes require an active cookie session and CSRF; Bearer integrations are denied. Invitation locale is allowlisted and the recipient locale carries through OTP registration; recovery email uses account preference. Test both catalogs, language precedence, auth/CSRF, email language, migration compatibility and representative frontend flows.
+- **Verification:** Release build passed; all unit, integration and contract tests passed; frontend lint, all frontend tests, production build, OpenAPI contract tests and dotnet format passed. The production bundle still reports the existing greater-than-500-kB chunk warning. dotnet-ef is not installed, so the dedicated pending-model-changes CLI check could not run; migration model and historical-schema integration tests passed.
+- **Commit:** feat(i18n): add English and Spanish application localization
+
+### MVP-015.2 — Opt-in fictional demo data
+
+- **Status:** PLANNED
+- **Value:** An Admin can populate a fresh workspace with a complete fictional dataset for manual demonstrations.
+- **Scope:** Versioned fixture with 10 fictional Customers and 100 Activities, explicit opt-in, preview/skip, atomic idempotent one-time seeding, and no Contacts, Commitments, audio or AI records.
+- **Security/tests:** Admin cookie + CSRF only; refuse non-empty workspaces; preserve attribution and standard creation origin; test retries, concurrency and rollback.
+
+### MVP-015.3 — Release readiness and deployment operations
+
+- **Status:** PLANNED
+- **Value:** A new operator can securely install, back up, restore and verify a production-oriented deployment.
+- **Scope:** Compose, reverse-proxy/HTTPS, persistent volumes, migrations, backup/restore drill, controlled Swagger, integration-credential walkthrough, fictional end-to-end flow, accessibility/mobile review and the final MVP acceptance matrix.
+- **Excludes:** Kubernetes and mandatory external observability.
 ## V1
 
 | ID | Status | Value and scope | Security/tests and acceptance | Dependency / commit |

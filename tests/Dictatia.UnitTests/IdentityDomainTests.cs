@@ -5,6 +5,18 @@ namespace Dictatia.UnitTests;
 
 public sealed class IdentityDomainTests
 {
+    [Theory]
+    [InlineData("en", true)]
+    [InlineData("es-ES", true)]
+    [InlineData("es", false)]
+    [InlineData("fr-FR", false)]
+    [InlineData(null, false)]
+    public void Only_supported_language_tags_are_accepted(string? language, bool expected)
+    {
+        Assert.Equal(expected, SupportedLanguage.IsSupported(language));
+        Assert.Equal(expected ? language : "en", SupportedLanguage.OrEnglish(language));
+    }
+
     [Fact]
     public void Instance_can_transition_to_initialized_only_once()
     {

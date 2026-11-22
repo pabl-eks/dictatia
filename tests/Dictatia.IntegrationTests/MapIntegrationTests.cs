@@ -28,19 +28,7 @@ public sealed class MapIntegrationTests(IdentityPostgresFixture postgres) : ICla
         var migrator = db.Database.GetService<IMigrator>();
         await migrator.MigrateAsync("20261113160000_AiJobResultWarnings");
 
-        var userId = Guid.NewGuid();
-        db.Users.Add(new ApplicationUser
-        {
-            Id = userId,
-            UserName = "legacy-map@example.com",
-            NormalizedUserName = "LEGACY-MAP@EXAMPLE.COM",
-            Email = "legacy-map@example.com",
-            NormalizedEmail = "LEGACY-MAP@EXAMPLE.COM",
-            DisplayName = "Legacy map actor",
-            SecurityStamp = Guid.NewGuid().ToString(),
-            ConcurrencyStamp = Guid.NewGuid().ToString()
-        });
-        await db.SaveChangesAsync();
+        var userId = await LegacyUserSeed.InsertAsync(db, "legacy-map@example.com", "Legacy map actor");
 
         var customerId = Guid.NewGuid();
         var addressId = Guid.NewGuid();

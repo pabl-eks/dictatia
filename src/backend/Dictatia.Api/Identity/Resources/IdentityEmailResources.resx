@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="InvitationSubject" xml:space="preserve"><value>You have been invited to join Dictatia</value></data>
+  <data name="InvitationText" xml:space="preserve"><value>You have been invited to join Dictatia. Open {0} and request a verification code through the Complete registration by invitation form. The invitation expires at {1}. If you did not expect this invitation, you can ignore this message.</value></data>
+  <data name="InvitationHtml" xml:space="preserve"><value>&lt;p&gt;You have been invited to join Dictatia.&lt;/p&gt;&lt;p&gt;&lt;a href="{0}"&gt;Complete registration by invitation&lt;/a&gt; and request a verification code.&lt;/p&gt;&lt;p&gt;The invitation expires at {1}. If you did not expect this invitation, you can ignore this message.&lt;/p&gt;</value></data>
+  <data name="OtpSubject" xml:space="preserve"><value>Dictatia verification code</value></data>
+  <data name="OtpText" xml:space="preserve"><value>Use verification code {0} at {1} to complete your Dictatia registration. The code expires at {2}.</value></data>
+  <data name="OtpHtml" xml:space="preserve"><value>&lt;p&gt;Use verification code &lt;strong&gt;{0}&lt;/strong&gt; at &lt;a href="{1}"&gt;Dictatia&lt;/a&gt; to complete your registration.&lt;/p&gt;&lt;p&gt;The code expires at {2}.&lt;/p&gt;</value></data>
+  <data name="RecoverySubject" xml:space="preserve"><value>Dictatia password recovery code</value></data>
+  <data name="RecoveryText" xml:space="preserve"><value>Use password recovery code {0} at {1} to reset your Dictatia password. The code expires at {2}.</value></data>
+  <data name="RecoveryHtml" xml:space="preserve"><value>&lt;p&gt;Use password recovery code &lt;strong&gt;{0}&lt;/strong&gt; at &lt;a href="{1}"&gt;Dictatia&lt;/a&gt; to reset your password.&lt;/p&gt;&lt;p&gt;The code expires at {2}.&lt;/p&gt;</value></data>
+</root>

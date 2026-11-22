@@ -250,6 +250,37 @@ public sealed class CommitmentService(
     public Task<Commitment?> GetAsync(Guid commitmentId, CancellationToken cancellationToken) =>
         db.Commitments.AsNoTracking().SingleOrDefaultAsync(item => item.Id == commitmentId, cancellationToken);
 
+    public async Task<CommitmentMutationResult> DeleteAsync(Guid commitmentId, string? ifMatch,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(ifMatch)) return CommitmentMutationResult.PreconditionRequired;
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var commitment = await db.Commitments.FromSqlInterpolated(
+            $"SELECT * FROM \"dictatia\".\"Commitments\" WHERE \"Id\" = {commitmentId} FOR UPDATE")
+            .SingleOrDefaultAsync(cancellationToken);
+        if (commitment is null) return CommitmentMutationResult.NotFound;
+        if (!CustomerService.ETagMatches(commitment.ConcurrencyToken, ifMatch))
+            return CommitmentMutationResult.PreconditionFailed;
+
+        db.Commitments.Remove(commitment);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return CommitmentMutationResult.Success(commitment);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return CommitmentMutationResult.PreconditionFailed;
+        }
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return CommitmentMutationResult.Conflict("commitment_reference_conflict");
+        }
+    }
+
     public async Task<CommitmentMutationResult> UpdateAsync(Guid commitmentId, JsonObject patch,
         CustomerActor actor, string? ifMatch, CancellationToken cancellationToken)
     {

@@ -212,7 +212,7 @@ describe('CalendarPage', () => {
 
     expect(await screen.findByText('1 activities loaded. More activities are available.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Load more activities' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Calendar request failed (503).')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load more activities.')
     expect(screen.getByRole('button', { name: 'First activity' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Load more activities' })).toBeEnabled()
     const urls = fetchMock.mock.calls.map(([input]) => String(input)).filter(url => url.startsWith('/api/v1/calendar/activities?'))
@@ -283,7 +283,7 @@ describe('CalendarPage', () => {
     fireEvent.blur(card)
     await act(async () => { await vi.advanceTimersByTimeAsync(200) })
     fireEvent.mouseEnter(card)
-    expect(screen.getByRole('tooltip', { name: 'Commitment details' })).toHaveTextContent('DELIVERABLE · OPEN')
+    expect(screen.getByRole('tooltip', { name: 'Commitment details' })).toHaveTextContent('Deliverable · Open')
     fireEvent.mouseLeave(card)
     await act(async () => { await vi.advanceTimersByTimeAsync(200) })
     expect(screen.queryByRole('tooltip', { name: 'Commitment details' })).not.toBeInTheDocument()

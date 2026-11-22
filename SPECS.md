@@ -251,7 +251,9 @@ persistence contract.
   references, UTC timestamps, actor-XOR attribution and an opaque concurrency
   token. Creation defaults to `OPEN`; only `OPEN` -> `COMPLETED` or
   `CANCELLED` is allowed and terminal records remain readable but cannot be
-  reopened or patched. Activity and Customer references must belong to the
+  reopened or patched. Admins may permanently delete a Commitment in any status
+  with CSRF and a current ETag; Members and Bearer integrations cannot delete
+  Commitments. Activity and Customer references must belong to the
   same workspace and match when both are supplied; an Activity always has a
   non-null Customer and PostgreSQL enforces linked Commitment pairs with a
   composite `(ActivityId, CustomerId)` foreign key plus
@@ -375,7 +377,7 @@ historical filename recovery was required.
 - External calendar sync is **not** required in MVP.
 
 ### M6. MVP-015 localization, demo data and release readiness
-MVP-015 is one increment with an internal delivery order. Complete localization and demo-data work before deployment and release operations.
+MVP-015 is the global MVP release gate with three ordered delivery slices. MVP-015.1 localization is implemented and IN_REVIEW; MVP-015.2 demo data and MVP-015.3 release readiness remain PLANNED. Complete the first two slices before deployment and release operations.
 - Provide complete English and Castilian Spanish translations with an accessible language selector on authentication/onboarding and authenticated application screens. Persist a user's preference, localize transactional emails for the recipient, and format dates/numbers for the selected locale without changing UTC/timezone or API semantics. Translate interface/system messages only; do not translate stored CRM text, transcripts or AI output.
 - After the first Owner/Admin initializes the workspace, permit an explicit Admin choice to load an optional, versioned, entirely fictional demo dataset. It contains 10 Customers with primary map addresses and 100 Activities: two of each Activity type per Customer, one historical `COMPLETED` and one past-start `PLANNED` overdue item. Loading is atomic, one-time and idempotent; it is refused for a non-empty workspace. Skipping leaves the workspace unchanged. Do not seed during startup or migrations.
 - Then complete the documented Docker Compose deployment with API, web and PostgreSQL; the worker is optional until background processing demands a separate process.

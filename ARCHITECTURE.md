@@ -240,7 +240,9 @@ composite `(ActivityId, CustomerId)` foreign key and
 `CHECK (ActivityId IS NULL OR CustomerId IS NOT NULL)`; an incremental migration
 fails clearly on legacy inconsistent rows. No module reaches into another
 module's `DbSet`. Status is `OPEN`, `COMPLETED` or `CANCELLED`, with one-way
-terminal transitions and no physical DELETE operation. `commitments.read` and
+terminal transitions. An Admin may physically delete a Commitment in any status
+through the versioned API; this operation requires CSRF and a current ETag, and
+Bearer integrations cannot perform it. `commitments.read` and
 `commitments.write` are independent Bearer permissions; cookie mutations retain
 CSRF, and PATCH uses strong ETags. Creation reuses the existing seven-day,
 actor-isolated idempotency canonicalization. Restrictive foreign keys and

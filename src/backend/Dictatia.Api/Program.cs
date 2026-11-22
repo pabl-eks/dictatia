@@ -200,9 +200,10 @@ builder.Services.AddOpenApi("v1", options =>
                                            path == "/api/v1/users/active" ||
                                            path == "/api/v1/reference/countries";
                 var customerDelete = path == "/api/v1/customers/{customerId}" && operation.OperationId == "deleteCustomer";
+                var commitmentDelete = path == "/api/v1/commitments/{commitmentId}" && operation.OperationId == "deleteCommitment";
                 var scheme = aiJobOperation
                     ? "cookieAuth"
-                    : customerDelete
+                    : customerDelete || commitmentDelete
                     ? "cookieAuth"
                     : customerOrReference
                     ? null

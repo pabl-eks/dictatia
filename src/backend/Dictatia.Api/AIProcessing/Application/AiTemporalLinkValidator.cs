@@ -24,6 +24,18 @@ internal static class AiTemporalLinkValidator
     public static bool SupportsRecoveredOwner(IReadOnlyList<AiExtractedCommercialItem> items, int sourceIndex, int ownerIndex) =>
         SupportsOwner(items, sourceIndex, ownerIndex, requireExactActionClause: true);
 
+    internal static bool IsTeamActionCandidate(string kind, string certainty, AiCommercialInterpretation? interpretation)
+    {
+        if (kind is not ("PENDING_ACTION" or "COMMITMENT") ||
+            certainty is not ("EXPLICIT" or "INFERRED") ||
+            interpretation?.ActorRole is not ("SELF" or "TEAM"))
+            return false;
+
+        return interpretation.ActionIntent is "AGREED" or "REQUESTED" ||
+            certainty == "INFERRED" && interpretation.ActorRole == "TEAM" &&
+            interpretation.ActionIntent == "SUGGESTED" && interpretation.CommitmentCategory == "FOLLOW_UP";
+    }
+
     private static bool SupportsOwner(IReadOnlyList<AiExtractedCommercialItem> items, int sourceIndex, int ownerIndex,
         bool requireExactActionClause)
     {
@@ -32,12 +44,13 @@ internal static class AiTemporalLinkValidator
         var owner = items[ownerIndex];
         if (source.ClipId != owner.ClipId) return false;
         // Historical interpretations nested on their own action retain their identity.
-        if (sourceIndex == ownerIndex) return owner.Kind is "PENDING_ACTION" or "COMMITMENT";
-        if (owner.Kind is not ("PENDING_ACTION" or "COMMITMENT") ||
+        if (sourceIndex == ownerIndex) return IsTeamActionCandidate(owner.Kind, owner.Certainty, owner.Interpretation);
+        if (!IsTeamActionCandidate(owner.Kind, owner.Certainty, owner.Interpretation) ||
             !source.Evidence.Contains(source.Text, StringComparison.OrdinalIgnoreCase)) return false;
 
         var candidates = items.Select((item, index) => (item, index))
-            .Where(value => value.item.ClipId == source.ClipId && value.item.Kind is "PENDING_ACTION" or "COMMITMENT").ToArray();
+            .Where(value => value.item.ClipId == source.ClipId &&
+                IsTeamActionCandidate(value.item.Kind, value.item.Certainty, value.item.Interpretation)).ToArray();
         var context = OwningClause(source.Evidence, source.Text);
         var ignored = items.Where(item => item.ClipId == source.ClipId && item.Kind is "CONTACT_MENTION" or "CUSTOMER_MENTION")
             .SelectMany(item => Words(item.Text)).ToHashSet(StringComparer.Ordinal);

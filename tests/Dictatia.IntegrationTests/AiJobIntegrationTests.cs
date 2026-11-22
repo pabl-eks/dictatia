@@ -1769,6 +1769,41 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
     }
 
     [Fact]
+    public async Task Customer_promise_proposes_an_unselected_follow_up_check_with_its_date()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var csrf = await GetCsrfAsync(owner);
+        const string evidence = "El cliente se compromete a darnos feedback sobre la oferta el 12 de febrero de 2026.";
+        var customer = new AiExtractedCommercialItem("CUSTOMER_MENTION", "Fictional Workshop",
+            "I visited Fictional Workshop.", "EXPLICIT", Guid.Empty);
+        var activity = new AiExtractedCommercialItem("ACTIVITY", "visited the workshop", "I visited Fictional Workshop.",
+            "INFERRED", Guid.Empty, new AiCommercialInterpretation("VISIT", "COMPLETED", "NOT_APPLICABLE", "NOT_APPLICABLE", null, null, null));
+        var customerCommitment = new AiExtractedCommercialItem("PENDING_ACTION",
+            "enviarnos feedback sobre la oferta", evidence, "EXPLICIT", Guid.Empty,
+            new AiCommercialInterpretation(null, null, "CUSTOMER", "AGREED", null, null, null));
+        var suggestedCheck = new AiExtractedCommercialItem("PENDING_ACTION",
+            "Confirmar con el cliente si ha enviado el feedback sobre la oferta", evidence, "INFERRED", Guid.Empty,
+            new AiCommercialInterpretation(null, null, "TEAM", "SUGGESTED", "FOLLOW_UP", null, null));
+        var checkDate = new AiExtractedCommercialItem("DATE", "12 de febrero de 2026", evidence, "INFERRED", Guid.Empty,
+            new AiCommercialInterpretation(null, null, "NOT_APPLICABLE", "NOT_APPLICABLE", null, null,
+                new AiTemporalInterpretation("ABSOLUTE_DATE", "FOLLOW_UP", "EXACT", "2026-02-12", null,
+                    null, null, null, null, null, null, "NOT_APPLICABLE", 3, null)));
+
+        var proposal = await CreateImportedFileDateProposalAsync(factory, owner, ownerId, csrf,
+            new DateTimeOffset(2026, 2, 1, 22, 30, 0, TimeSpan.Zero), "customer-promise-follow-up",
+            [customer, activity, customerCommitment, suggestedCheck, checkDate]);
+
+        var followUp = Assert.Single(proposal.Draft.Commitments);
+        Assert.Equal("Confirmar con el cliente si ha enviado el feedback sobre la oferta", followUp.Description);
+        Assert.Equal("FOLLOW_UP", followUp.Category);
+        Assert.False(followUp.Selected);
+        Assert.Equal(new DateOnly(2026, 2, 12), followUp.DueDate);
+    }
+
+    [Fact]
     public async Task Imported_file_date_defaults_and_resolves_relative_dates_unless_an_absolute_date_is_present()
     {
         await postgres.ResetAsync();

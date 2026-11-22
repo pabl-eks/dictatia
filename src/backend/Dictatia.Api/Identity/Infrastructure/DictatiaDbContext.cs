@@ -42,9 +42,12 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
 
         builder.Entity<ApplicationUser>(entity =>
         {
-            entity.ToTable("Users");
+            entity.ToTable("Users", table => table.HasCheckConstraint(
+                "CK_Users_PreferredLanguage",
+                "\"PreferredLanguage\" IS NULL OR \"PreferredLanguage\" IN ('en', 'es-ES')"));
             entity.Property(user => user.DisplayName).HasMaxLength(120).IsRequired();
             entity.Property(user => user.CreatedAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(user => user.PreferredLanguage).HasMaxLength(5);
             entity.Property(user => user.Email).HasMaxLength(320);
             entity.Property(user => user.NormalizedEmail).HasMaxLength(320);
             entity.Property(user => user.UserName).HasMaxLength(320);
@@ -82,10 +85,13 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
 
         builder.Entity<Invitation>(entity =>
         {
-            entity.ToTable("Invitations");
+            entity.ToTable("Invitations", table => table.HasCheckConstraint(
+                "CK_Invitations_PreferredLanguage",
+                "\"PreferredLanguage\" IS NULL OR \"PreferredLanguage\" IN ('en', 'es-ES')"));
             entity.HasKey(invitation => invitation.Id);
             entity.Property(invitation => invitation.EmailAddress).HasMaxLength(320).IsRequired();
             entity.Property(invitation => invitation.NormalizedEmail).HasMaxLength(320).IsRequired();
+            entity.Property(invitation => invitation.PreferredLanguage).HasMaxLength(5);
             entity.Property(invitation => invitation.CreatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(invitation => invitation.ExpiresAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(invitation => invitation.RevokedAtUtc).HasColumnType("timestamp with time zone");

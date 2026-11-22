@@ -21,6 +21,27 @@ namespace Dictatia.IntegrationTests;
 public sealed class PasswordRecoveryIntegrationTests(IdentityPostgresFixture postgres) : IClassFixture<IdentityPostgresFixture>
 {
     [Fact]
+    public async Task Recovery_email_uses_the_users_saved_language()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+
+        var csrf = await admin.GetFromJsonAsync<CsrfTokenResponse>("/api/v1/auth/csrf");
+        using var languageRequest = new HttpRequestMessage(HttpMethod.Put, "/api/v1/auth/preferred-language")
+        {
+            Content = JsonContent.Create(new { preferredLanguage = "es-ES" })
+        };
+        languageRequest.Headers.Add("X-CSRF-TOKEN", csrf!.Token);
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.SendAsync(languageRequest)).StatusCode);
+
+        Assert.Equal(HttpStatusCode.Accepted, (await RequestRecoveryAsync(admin, "admin@example.com")).StatusCode);
+        var email = factory.Services.GetRequiredService<FakeEmailSender>().PasswordRecoveryMessages.Single();
+        Assert.Contains("código de recuperación", email.TextBody, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task Recovery_request_is_generic_for_active_inactive_and_unknown_addresses()
     {
         await postgres.ResetAsync();
