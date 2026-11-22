@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import type { CoordinatePair } from './CoordinateEditor'
+import { localizedFailureMessage, useLocalization } from './localization'
 
 export type AddressSuggestion = {
   formattedAddress: string
@@ -38,6 +39,7 @@ export function AddressAutocomplete({
   onTextChange,
   onSelect,
 }: AddressAutocompleteProps) {
+  const { t, phrase } = useLocalization()
   const generatedId = useId().replaceAll(':', '')
   const listId = `${idPrefix}-${generatedId}-suggestions`
   const [items, setItems] = useState<AddressSuggestion[]>([])
@@ -64,7 +66,7 @@ export function AddressAutocomplete({
       setItems([])
       setLoading(false)
       setSearched(true)
-      setError('Address search is limited to 200 characters. Continue entering the address manually.')
+      setError(t('error.addressSearchLimit'))
       return
     }
 
@@ -84,7 +86,7 @@ export function AddressAutocomplete({
             headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken },
             body: JSON.stringify({ text: query, countryCode }),
           })
-          if (!response.ok) throw new Error('Address suggestions are unavailable. You can enter the address manually.')
+          if (!response.ok) throw new Error(t('error.addressSuggestionsUnavailable'))
           const result = await response.json() as AddressSuggestionList
           if (!controller.signal.aborted) {
             setItems(Array.isArray(result.items) ? result.items.slice(0, 5) : [])
@@ -95,7 +97,7 @@ export function AddressAutocomplete({
           if (!controller.signal.aborted) {
             setItems([])
             setSearched(true)
-            setError(reason instanceof Error ? reason.message : 'Address suggestions are unavailable. You can enter the address manually.')
+            setError(reason instanceof TypeError ? t('error.addressSuggestionsUnavailable') : localizedFailureMessage(reason, t))
           }
         } finally {
           if (!controller.signal.aborted) setLoading(false)
@@ -135,7 +137,7 @@ export function AddressAutocomplete({
   }
 
   return <div className="address-autocomplete">
-    <label htmlFor={`${idPrefix}-address-line-1`}>Address line 1 *
+    <label htmlFor={`${idPrefix}-address-line-1`}>{phrase('Address line 1 *')}
       <input
         id={`${idPrefix}-address-line-1`}
         name="addressLine1"
@@ -153,13 +155,13 @@ export function AddressAutocomplete({
       />
     </label>
     <small className="address-suggestion-attribution">
-      Address text and country are sent to <a href="https://www.geoapify.com/" target="_blank" rel="noreferrer">Geoapify</a> for suggestions. You can always enter the address manually.
+      {phrase('Address text and country are sent to')} <a href="https://www.geoapify.com/" target="_blank" rel="noreferrer">Geoapify</a> {phrase('for suggestions. You can always enter the address manually.')}
     </small>
-    {loading && <span className="field-hint" role="status">Searching addresses…</span>}
+    {loading && <span className="field-hint" role="status">{phrase('Searching addresses…')}</span>}
     {error && <span className="field-hint" role="status">{error}</span>}
-    {searched && !loading && !error && items.length === 0 && <span className="field-hint" role="status">No address suggestions. You can enter the address manually.</span>}
+    {searched && !loading && !error && items.length === 0 && <span className="field-hint" role="status">{phrase('No address suggestions. You can enter the address manually.')}</span>}
     {items.length > 0 && <>
-      <ul className="address-suggestions" id={listId} role="listbox" aria-label="Address suggestions">
+      <ul className="address-suggestions" id={listId} role="listbox" aria-label={phrase('Address suggestions')}>
         {items.map((item, index) => <li key={`${item.coordinates.latitude}:${item.coordinates.longitude}:${item.formattedAddress}`}>
           <button
             id={`${listId}-option-${index}`}

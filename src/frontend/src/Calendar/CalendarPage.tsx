@@ -6,6 +6,7 @@ import listPlugin from '@fullcalendar/react/list'
 import timeGridPlugin from '@fullcalendar/react/timegrid'
 import '@fullcalendar/react/skeleton.css'
 import './CalendarPage.css'
+import { useLocalization, type Locale } from '../localization'
 
 type CalendarActivity = {
   id: string
@@ -82,7 +83,7 @@ type CalendarEventApi = {
 
 type EventPreview = {
   id: string
-  kind: 'Activity' | 'Commitment'
+  kind: 'ACTIVITY' | 'COMMITMENT'
   title: string
   date: string
   status: string
@@ -100,10 +101,10 @@ export type CalendarPageProps = {
 
 const PAGE_SIZE = 100
 const VIEW_OPTIONS = [
-  { value: 'dayGridMonth', label: 'Month' },
-  { value: 'timeGridWeek', label: 'Week' },
-  { value: 'timeGridDay', label: 'Day' },
-  { value: 'listWeek', label: 'Agenda' },
+  { value: 'dayGridMonth', labelKey: 'calendar.viewMonth' },
+  { value: 'timeGridWeek', labelKey: 'calendar.viewWeek' },
+  { value: 'timeGridDay', labelKey: 'calendar.viewDay' },
+  { value: 'listWeek', labelKey: 'calendar.viewList' },
 ] as const
 
 function initialCalendarView() {
@@ -158,10 +159,10 @@ export function toLocalTimeSeed(value: Date) {
   return `${hour}:${minute}`
 }
 
-function formatLocalCalendarDate(value: string) {
+function formatLocalCalendarDate(value: string, locale: Locale) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
   if (!match) return value
-  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).toLocaleDateString()
+  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12))
 }
 
 function requestUrl(query: CalendarQuery, cursor?: string | null) {
@@ -229,6 +230,7 @@ async function readCalendarCommitmentPage(
 }
 
 export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageProps) {
+  const { locale, t, phrase, formatDate } = useLocalization()
   const calendarRef = useRef<CalendarRef>(null)
   const activeController = useRef<AbortController | null>(null)
   const commitmentController = useRef<AbortController | null>(null)
@@ -237,7 +239,7 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
   const loadingMoreRef = useRef(false)
   const loadingMoreCommitmentsRef = useRef(false)
   const [range, setRange] = useState<CalendarRange | null>(null)
-  const [title, setTitle] = useState('Calendar')
+  const [title, setTitle] = useState('')
   const [initialView] = useState(initialCalendarView)
   const [view, setView] = useState<string>(initialView)
   const [activities, setActivities] = useState<CalendarActivity[]>([])
@@ -300,13 +302,13 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
       setHasMore(page.hasMore)
     }).catch(requestError => {
       if (controller.signal.aborted || generation.current !== currentGeneration) return
-      setError(requestError instanceof Error ? requestError.message : 'Could not load the calendar.')
+      setError(t('calendar.loadFailed'))
     }).finally(() => {
       if (generation.current === currentGeneration) setLoading(false)
     })
 
     return () => controller.abort()
-  }, [query, retryVersion])
+  }, [query, retryVersion, t])
 
   useEffect(() => {
     commitmentController.current?.abort()
@@ -332,13 +334,13 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
       setCommitmentsHaveMore(page.hasMore)
     }).catch(requestError => {
       if (controller.signal.aborted || commitmentGeneration.current !== currentGeneration) return
-      setCommitmentError(requestError instanceof Error ? requestError.message : 'Could not load calendar Commitments.')
+      setCommitmentError(t('calendar.commitmentLoadFailed'))
     }).finally(() => {
       if (commitmentGeneration.current === currentGeneration) setLoadingCommitments(false)
     })
 
     return () => controller.abort()
-  }, [range, includeCommitments, customerFilter, responsibleFilter, commitmentRetryVersion])
+  }, [range, includeCommitments, customerFilter, responsibleFilter, commitmentRetryVersion, t])
 
   useEffect(() => {
     let active = true
@@ -369,7 +371,7 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
         if (active && !controller.signal.aborted) {
           setCustomerOptions([])
           setCustomerOptionTotal(0)
-          setCustomerLookupError(searchError instanceof Error ? searchError.message : 'Customer search is unavailable.')
+          setCustomerLookupError(t('calendar.customerSearchFailed'))
         }
       }
     }, 250)
@@ -377,7 +379,7 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
       active = false
       window.clearTimeout(timer)
     }
-  }, [customerSearch])
+  }, [customerSearch, t])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -386,17 +388,17 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
       cache: 'no-store',
       signal: controller.signal,
     }).then(async response => {
-      if (!response.ok) throw new Error(`Responsible-user filter failed (${response.status}).`)
+      if (!response.ok) throw new Error('responsible_filter_failed')
       return await response.json() as { items?: ActiveUserOption[]; total?: number }
     }).then(result => {
       if (controller.signal.aborted) return
       setActiveUsers(Array.isArray(result.items) ? result.items : [])
       setActiveUsersIncomplete(typeof result.total === 'number' && result.total > 100)
     }).catch(requestError => {
-      if (!controller.signal.aborted) setActiveUsersError(requestError instanceof Error ? requestError.message : 'Responsible-user filter is unavailable.')
+      if (!controller.signal.aborted) setActiveUsersError(t('calendar.responsibleFilterUnavailable'))
     })
     return () => controller.abort()
-  }, [])
+  }, [t])
 
   const handleDatesSet = useCallback((info: { start: Date; end: Date; view: { title: string; type: string } }) => {
     setTitle(info.view.title)
@@ -431,13 +433,13 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
       setHasMore(page.hasMore)
     } catch (requestError) {
       if (!controller.signal.aborted && generation.current === currentGeneration) {
-        setMoreError(requestError instanceof Error ? requestError.message : 'Could not load more activities.')
+        setMoreError(t('calendar.moreActivitiesFailed'))
       }
     } finally {
       loadingMoreRef.current = false
       if (generation.current === currentGeneration) setLoadingMore(false)
     }
-  }, [query, nextCursor])
+  }, [query, nextCursor, t])
 
   const loadNextCommitmentPage = useCallback(async () => {
     if (!includeCommitments || !range || !commitmentNextCursor || loadingMoreCommitmentsRef.current) return
@@ -459,13 +461,13 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
       setCommitmentsHaveMore(page.hasMore)
     } catch (requestError) {
       if (!controller.signal.aborted && commitmentGeneration.current === currentGeneration) {
-        setMoreCommitmentError(requestError instanceof Error ? requestError.message : 'Could not load more Commitments.')
+        setMoreCommitmentError(t('calendar.moreCommitmentsFailed'))
       }
     } finally {
       loadingMoreCommitmentsRef.current = false
       if (commitmentGeneration.current === currentGeneration) setLoadingMoreCommitments(false)
     }
-  }, [includeCommitments, range, customerFilter, responsibleFilter, commitmentNextCursor])
+  }, [includeCommitments, range, customerFilter, responsibleFilter, commitmentNextCursor, t])
 
   const events = useMemo(() => [
     ...activities.map(activityToEvent),
@@ -477,7 +479,7 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
   const longPressStart = useRef<{ x: number; y: number } | null>(null)
   const suppressNextEventClick = useRef(false)
   const clearSuppressionTimer = useRef<number | undefined>(undefined)
-  const timezone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local browser time', [])
+  const timezone = useMemo(() => Intl.DateTimeFormat(locale).resolvedOptions().timeZone || phrase('Local browser time'), [locale, phrase])
 
   function showEventPreview(event: CalendarEventApi, target: HTMLElement, pinned: boolean) {
     window.clearTimeout(previewCloseTimer.current)
@@ -491,11 +493,11 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
     const props = event.extendedProps
     const isCommitment = props.eventKind === 'COMMITMENT'
     const eventDate = isCommitment
-      ? formatLocalCalendarDate(props.dueDate ?? event.startStr)
-      : `${new Date(event.startStr).toLocaleString()}${event.endStr ? ` – ${new Date(event.endStr).toLocaleTimeString()}` : ''}`
+      ? props.dueDate ?? event.startStr
+      : `${event.startStr}${event.endStr ? `/${event.endStr}` : ''}`
     setEventPreview({
       id: event.id,
-      kind: isCommitment ? 'Commitment' : 'Activity',
+      kind: isCommitment ? 'COMMITMENT' : 'ACTIVITY',
       title: event.title,
       date: eventDate,
       status: props.status,
@@ -547,25 +549,35 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
     calendarRef.current?.getApi()[action]()
   }
 
+  const activityTypeLabel = (type: CalendarActivity['type'] | undefined) => t(type === 'VISIT' ? 'activityType.visit' : type === 'CALL' ? 'activityType.call' : type === 'EMAIL' ? 'activityType.email' : type === 'MEETING' ? 'activityType.meeting' : 'activityType.message')
+  const activityStatusLabel = (status: CalendarActivity['status'] | CalendarCommitment['status']) => t(status === 'COMPLETED' ? 'activityStatus.completed' : status === 'CANCELLED' ? 'activityStatus.cancelled' : status === 'OPEN' ? 'commitment.status.open' : 'activityStatus.planned')
+  const commitmentCategoryLabel = (category: CalendarCommitment['category'] | undefined) => t(category === 'FOLLOW_UP' ? 'commitment.category.followUp' : category === 'DELIVERABLE' ? 'commitment.category.deliverable' : category === 'OTHER' ? 'commitment.category.other' : 'commitment.category.task')
+  const previewKindLabel = (kind: EventPreview['kind']) => t(kind === 'COMMITMENT' ? 'calendar.commitmentTitle' : 'calendar.activityTitle')
+  const previewDateLabel = (preview: EventPreview) => {
+    if (preview.kind === 'COMMITMENT') return formatLocalCalendarDate(preview.date, locale)
+    const [startsAt, endsAt] = preview.date.split('/')
+    return `${formatDate(startsAt, { dateStyle: 'medium', timeStyle: 'short' })}${endsAt ? ` – ${formatDate(endsAt, { timeStyle: 'short' })}` : ''}`
+  }
+
   return (
     <main className="calendar-page" aria-labelledby="calendar-heading">
       <header className="calendar-heading-row">
         <div>
-          <h1 id="calendar-heading">Calendar</h1>
-          <p>Shared Activities and Commitments in your local time zone: <strong>{timezone}</strong>.</p>
-          <button type="button" onClick={() => onCreateActivity(toLocalDateSeed(new Date()))}>Create activity</button>
+          <h1 id="calendar-heading">{t('calendar.title')}</h1>
+          <p>{t('calendar.localTimeZone')} <strong>{timezone}</strong>.</p>
+          <button type="button" onClick={() => onCreateActivity(toLocalDateSeed(new Date()))}>{t('activity.create')}</button>
         </div>
-        <div className="calendar-navigation" aria-label="Calendar navigation">
-          <button type="button" onClick={() => moveCalendar('prev')} aria-label="Previous period">‹</button>
-          <button type="button" onClick={() => moveCalendar('today')}>Today</button>
-          <button type="button" onClick={() => moveCalendar('next')} aria-label="Next period">›</button>
-          <strong aria-live="polite">{title}</strong>
+        <div className="calendar-navigation" aria-label={phrase('Calendar navigation')}>
+          <button type="button" onClick={() => moveCalendar('prev')} aria-label={phrase('Previous period')}>‹</button>
+          <button type="button" onClick={() => moveCalendar('today')}>{t('calendar.today')}</button>
+          <button type="button" onClick={() => moveCalendar('next')} aria-label={phrase('Next period')}>›</button>
+          <strong aria-live="polite">{title || t('calendar.title')}</strong>
         </div>
       </header>
 
-      <section className="calendar-filters" aria-label="Calendar filters">
+      <section className="calendar-filters" aria-label={phrase('Calendar filters')}>
         <div className="calendar-customer-filter">
-          <label htmlFor="calendar-customer-search">Customer</label>
+          <label htmlFor="calendar-customer-search">{phrase('Customer')}</label>
           <input
             id="calendar-customer-search"
             type="search"
@@ -574,12 +586,12 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
               setCustomerSearch(event.target.value)
               setCustomerFilter('')
             }}
-            placeholder="Search by customer name"
+            placeholder={phrase('Search by customer name')}
             autoComplete="off"
           />
           {customerOptions.length > 0 && (
             <label className="calendar-search-results" htmlFor="calendar-customer-result">
-              <span className="sr-only">Customer search results</span>
+              <span className="sr-only">{t('calendar.customerSearchResults')}</span>
               <select
                 id="calendar-customer-result"
                 value={customerFilter}
@@ -589,7 +601,7 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
                   if (selected) setCustomerSearch(selected.tradeName ? `${selected.legalName} (${selected.tradeName})` : selected.legalName)
                 }}
               >
-                <option value="">Choose a customer</option>
+                <option value="">{phrase('Choose a customer')}</option>
                 {customerOptions.map(customer => (
                   <option key={customer.id} value={customer.id}>
                     {customer.tradeName ? `${customer.legalName} (${customer.tradeName})` : customer.legalName}
@@ -600,66 +612,67 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
           )}
           {customerOptionTotal > customerOptions.length && (
             <span className="calendar-filter-help" role="status">
-              Showing {customerOptions.length} of {customerOptionTotal} matches; refine the search to narrow results.
+              {t('calendar.refineSearch', { shown: customerOptions.length, total: customerOptionTotal })}
             </span>
           )}
-          {customerFilter && <button type="button" onClick={() => { setCustomerFilter(''); setCustomerSearch('') }}>Clear customer</button>}
+          {customerFilter && <button type="button" onClick={() => { setCustomerFilter(''); setCustomerSearch('') }}>{t('calendar.clearCustomer')}</button>}
           {customerLookupError && <span className="calendar-filter-help" role="status">{customerLookupError}</span>}
         </div>
 
         <label>
-          Activity type
+          {t('calendar.activityType')}
           <select value={typeFilter} onChange={event => setTypeFilter(event.target.value)}>
-            <option value="">All types</option>
-            <option value="VISIT">Visit</option>
-            <option value="CALL">Call</option>
-            <option value="EMAIL">Email</option>
-            <option value="MEETING">Meeting</option>
-            <option value="MESSAGE">Message</option>
+            <option value="">{t('calendar.allTypes')}</option>
+            <option value="VISIT">{t('activityType.visit')}</option>
+            <option value="CALL">{t('activityType.call')}</option>
+            <option value="EMAIL">{t('activityType.email')}</option>
+            <option value="MEETING">{t('activityType.meeting')}</option>
+            <option value="MESSAGE">{t('activityType.message')}</option>
           </select>
         </label>
         <label>
-          Activity status
+          {t('calendar.activityStatus')}
           <select value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
-            <option value="">All statuses</option>
-            <option value="PLANNED">Planned</option>
-            <option value="COMPLETED">Completed</option>
-            <option value="CANCELLED">Cancelled</option>
+            <option value="">{t('calendar.allStatuses')}</option>
+            <option value="PLANNED">{t('activityStatus.planned')}</option>
+            <option value="COMPLETED">{t('activityStatus.completed')}</option>
+            <option value="CANCELLED">{t('activityStatus.cancelled')}</option>
           </select>
         </label>
         <label className="calendar-commitment-toggle">
           <input type="checkbox" checked={includeCommitments} onChange={event => setIncludeCommitments(event.target.checked)} />
-          Show Commitments
+          {t('calendar.showCommitments')}
         </label>
         <label>
-          Responsible user
+          {t('calendar.responsibleUser')}
           <select value={responsibleFilter} onChange={event => setResponsibleFilter(event.target.value)}>
-            <option value="">All responsible users</option>
+            <option value="">{t('calendar.allResponsibleUsers')}</option>
             {activeUsers.map(user => <option key={user.id} value={user.id}>{user.displayName}</option>)}
           </select>
-          {activeUsersIncomplete && <span className="calendar-filter-help">Showing the first 100 active users.</span>}
+          {activeUsersIncomplete && <span className="calendar-filter-help">{phrase('Showing the first 100 active users.')}</span>}
           {activeUsersError && <span className="calendar-filter-help" role="status">{activeUsersError}</span>}
         </label>
-        <div className="calendar-view-switcher" role="group" aria-label="Calendar view">
+        <div className="calendar-view-switcher" role="group" aria-label={phrase('Calendar view')}>
           {VIEW_OPTIONS.map(option => (
             <button key={option.value} type="button" aria-pressed={view === option.value} onClick={() => changeView(option.value)}>
-              {option.label}
+              {t(option.labelKey)}
             </button>
           ))}
         </div>
       </section>
 
-      {(loading || loadingCommitments) && <p className="calendar-status" role="status">Updating calendar events…</p>}
-      {error && <div className="calendar-error" role="alert"><span>{error}</span><button type="button" onClick={() => setRetryVersion(value => value + 1)}>Retry</button></div>}
-      {commitmentError && <div className="calendar-error" role="alert"><span>{commitmentError}</span><button type="button" onClick={() => setCommitmentRetryVersion(value => value + 1)}>Retry Commitments</button></div>}
+      {(loading || loadingCommitments) && <p className="calendar-status" role="status">{t('calendar.eventsLoading')}</p>}
+      {error && <div className="calendar-error" role="alert"><span>{error}</span><button type="button" onClick={() => setRetryVersion(value => value + 1)}>{t('common.retry')}</button></div>}
+      {commitmentError && <div className="calendar-error" role="alert"><span>{commitmentError}</span><button type="button" onClick={() => setCommitmentRetryVersion(value => value + 1)}>{t('calendar.retryCommitments')}</button></div>}
       {!loading && !loadingCommitments && !error && !commitmentError && activities.length === 0 && commitments.length === 0 &&
-        <p className="calendar-status" role="status">No calendar events in this period.</p>}
+        <p className="calendar-status" role="status">{t('calendar.noEvents')}</p>}
 
-      <div className="calendar-grid" aria-label="Shared calendar">
+      <div className="calendar-grid" aria-label={phrase('Shared calendar')}>
         <FullCalendar
           ref={calendarRef}
           plugins={[dayGridPlugin, timeGridPlugin, listPlugin, interactionPlugin]}
           initialView={initialView}
+          locale={locale}
           timeZone="local"
           headerToolbar={false}
           height="auto"
@@ -702,7 +715,7 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
                 className={`calendar-mini-card ${isCommitment ? 'calendar-mini-card-commitment' : 'calendar-mini-card-activity'}`}
                 role="group"
                 tabIndex={0}
-                aria-label={`${isCommitment ? 'Commitment' : 'Activity'}: ${event.title}`}
+                aria-label={`${previewKindLabel(isCommitment ? 'COMMITMENT' : 'ACTIVITY')}: ${event.title}`}
                 onMouseEnter={event => showEventPreview(arg.event as unknown as CalendarEventApi, event.currentTarget, false)}
                 onMouseLeave={() => schedulePreviewClose(arg.event.id)}
                 onFocus={event => showEventPreview(arg.event as unknown as CalendarEventApi, event.currentTarget, false)}
@@ -723,10 +736,10 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
                 onTouchCancel={endTouchPreview}
                 onContextMenu={event => event.preventDefault()}
               >
-                <span className="calendar-mini-card-kind">{isCommitment ? 'Commitment' : (props.activityType ?? 'Activity')}</span>
+                <span className="calendar-mini-card-kind">{isCommitment ? t('calendar.commitmentTitle') : activityTypeLabel(props.activityType)}</span>
                 {arg.timeText && <span className="calendar-mini-card-time">{arg.timeText}</span>}
                 <strong>{event.title}</strong>
-                <span className="calendar-mini-card-status">{props.status}</span>
+                <span className="calendar-mini-card-status">{activityStatusLabel(props.status)}</span>
               </div>
             })()
           )}
@@ -736,32 +749,32 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
       {eventPreview && <aside
         className="calendar-event-preview"
         role={eventPreview.pinned ? 'dialog' : 'tooltip'}
-        aria-label={`${eventPreview.kind} details`}
+        aria-label={t('calendar.eventDetails', { kind: previewKindLabel(eventPreview.kind) })}
         style={{ left: eventPreview.left, top: eventPreview.top }}
         onMouseEnter={() => window.clearTimeout(previewCloseTimer.current)}
         onMouseLeave={() => schedulePreviewClose(eventPreview.id)}
       >
-        {eventPreview.pinned && <button type="button" className="calendar-event-preview-close" aria-label="Close event preview" onClick={() => setEventPreview(null)}>×</button>}
+        {eventPreview.pinned && <button type="button" className="calendar-event-preview-close" aria-label={phrase('Close event preview')} onClick={() => setEventPreview(null)}>×</button>}
         <strong className="calendar-event-preview-title">{eventPreview.title}</strong>
-        <p>{eventPreview.kind}{eventPreview.category ? ` · ${eventPreview.category}` : ''} · {eventPreview.status}</p>
-        <p>{eventPreview.kind === 'Commitment' ? 'Due' : 'When'}: {eventPreview.date}</p>
-        {eventPreview.owner && <p>{eventPreview.kind === 'Commitment' ? 'Assigned to' : 'Responsible'}: {eventPreview.owner}</p>}
+        <p>{previewKindLabel(eventPreview.kind)}{eventPreview.category ? ` · ${eventPreview.kind === 'COMMITMENT' ? commitmentCategoryLabel(eventPreview.category as CalendarCommitment['category']) : activityTypeLabel(eventPreview.category as CalendarActivity['type'])}` : ''} · {activityStatusLabel(eventPreview.status as CalendarActivity['status'] | CalendarCommitment['status'])}</p>
+        <p>{eventPreview.kind === 'COMMITMENT' ? t('calendar.due') : t('calendar.when')}: {previewDateLabel(eventPreview)}</p>
+        {eventPreview.owner && <p>{eventPreview.kind === 'COMMITMENT' ? t('calendar.assignedTo') : t('calendar.responsible')}: {eventPreview.owner}</p>}
       </aside>}
 
       {hasMore && (
         <div className="calendar-pagination">
-          <p>{activities.length} activities loaded. More activities are available.</p>
+          <p>{t('calendar.moreActivityCount', { count: activities.length })}</p>
           <button type="button" onClick={() => void loadNextPage()} disabled={loadingMore || !nextCursor}>
-            {loadingMore ? 'Loading…' : 'Load more activities'}
+            {loadingMore ? phrase('Loading…') : t('calendar.loadMoreActivities')}
           </button>
           {moreError && <span role="alert">{moreError}</span>}
         </div>
       )}
       {includeCommitments && commitmentsHaveMore && (
         <div className="calendar-pagination">
-          <p>{commitments.length} Commitments loaded. More are available.</p>
+          <p>{t('calendar.moreCommitmentCount', { count: commitments.length })}</p>
           <button type="button" onClick={() => void loadNextCommitmentPage()} disabled={loadingMoreCommitments || !commitmentNextCursor}>
-            {loadingMoreCommitments ? 'Loading…' : 'Load more Commitments'}
+            {loadingMoreCommitments ? phrase('Loading…') : t('calendar.loadMoreCommitments')}
           </button>
           {moreCommitmentError && <span role="alert">{moreCommitmentError}</span>}
         </div>

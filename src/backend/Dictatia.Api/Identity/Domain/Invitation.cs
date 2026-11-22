@@ -13,7 +13,8 @@ public sealed class Invitation
         DateTime createdAtUtc,
         DateTime expiresAtUtc,
         string idempotencyKey,
-        string requestFingerprint)
+        string requestFingerprint,
+        string? preferredLanguage = null)
     {
         Id = Guid.NewGuid();
         EmailAddress = emailAddress;
@@ -23,6 +24,7 @@ public sealed class Invitation
         ExpiresAtUtc = DateTime.SpecifyKind(expiresAtUtc, DateTimeKind.Utc);
         IdempotencyKey = idempotencyKey;
         RequestFingerprint = requestFingerprint;
+        PreferredLanguage = SupportedLanguage.IsSupported(preferredLanguage) ? preferredLanguage : null;
     }
 
     public Guid Id { get; private set; }
@@ -41,6 +43,7 @@ public sealed class Invitation
     public string? InvitationEmailIdempotencyKey { get; private set; }
     public string IdempotencyKey { get; private set; } = string.Empty;
     public string RequestFingerprint { get; private set; } = string.Empty;
+    public string? PreferredLanguage { get; private set; }
     public Guid ConcurrencyToken { get; private set; } = Guid.NewGuid();
 
     public bool IsOpen(DateTime nowUtc) =>

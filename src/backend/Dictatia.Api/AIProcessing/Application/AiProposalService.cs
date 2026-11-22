@@ -806,10 +806,7 @@ public sealed class AiProposalService(
     };
 
     private static bool IsTeamCommitmentCandidate(AiProposalExtractedItem item) =>
-        item.Kind is "PENDING_ACTION" or "COMMITMENT" &&
-        item.Certainty is "EXPLICIT" or "INFERRED" &&
-        item.Interpretation?.ActorRole is "SELF" or "TEAM" &&
-        item.Interpretation.ActionIntent is "AGREED" or "REQUESTED";
+        AiTemporalLinkValidator.IsTeamActionCandidate(item.Kind, item.Certainty, item.Interpretation);
 
     private static (string? Target, AiProposalCommitmentDraft? Commitment) ResolveSemanticTarget(
         AiTemporalInterpretation? temporal,

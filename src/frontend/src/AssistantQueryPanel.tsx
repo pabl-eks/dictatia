@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 import './AssistantQueryPanel.css'
+import { Phrase, useLocalization } from './localization'
 
 type AssistantQueryItem = {
   recordType: 'COMMITMENT' | 'ACTIVITY' | 'CUSTOMER'
@@ -35,27 +36,8 @@ function getTimeZoneId() {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined } catch { return undefined }
 }
 
-async function getCsrfToken() {
-  const response = await fetch('/api/v1/auth/csrf', { credentials: 'include', cache: 'no-store' })
-  if (!response.ok) throw new Error('The session could not be verified. Sign in again and retry.')
-  const body = await response.json() as { token?: string }
-  if (!body.token) throw new Error('The session could not be verified. Sign in again and retry.')
-  return body.token
-}
-
-async function readFailure(response: Response) {
-  let problem: Problem = {}
-  try { problem = await response.json() as Problem } catch { /* Use the safe status message below. */ }
-  if (problem.code === 'rate_limited') return 'The assistant is temporarily rate limited. Please try again shortly.'
-  if (problem.code === 'forbidden') return 'Your account does not have permission to read the requested CRM information.'
-  if (problem.code === 'assistant_query_unavailable' || problem.code === 'assistant_query_transcription_unavailable') return 'The assistant is temporarily unavailable.'
-  if (problem.code === 'assistant_query_timeout' || problem.code === 'assistant_query_transcription_timeout') return 'The assistant took too long to respond. Please try again.'
-  if (problem.code === 'validation_error' || problem.code === 'invalid_json') return 'The question or recording was not accepted. Check it and try again.'
-  if (problem.code === 'assistant_query_transcription_failure') return 'The recording could not be transcribed. Try a shorter recording or type the question.'
-  return 'The assistant could not answer that request. Please try again.'
-}
-
 export function AssistantQueryPanel() {
+  const { t, formatDate } = useLocalization()
   const [queryText, setQueryText] = useState('')
   const [answer, setAnswer] = useState<AssistantQueryResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -66,6 +48,26 @@ export function AssistantQueryPanel() {
   const audioChunks = useRef<Blob[]>([])
   const recordingTimer = useRef<number | null>(null)
   const discardRecordingOnStop = useRef(false)
+
+  const getCsrfToken = useCallback(async () => {
+    const response = await fetch('/api/v1/auth/csrf', { credentials: 'include', cache: 'no-store' })
+    if (!response.ok) throw new Error(t('auth.sessionUnverified'))
+    const body = await response.json() as { token?: string }
+    if (!body.token) throw new Error(t('auth.sessionUnverified'))
+    return body.token
+  }, [t])
+
+  const readFailure = useCallback(async (response: Response) => {
+    let problem: Problem = {}
+    try { problem = await response.json() as Problem } catch { /* Use the safe status message below. */ }
+    if (problem.code === 'rate_limited') return t('error.assistantRateLimited')
+    if (problem.code === 'forbidden') return t('error.assistantPermissionDenied')
+    if (problem.code === 'assistant_query_unavailable' || problem.code === 'assistant_query_transcription_unavailable') return t('error.assistantUnavailable')
+    if (problem.code === 'assistant_query_timeout' || problem.code === 'assistant_query_transcription_timeout') return t('error.assistantTimeout')
+    if (problem.code === 'validation_error' || problem.code === 'invalid_json') return t('error.assistantQueryInvalid')
+    if (problem.code === 'assistant_query_transcription_failure') return t('error.assistantTranscriptionFailed')
+    return t('error.assistantFailed')
+  }, [t])
 
   const submitText = useCallback(async (text: string) => {
     setPending(true)
@@ -83,15 +85,15 @@ export function AssistantQueryPanel() {
       if (!response.ok) throw new Error(await readFailure(response))
       setAnswer(await response.json() as AssistantQueryResponse)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'The assistant could not answer that request.')
+      setError(caught instanceof Error ? caught.message : t('error.assistantFailed'))
     } finally {
       setPending(false)
     }
-  }, [])
+  }, [getCsrfToken, readFailure, t])
 
   const submitVoice = useCallback(async (audio: Blob) => {
     if (audio.size > MAX_AUDIO_UPLOAD_BYTES) {
-      setError("The recording is larger than 25 MB. Record a shorter question.")
+      setError(t('error.assistantAudioLimit'))
       return
     }
     setPending(true)
@@ -114,11 +116,11 @@ export function AssistantQueryPanel() {
       setAnswer(result)
       if (result.transcribedQueryText) setQueryText(result.transcribedQueryText)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'The recording could not be processed.')
+      setError(caught instanceof Error ? caught.message : t('error.assistantTranscriptionFailed'))
     } finally {
       setPending(false)
     }
-  }, [])
+  }, [getCsrfToken, readFailure, t])
 
   const stopRecording = useCallback(() => {
     if (recordingTimer.current !== null) window.clearTimeout(recordingTimer.current)
@@ -129,7 +131,7 @@ export function AssistantQueryPanel() {
   const startRecording = useCallback(async () => {
     setError(null)
     if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      setError('Voice questions are not available in this browser. Type your question instead.')
+      setError(t('error.assistantVoiceUnavailable'))
       return
     }
     try {
@@ -154,9 +156,9 @@ export function AssistantQueryPanel() {
         mediaRecorder.current = null
         if (discard) return
         setRecording(false)
-        if (audio.size > MAX_AUDIO_UPLOAD_BYTES) setError("The recording is larger than 25 MB. Record a shorter question.")
+        if (audio.size > MAX_AUDIO_UPLOAD_BYTES) setError(t('error.assistantAudioLimit'))
         else if (audio.size > 0) void submitVoice(audio)
-        else setError('No audio was captured. Try recording again or type the question.')
+        else setError(t('error.assistantAudioEmpty'))
       }, { once: true })
       recorder.start()
       setRecording(true)
@@ -164,9 +166,9 @@ export function AssistantQueryPanel() {
     } catch {
       recordingStream.current?.getTracks().forEach(track => track.stop())
       recordingStream.current = null
-      setError('Microphone access was not available. Allow microphone access or type the question.')
+      setError(t('error.assistantMicrophoneUnavailable'))
     }
-  }, [stopRecording, submitVoice])
+  }, [stopRecording, submitVoice, t])
 
   useEffect(() => () => {
     if (recordingTimer.current !== null) window.clearTimeout(recordingTimer.current)
@@ -188,37 +190,37 @@ export function AssistantQueryPanel() {
     <section className="assistant-query-panel" aria-labelledby="assistant-query-title">
       <div className="assistant-query-heading">
         <div>
-          <h2 id="assistant-query-title">Ask the CRM</h2>
-          <p>Ask about pending commitments, recent visits, or customers without recent activity.</p>
+          <h2 id="assistant-query-title"><Phrase source={"Ask the CRM"} /></h2>
+          <p><Phrase source={"Ask about pending commitments, recent visits, or customers without recent activity."} /></p>
         </div>
       </div>
       <form className="assistant-query-form" onSubmit={handleSubmit}>
-        <label htmlFor="assistant-query-text">Your question</label>
+        <label htmlFor="assistant-query-text"><Phrase source={"Your question"} /></label>
         <textarea id="assistant-query-text" value={queryText} maxLength={2000} rows={3}
-          onChange={event => setQueryText(event.currentTarget.value)} placeholder="For example: What are my overdue commitments?" disabled={pending || recording} />
+          onChange={event => setQueryText(event.currentTarget.value)} placeholder={t('assistant.exampleQuestion')} disabled={pending || recording} />
         <div className="assistant-query-actions">
-          <button type="submit" disabled={pending || recording || !queryText.trim()}>{pending ? 'Checking…' : 'Ask'}</button>
+          <button type="submit" disabled={pending || recording || !queryText.trim()}>{pending ? t('assistant.processing') : t('assistant.ask')}</button>
           {recording
-            ? <button type="button" className="assistant-query-secondary" onClick={stopRecording} disabled={pending}>Stop recording</button>
-            : <button type="button" className="assistant-query-secondary" onClick={() => void startRecording()} disabled={pending}>Ask by voice</button>}
+            ? <button type="button" className="assistant-query-secondary" onClick={stopRecording} disabled={pending}><Phrase source={"Stop recording"} /></button>
+            : <button type="button" className="assistant-query-secondary" onClick={() => void startRecording()} disabled={pending}><Phrase source={"Ask by voice"} /></button>}
         </div>
       </form>
-      {recording && <p role="status" className="assistant-query-recording">Recording a question. It will be sent for transcription when you stop, and is not saved.</p>}
-      {pending && <p role="status" className="assistant-query-pending">Processing your question…</p>}
+      {recording && <p role="status" className="assistant-query-recording"><Phrase source={"Recording a question. It will be sent for transcription when you stop, and is not saved."} /></p>}
+      {pending && <p role="status" className="assistant-query-pending"><Phrase source={"Processing your question…"} /></p>}
       {error && <p role="alert" className="assistant-query-error">{error}</p>}
       {answer && <div className="assistant-query-answer" aria-live="polite">
         <p className="assistant-query-answer-text">{answer.answerText}</p>
-        {answer.transcribedQueryText && <p className="assistant-query-transcript"><span>Recognized question:</span> {answer.transcribedQueryText}</p>}
+        {answer.transcribedQueryText && <p className="assistant-query-transcript"><span><Phrase source={"Recognized question:"} /></span> {answer.transcribedQueryText}</p>}
         {answer.items.length > 0 && <ul className="assistant-query-results">
           {answer.items.map(item => <li key={`${item.recordType}:${item.recordId}`}>
             <a href={item.href}>{item.title}</a>
             {item.detail && <p>{item.detail}</p>}
-            {item.dueDate && <p>Due {item.dueDate}</p>}
-            {item.startsAtUtc && <p>{new Date(item.startsAtUtc).toLocaleString()}</p>}
+            {item.dueDate && <p>{t('calendar.due')} {formatDate(new Date(`${item.dueDate}T12:00:00Z`), { dateStyle: 'medium', timeZone: 'UTC' })}</p>}
+            {item.startsAtUtc && <p>{formatDate(item.startsAtUtc, { dateStyle: 'medium', timeStyle: 'short' })}</p>}
           </li>)}
         </ul>}
-        {answer.hasMore && <p className="assistant-query-more">There are more results. Narrow the question to see a smaller set.</p>}
-        {answer.status === 'PROPOSAL_REQUIRED' && <p><a href="/private-notes">Open Private Notes to start the human review flow.</a></p>}
+        {answer.hasMore && <p className="assistant-query-more"><Phrase source={"There are more results. Narrow the question to see a smaller set."} /></p>}
+        {answer.status === 'PROPOSAL_REQUIRED' && <p><a href="/private-notes"><Phrase source={"Open Private Notes to start the human review flow."} /></a></p>}
       </div>}
     </section>
   )

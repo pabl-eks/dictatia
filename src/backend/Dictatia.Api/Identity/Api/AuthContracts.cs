@@ -27,6 +27,9 @@ public sealed record BootstrapStatusResponse(bool Available);
 
 public sealed record CsrfTokenResponse(string Token);
 
-public sealed record AuthenticatedUserResponse(Guid Id, string Email, string DisplayName, string Role);
+public sealed record AuthenticatedUserResponse(Guid Id, string Email, string DisplayName, string Role, string? PreferredLanguage);
+
+public sealed record PreferredLanguageRequest(
+    [property: Required, RegularExpression("^(en|es-ES)$")] string PreferredLanguage);
 
 public sealed record PasswordRecoveryRequestedResponse(string Message);

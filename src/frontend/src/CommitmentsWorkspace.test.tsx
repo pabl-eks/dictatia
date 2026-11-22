@@ -17,8 +17,8 @@ function commitment(overrides: Partial<Record<string, unknown>> = {}) {
   }
 }
 
-function renderWorkspace() {
-  return render(<CommitmentsWorkspace currentUserId={userId} readProblem={async response => `Request failed (${response.status}).`} onEditingChange={vi.fn()} onOperationPendingChange={vi.fn()} navigate={vi.fn(() => true)} />)
+function renderWorkspace(role: 'ADMIN' | 'MEMBER' = 'MEMBER') {
+  return render(<CommitmentsWorkspace currentUserId={userId} role={role} readProblem={async response => `Request failed (${response.status}).`} onEditingChange={vi.fn()} onOperationPendingChange={vi.fn()} navigate={vi.fn(() => true)} />)
 }
 
 function baseFetch(list: unknown[] = [], total = list.length) {
@@ -291,7 +291,43 @@ describe('CommitmentsWorkspace', () => {
     await screen.findByRole('button', { name: 'Save commitment' })
     fireEvent.change(screen.getByRole('textbox', { name: 'Description *' }), { target: { value: 'Changed draft' } })
     await screen.getByRole('button', { name: 'Save commitment' }).click()
-    expect(await screen.findByRole('alert')).toHaveTextContent('This commitment changed on the server. Reload it before saving.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('This record changed elsewhere. Reload it before saving your changes.')
     expect(screen.getByRole('textbox', { name: 'Description *' })).toHaveValue('Changed draft')
+  })
+
+  it('lets Admin delete a cancelled commitment after confirming, then refreshes the list', async () => {
+    let deleted = false
+    const requests: Array<{ path: string; method: string }> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      const method = init?.method ?? 'GET'
+      requests.push({ path, method })
+      if (path.startsWith('/api/v1/commitments?')) return new Response(JSON.stringify({ items: deleted ? [] : [commitment({ status: 'CANCELLED' })], page: 1, pageSize: 10, total: deleted ? 0 : 1 }), { status: 200 })
+      if (path.startsWith('/api/v1/activities?section=')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (path.startsWith('/api/v1/users/active?')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (path === `/api/v1/commitments/${commitmentId}` && method === 'GET') return new Response(JSON.stringify(commitment({ status: 'CANCELLED' })), { status: 200, headers: { ETag: '"cancelled-v1"' } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf' }), { status: 200 })
+      if (path === `/api/v1/commitments/${commitmentId}` && method === 'DELETE') { deleted = true; return new Response(null, { status: 204 }) }
+      throw new Error(`Unexpected request: ${path} ${method}`)
+    })
+
+    renderWorkspace('ADMIN')
+    await screen.findByText('Call customer')
+    await screen.getByRole('button', { name: 'Delete commitment' }).click()
+    const dialog = await screen.findByRole('dialog', { name: 'Delete commitment?' })
+    expect(within(dialog).getByText(/including CANCELLED/i)).toBeInTheDocument()
+    await within(dialog).getByRole('button', { name: 'Delete commitment' }).click()
+
+    await screen.findByText('No commitments match the selected filters.')
+    expect(requests).toContainEqual({ path: `/api/v1/commitments/${commitmentId}`, method: 'DELETE' })
+    expect(requests.some(request => request.method === 'DELETE' && request.path === `/api/v1/commitments/${commitmentId}`)).toBe(true)
+  })
+
+  it('does not expose physical commitment deletion to Members', async () => {
+    baseFetch([commitment({ status: 'CANCELLED' })], 1)
+    renderWorkspace('MEMBER')
+
+    await screen.findByText('Call customer')
+    expect(screen.queryByRole('button', { name: 'Delete commitment' })).not.toBeInTheDocument()
   })
 })

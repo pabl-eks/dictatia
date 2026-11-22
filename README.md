@@ -2,7 +2,7 @@
 
 > **A CRM that remembers for you.** Open-source, voice-first customer visit management with privacy-conscious AI.
 
-**Status:** MVP-011 Real AI Provider, MVP-012 Editable AI Proposals & Human-Confirmed CRM Writes and MVP-012.1 Customer Resolution & Recording-Aware Activity Dates are `DONE`. MVP-012.2 Natural Language Queries, MVP-012.3 Home and Mobile Dashboard, MVP-012.4 Offline Audio, MVP-013 Shared Calendar and MVP-014 Map and Location Correction are `IN_REVIEW`. See the [backlog](docs/planning/BACKLOG.md) for increment status and accepted residual limitations. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
+**Status:** MVP-011 Real AI Provider, MVP-012 Editable AI Proposals & Human-Confirmed CRM Writes and MVP-012.1 Customer Resolution & Recording-Aware Activity Dates are `DONE`. MVP-012.2 Natural Language Queries, MVP-012.3 Home and Mobile Dashboard, MVP-012.4 Offline Audio, MVP-013 Shared Calendar and MVP-014 Map and Location Correction are `IN_REVIEW`. MVP-015.1 English/Spanish Localization is `IN_REVIEW`; MVP-015.2 Demo Data and MVP-015.3 Release Readiness remain `PLANNED`. See the [backlog](docs/planning/BACKLOG.md) for increment status and accepted residual limitations. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
 
 ## Why
 Traditional CRMs require manual data entry after every customer interaction. Dictatia aims to capture a visit in seconds: dictate or upload audio, review a structured AI-generated summary, and save reliable follow-ups and customer context in a shared team workspace.
@@ -38,9 +38,15 @@ See [SPECS.md](SPECS.md) for detailed requirements, acceptance criteria and phas
 3. Review and edit the proposal, select an existing Customer and Contacts, and explicitly confirm the records to create.
 4. Save the confirmed Activity and selected Commitments to the shared workspace and view them on the customer timeline, calendar and map.
 
+Admins can permanently delete a Commitment, including one already completed or
+cancelled. The operation uses the Commitment ETag, preserves its Customer and
+Activity records, and is unavailable to Members and Bearer integrations.
+
 MVP-012 keeps extraction results and edits private until the owner confirms them. Confirmation creates one Activity and the selected Commitments in one transaction; it never creates or edits Customers or Contacts. Owners can explicitly reprocess terminal AI Jobs from the same saved clips; each run gets a separate job while prior results and proposals remain available. See the [MVP-012 plan](docs/planning/MVP-012-EDITABLE-AI-PROPOSALS.md) for date interpretation, deletion and privacy constraints.
 
 MVP-012.1 is `DONE`. It extends the private review flow with an editable new-Customer draft and recording-aware Activity dates. Every new proposal receives an editable Activity date from exact audio evidence when possible, otherwise from file/recording/upload timestamps and finally the system date. Relative Commitment dates resolve from the proposed Activity date when their wording is coherent; “como tarde” boundaries and next-weekday phrases are preserved. The owner accepted remaining extraction and temporal-suggestion precision limitations for closure; users continue to review dates and records before confirmation.
+
+MVP-015.1 adds a complete English (`en`) and Castilian Spanish (`es-ES`) interface selector, persistent account and invitation language preferences, localized invitation/verification/recovery email resources, and locale-aware date, number and country-name display. API fields, enum values, UTC timestamps, CRM text, transcripts and AI output are unchanged. The demo dataset and release hardening remain planned work.
 
 MVP-012.2 provides bounded text and transient voice questions over authorized CRM data. Responses contain deterministic, typed CRM facts and links; conversations are not persisted, and record instructions never write directly. MVP-012.3 makes Home the authenticated landing page with open Commitments, recent Activities, owner-private draft proposals and the assistant query panel. MVP-012.4 keeps a bounded, owner-associated queue of captured audio in IndexedDB until a user-initiated upload is confirmed. The app must already be loaded to capture after connectivity drops; offline cold-start and background upload are not guaranteed. Browser storage may be evicted and owner-ID partitioning is not encryption from another person with access to the same browser profile. After an ambiguous upload exceeds the server's seven-day idempotency window, local audio is preserved and automatic resend is blocked to prevent duplicates.
 
@@ -86,7 +92,10 @@ Invitations and password recovery require SMTP configuration in the deployment e
 
 AI jobs use fake providers by default. To enable OpenAI processing, set
 `DICTATIA_AI_JOB_PROVIDER=OpenAI` and inject `DICTATIA_AI_JOB_API_KEY` through
-the deployment's secret mechanism. Extraction output is capped at 15,000 tokens,
+the deployment's secret mechanism. Configure `DICTATIA_AI_JOB_REASONING_EFFORT`
+as `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` when supported
+by the selected model; leave it empty to omit the parameter for models without
+reasoning support. Extraction output is capped at 15,000 tokens,
 persisted extraction JSON at 256 KiB, and selected source audio at ten minutes
 total per AI job by default; all three limits can be configured through the
 variables in `.env.example`. This sends private recording audio and
@@ -110,7 +119,8 @@ The Customer and Visit map is available at `/maps`. The Customer layer uses the
 coordinates of each Customer's explicitly primary address; Visit markers use
 their saved Activity coordinates. The Customer map initially fits the matching
 primary addresses, while existing records remain valid without coordinates.
-Map tiles are disabled by default. An operator may configure `DICTATIA_MAP_TILE_URL` and
+The starter `.env.example` enables the public OpenStreetMap tile server for local
+maps. An operator may configure `DICTATIA_MAP_TILE_URL` and
 `DICTATIA_MAP_TILE_ATTRIBUTION` for a compatible HTTPS tile provider. Tile requests
 are made directly by the browser and disclose its IP address and viewed map area;
 they do not include Customer names, postal addresses, CRM IDs or notes. Public

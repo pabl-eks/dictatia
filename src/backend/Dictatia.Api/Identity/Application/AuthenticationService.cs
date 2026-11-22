@@ -77,6 +77,18 @@ public sealed class AuthenticationService(
             ? null
             : new AuthenticatedIdentity(user, membership.Role);
     }
+
+    public async Task<bool> UpdatePreferredLanguageAsync(ApplicationUser user, string language)
+    {
+        if (!SupportedLanguage.IsSupported(language))
+        {
+            return false;
+        }
+
+        user.PreferredLanguage = language;
+        var result = await userManager.UpdateAsync(user);
+        return result.Succeeded;
+    }
 }
 
 public sealed record AuthenticatedIdentity(ApplicationUser User, WorkspaceRole Role);

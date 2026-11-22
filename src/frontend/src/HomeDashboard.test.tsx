@@ -105,7 +105,7 @@ describe('HomeDashboard', () => {
     expect(overdueCard.querySelector('.home-due')).toHaveClass('home-due-overdue')
     const todayCard = screen.getByText('Call the customer today').closest('li') as HTMLElement
     expect(todayCard.querySelector('.home-due')).not.toHaveClass('home-due-overdue')
-    expect(screen.getByText('No due date')).toBeInTheDocument()
+    expect(screen.getByText('Without due date')).toBeInTheDocument()
     expect(await screen.findByText('Recent customer visit')).toBeInTheDocument()
     expect(screen.getByText('Private proposal summary')).toBeInTheDocument()
     expect(screen.queryByText('Shared CRM notes must not be rendered on Home.')).not.toBeInTheDocument()

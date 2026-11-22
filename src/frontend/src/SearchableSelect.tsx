@@ -1,4 +1,5 @@
 import { KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useLocalization } from './localization'
 
 export type SearchableSelectOption = { value: string; label: string; disabled?: boolean }
 
@@ -25,7 +26,8 @@ type SearchableSelectProps = {
  * input keeps native form serialization available while the visible input
  * provides keyboard search and an ARIA listbox relationship.
  */
-export function SearchableSelect({ label, ariaLabel, value, options, selectedOption, onChange, disabled = false, required = false, placeholder = 'Search options', emptyLabel = 'No matching options.', loading = false, error = null, onQueryChange, onLoadMore, hasMore = false }: SearchableSelectProps) {
+export function SearchableSelect({ label, ariaLabel, value, options, selectedOption, onChange, disabled = false, required = false, placeholder, emptyLabel, loading = false, error = null, onQueryChange, onLoadMore, hasMore = false }: SearchableSelectProps) {
+  const { phrase } = useLocalization()
   const listboxId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
   const selectedOptionRef = useRef<SearchableSelectOption | undefined>(undefined)
@@ -101,11 +103,11 @@ export function SearchableSelect({ label, ariaLabel, value, options, selectedOpt
   }
 
   return <div className="searchable-select">
-    <label>{label}<input ref={inputRef} role="combobox" aria-label={inputAriaLabel} aria-expanded={open} aria-controls={listboxId} aria-autocomplete="list" aria-activedescendant={open && filtered[activeIndex] ? `${listboxId}-option-${activeIndex}` : undefined} required={required && !value} disabled={disabled} placeholder={placeholder} value={searching ? query : selected?.label ?? ''} onFocus={beginSearch} onClick={beginSearch} onChange={event => { const next = event.target.value; setQuery(next); setOpen(true); setSearching(true); const exact = next ? options.find(option => option.value === next) : undefined; if (exact) choose(exact) }} onKeyDown={handleKeyDown} onBlur={() => window.setTimeout(() => { setOpen(false); setSearching(false) }, 120)} /></label>
+    <label>{label}<input ref={inputRef} role="combobox" aria-label={inputAriaLabel} aria-expanded={open} aria-controls={listboxId} aria-autocomplete="list" aria-activedescendant={open && filtered[activeIndex] ? `${listboxId}-option-${activeIndex}` : undefined} required={required && !value} disabled={disabled} placeholder={placeholder ?? phrase('Search options')} value={searching ? query : selected?.label ?? ''} onFocus={beginSearch} onClick={beginSearch} onChange={event => { const next = event.target.value; setQuery(next); setOpen(true); setSearching(true); const exact = next ? options.find(option => option.value === next) : undefined; if (exact) choose(exact) }} onKeyDown={handleKeyDown} onBlur={() => window.setTimeout(() => { setOpen(false); setSearching(false) }, 120)} /></label>
     <input type="hidden" name={label} value={value} readOnly />
-    {open && !disabled && <ul id={listboxId} role="listbox" aria-label={`${inputAriaLabel} options`} className="searchable-select-options">
-      {loading ? <li role="status" className="searchable-select-empty">Loading options…</li> : error ? <li role="status" className="searchable-select-empty">{error}</li> : filtered.length === 0 ? <li role="status" className="searchable-select-empty">{emptyLabel}</li> : filtered.map((option, index) => <li id={`${listboxId}-option-${index}`} role="option" aria-selected={option.value === value} aria-disabled={option.disabled || undefined} key={option.value} className={option.value === value ? 'selected' : ''} onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}>{option.label}</li>)}
-      {!loading && !error && hasMore && onLoadMore && <li className="searchable-select-load-more"><button type="button" className="link-button" onMouseDown={event => event.preventDefault()} onClick={onLoadMore}>Load more options</button></li>}
+    {open && !disabled && <ul id={listboxId} role="listbox" aria-label={`${inputAriaLabel} ${phrase('options')}`} className="searchable-select-options">
+      {loading ? <li role="status" className="searchable-select-empty">{phrase('Loading options…')}</li> : error ? <li role="status" className="searchable-select-empty">{error}</li> : filtered.length === 0 ? <li role="status" className="searchable-select-empty">{emptyLabel ?? phrase('No matching options.')}</li> : filtered.map((option, index) => <li id={`${listboxId}-option-${index}`} role="option" aria-selected={option.value === value} aria-disabled={option.disabled || undefined} key={option.value} className={option.value === value ? 'selected' : ''} onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}>{option.label}</li>)}
+      {!loading && !error && hasMore && onLoadMore && <li className="searchable-select-load-more"><button type="button" className="link-button" onMouseDown={event => event.preventDefault()} onClick={onLoadMore}>{phrase('Load more options')}</button></li>}
     </ul>}
   </div>
 }
@@ -127,7 +129,8 @@ type SearchableMultiSelectProps = {
 }
 
 /** Multi-value counterpart used for activity Contact references. */
-export function SearchableMultiSelect({ label, values, options, onChange, disabled = false, placeholder = 'Search contacts', emptyLabel = 'No matching contacts.', loading = false, onQueryChange }: SearchableMultiSelectProps) {
+export function SearchableMultiSelect({ label, values, options, onChange, disabled = false, placeholder, emptyLabel, loading = false, onQueryChange }: SearchableMultiSelectProps) {
+  const { phrase } = useLocalization()
   const listboxId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
   const [open, setOpen] = useState(false)
@@ -161,10 +164,10 @@ export function SearchableMultiSelect({ label, values, options, onChange, disabl
   }
 
   return <div className="searchable-select searchable-multi-select">
-    <label>{label}<input ref={inputRef} role="combobox" aria-label={label} aria-expanded={open} aria-controls={listboxId} aria-autocomplete="list" aria-activedescendant={open && filtered[activeIndex] ? `${listboxId}-option-${activeIndex}` : undefined} disabled={disabled} placeholder={values.length ? `${values.length} selected` : placeholder} value={query} onFocus={() => { setOpen(true); setQuery('') }} onClick={() => { setOpen(true); setQuery('') }} onChange={event => { setQuery(event.target.value); setOpen(true) }} onKeyDown={handleKeyDown} onBlur={() => window.setTimeout(() => setOpen(false), 120)} /></label>
-    {values.length > 0 && <button type="button" className="link-button searchable-select-clear" onMouseDown={event => event.preventDefault()} onClick={() => onChange([])} disabled={disabled}>Clear selections</button>}
-    {open && !disabled && <ul id={listboxId} role="listbox" aria-label={`${label} options`} aria-multiselectable="true" className="searchable-select-options">
-      {loading ? <li role="status" className="searchable-select-empty">Loading options…</li> : filtered.length === 0 ? <li role="status" className="searchable-select-empty">{emptyLabel}</li> : filtered.map((option, index) => <li id={`${listboxId}-option-${index}`} role="option" aria-selected={values.includes(option.value)} aria-disabled={option.disabled || undefined} key={option.value} className={values.includes(option.value) ? 'selected' : ''} onMouseDown={event => event.preventDefault()} onClick={() => toggle(option)}>{option.label}</li>)}
+    <label>{label}<input ref={inputRef} role="combobox" aria-label={label} aria-expanded={open} aria-controls={listboxId} aria-autocomplete="list" aria-activedescendant={open && filtered[activeIndex] ? `${listboxId}-option-${activeIndex}` : undefined} disabled={disabled} placeholder={values.length ? phrase('{count} selected').replace('{count}', String(values.length)) : placeholder ?? phrase('Search contacts')} value={query} onFocus={() => { setOpen(true); setQuery('') }} onClick={() => { setOpen(true); setQuery('') }} onChange={event => { setQuery(event.target.value); setOpen(true) }} onKeyDown={handleKeyDown} onBlur={() => window.setTimeout(() => setOpen(false), 120)} /></label>
+    {values.length > 0 && <button type="button" className="link-button searchable-select-clear" onMouseDown={event => event.preventDefault()} onClick={() => onChange([])} disabled={disabled}>{phrase('Clear selections')}</button>}
+    {open && !disabled && <ul id={listboxId} role="listbox" aria-label={`${label} ${phrase('options')}`} aria-multiselectable="true" className="searchable-select-options">
+      {loading ? <li role="status" className="searchable-select-empty">{phrase('Loading options…')}</li> : filtered.length === 0 ? <li role="status" className="searchable-select-empty">{emptyLabel ?? phrase('No matching contacts.')}</li> : filtered.map((option, index) => <li id={`${listboxId}-option-${index}`} role="option" aria-selected={values.includes(option.value)} aria-disabled={option.disabled || undefined} key={option.value} className={values.includes(option.value) ? 'selected' : ''} onMouseDown={event => event.preventDefault()} onClick={() => toggle(option)}>{option.label}</li>)}
     </ul>}
   </div>
 }

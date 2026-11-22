@@ -32,6 +32,34 @@ public sealed class OpenApiContractTests
     }
 
     [Fact]
+    public void Mvp0151_contract_exposes_only_supported_user_and_invitation_languages()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var components = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]);
+        var schemas = Assert.IsType<YamlMappingNode>(components[new YamlScalarNode("schemas")]);
+
+        var update = Mapping(Mapping(paths, "/api/v1/auth/preferred-language"), "put");
+        Assert.Equal("updatePreferredLanguage", Scalar(update, "operationId"));
+        Assert.Contains(Sequence(update, "parameters").Children,
+            parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CsrfHeader");
+        Assert.Contains(Sequence(update, "security").Children,
+            security => Assert.IsType<YamlMappingNode>(security).Children.Keys.Any(key => key.ToString() == "cookieAuth"));
+        Assert.DoesNotContain(Sequence(update, "security").Children,
+            security => Assert.IsType<YamlMappingNode>(security).Children.Keys.Any(key => key.ToString() == "bearerAuth"));
+
+        var languages = Sequence(Mapping(schemas, "PreferredLanguage"), "enum").Children.Select(value => value.ToString()).ToArray();
+        Assert.Equal(new[] { "en", "es-ES" }, languages);
+
+        var authenticatedUser = Mapping(schemas, "AuthenticatedUser");
+        Assert.Contains("preferredLanguage", Sequence(authenticatedUser, "required").Children.Select(value => value.ToString()));
+        var invitation = Mapping(schemas, "CreateInvitationRequest");
+        Assert.Contains(Mapping(invitation, "properties").Children.Keys, key => key.ToString() == "preferredLanguage");
+        var invitationLanguage = Sequence(Mapping(Mapping(invitation, "properties"), "preferredLanguage"), "oneOf");
+        Assert.Contains(invitationLanguage.Children, item => Scalar(Assert.IsType<YamlMappingNode>(item), "type") == "null");
+    }
+
+    [Fact]
     public void Geoapify_suggestions_and_primary_customer_map_extent_are_documented()
     {
         var document = LoadContract();
@@ -659,7 +687,19 @@ public sealed class OpenApiContractTests
         Assert.Equal("createCommitment", Scalar(Mapping(collection, "post"), "operationId"));
         Assert.Equal("getCommitment", Scalar(Mapping(detail, "get"), "operationId"));
         Assert.Equal("updateCommitment", Scalar(Mapping(detail, "patch"), "operationId"));
-        Assert.DoesNotContain("delete", detail.Children.Keys.Select(key => key.ToString()), StringComparer.OrdinalIgnoreCase);
+        var delete = Mapping(detail, "delete");
+        Assert.Equal("deleteCommitment", Scalar(delete, "operationId"));
+        Assert.Contains(Sequence(delete, "security").Children,
+            security => Assert.IsType<YamlMappingNode>(security).Children.Keys.Any(key => key.ToString() == "cookieAuth"));
+        Assert.DoesNotContain(Sequence(delete, "security").Children,
+            security => Assert.IsType<YamlMappingNode>(security).Children.Keys.Any(key => key.ToString() == "bearerAuth"));
+        Assert.Contains(Sequence(delete, "parameters").Children,
+            parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CommitmentIfMatch");
+        var deleteResponses = Mapping(delete, "responses");
+        Assert.Contains(deleteResponses.Children.Keys, key => key.ToString() == "204");
+        Assert.Contains(deleteResponses.Children.Keys, key => key.ToString() == "403");
+        Assert.Contains(deleteResponses.Children.Keys, key => key.ToString() == "412");
+        Assert.Contains(deleteResponses.Children.Keys, key => key.ToString() == "428");
 
         var createParameters = Sequence(Mapping(collection, "post"), "parameters");
         Assert.Contains(createParameters.Children, parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref") == "#/components/parameters/CommitmentIdempotencyKey");

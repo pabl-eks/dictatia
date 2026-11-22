@@ -213,18 +213,23 @@ public sealed class InvitationEmailNotificationService(
         new(
             invitation.Id,
             invitation.ConcurrencyToken,
-            BuildMessage(invitation.EmailAddress, invitation.ExpiresAtUtc));
+            BuildMessage(invitation.EmailAddress, invitation.ExpiresAtUtc, invitation.PreferredLanguage));
 
-    private EmailMessage BuildMessage(string recipient, DateTime expiresAtUtc)
+    private EmailMessage BuildMessage(string recipient, DateTime expiresAtUtc, string? preferredLanguage)
     {
+        var language = SupportedLanguage.OrEnglish(preferredLanguage);
         var invitationRegistrationUrl = BuildInvitationRegistrationUrl(
             publicAppOptions.Value.PublicAppUrl,
             recipient);
         var safeUrl = PlainText(invitationRegistrationUrl);
-        var expiresText = expiresAtUtc.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'");
-        var text = $"You have been invited to join Dictatia. Open {safeUrl} and request a verification code through the Complete registration by invitation form. The invitation expires at {expiresText}. If you did not expect this invitation, you can ignore this message.";
-        var html = $"<p>You have been invited to join Dictatia.</p><p><a href=\"{WebUtility.HtmlEncode(invitationRegistrationUrl)}\">Complete registration by invitation</a> and request a verification code.</p><p>The invitation expires at {WebUtility.HtmlEncode(expiresText)}. If you did not expect this invitation, you can ignore this message.</p>";
-        return new EmailMessage(recipient, "You have been invited to join Dictatia", text, html);
+        var expiresText = IdentityEmailText.FormatUtcDateTime(expiresAtUtc, language);
+        var text = IdentityEmailText.Get("InvitationText", language, safeUrl, expiresText);
+        var html = IdentityEmailText.Get(
+            "InvitationHtml",
+            language,
+            WebUtility.HtmlEncode(invitationRegistrationUrl),
+            WebUtility.HtmlEncode(expiresText));
+        return new EmailMessage(recipient, IdentityEmailText.Get("InvitationSubject", language), text, html);
     }
 
     private static string BuildInvitationRegistrationUrl(string publicAppUrl, string recipient)

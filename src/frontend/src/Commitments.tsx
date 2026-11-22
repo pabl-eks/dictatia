@@ -3,6 +3,7 @@ import { ConfirmationDialog } from './ConfirmationDialog'
 import { EntityFormDialog } from './EntityFormDialog'
 import { ReferenceLabel } from './ReferenceLabel'
 import { SearchableSelect } from './SearchableSelect'
+import { PageCount, Phrase, useLocalization } from './localization'
 
 export type Commitment = {
   id: string
@@ -61,6 +62,7 @@ export function CommitmentsSection({
   customerId,
   customerLabel,
   currentUserId,
+  role = 'MEMBER',
   activeUsers,
   activeUserSearchOptions,
   onSearchUsers,
@@ -73,6 +75,7 @@ export function CommitmentsSection({
   customerId: string
   customerLabel: string
   currentUserId?: string
+  role?: 'ADMIN' | 'MEMBER'
   activeUsers: ActiveUser[]
   activeUserSearchOptions: ActiveUser[]
   onSearchUsers: (query: string) => void
@@ -80,6 +83,21 @@ export function CommitmentsSection({
   onEditingChange: (editing: boolean) => void
   onOperationPendingChange?: (pending: boolean) => void
 }) {
+  const { t, phrase, formatDate } = useLocalization()
+  const failureMessage = (reason: unknown) => reason instanceof Error && !(reason instanceof TypeError) && !(typeof DOMException !== 'undefined' && reason instanceof DOMException)
+    ? reason.message : t('error.requestFailed')
+  const statusLabel = (status: Commitment['status']) => t(status === 'COMPLETED' ? 'commitment.status.completed' : status === 'CANCELLED' ? 'commitment.status.cancelled' : 'commitment.status.open')
+  const categoryLabel = (category: Commitment['category']) => t(category === 'FOLLOW_UP' ? 'commitment.category.followUp' : category === 'DELIVERABLE' ? 'commitment.category.deliverable' : category === 'OTHER' ? 'commitment.category.other' : 'commitment.category.task')
+  const translatedCategoryOptions = categoryOptions.map(option => ({ ...option, label: categoryLabel(option.value as Commitment['category']) }))
+  const commitmentErrorMessage = (response: Response, fallback: string) => response.status === 412 ? t('error.conflict')
+    : response.status === 428 ? t('error.preconditionRequired')
+      : response.status === 401 ? t('error.sessionExpired')
+        : response.status === 403 ? t('error.permissionDenied')
+          : response.status === 404 ? t('error.notFound')
+            : response.status === 409 ? t('error.conflict') : fallback
+  const formatLocalDueDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/u.test(value)
+    ? formatDate(new Date(`${value}T12:00:00Z`), { dateStyle: 'medium', timeZone: 'UTC' })
+    : value
   const [items, setItems] = useState<Commitment[]>([])
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(COMMITMENT_PAGE_SIZE)
@@ -95,10 +113,14 @@ export function CommitmentsSection({
   const [transitionTarget, setTransitionTarget] = useState<{ commitment: Commitment; status: 'COMPLETED' | 'CANCELLED' } | null>(null)
   const [transitionError, setTransitionError] = useState<string | null>(null)
   const [transitionSubmitting, setTransitionSubmitting] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<Commitment | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false)
   const [detailsId, setDetailsId] = useState<string | null>(null)
   const initialDraft = useRef<CommitmentDraft>(emptyDraft(currentUserId))
   const formTriggerRef = useRef<HTMLElement | null>(null)
   const discardTrigger = useRef<HTMLButtonElement | null>(null)
+  const deleteTrigger = useRef<HTMLButtonElement | null>(null)
   const createIdempotencyKey = useRef<string | null>(null)
   const createIdempotencyFingerprint = useRef<string | null>(null)
   const etagById = useRef<Record<string, string>>({})
@@ -135,7 +157,7 @@ export function CommitmentsSection({
       setTotal(returnedTotal)
     } catch (reason) {
       if (request !== requestGeneration.current || (reason instanceof DOMException && reason.name === 'AbortError')) return
-      setError(reason instanceof Error ? reason.message : 'Commitments could not be loaded.')
+      setError(failureMessage(reason))
     } finally {
       if (request === requestGeneration.current) setLoading(false)
     }
@@ -205,7 +227,7 @@ export function CommitmentsSection({
     } catch (reason) {
       setFormOpen(false)
       onEditingChange(false)
-      setError(reason instanceof Error ? reason.message : 'Commitment could not be loaded.')
+      setError(failureMessage(reason))
     } finally {
       setFormSubmitting(false)
       onOperationPendingChange?.(false)
@@ -215,8 +237,8 @@ export function CommitmentsSection({
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setFormError(null)
-    if (!draft.description.trim() || draft.description.trim().length > 2000) { setFormError('Description is required and must not exceed 2000 characters.'); return }
-    if (!draft.assignedUserId) { setFormError('An assigned user is required.'); return }
+    if (!draft.description.trim() || draft.description.trim().length > 2000) { setFormError(t('error.commitmentDescriptionRequired')); return }
+    if (!draft.assignedUserId) { setFormError(t('error.commitmentAssignedUserRequired')); return }
     const body = {
       description: draft.description.trim(),
       category: draft.category,
@@ -233,7 +255,7 @@ export function CommitmentsSection({
     onOperationPendingChange?.(true)
     try {
       const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
-      if (!csrfResponse.ok) throw new Error('Unable to obtain a CSRF token.')
+      if (!csrfResponse.ok) throw new Error(phrase('Unable to obtain a CSRF token.'))
       const csrf = await csrfResponse.json() as { token: string }
       const headers: Record<string, string> = { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': csrf.token }
       if (editingCommitment) headers['If-Match'] = etagById.current[editingCommitment.id] ?? ''
@@ -241,13 +263,13 @@ export function CommitmentsSection({
       const response = await fetch(editingCommitment ? `/api/v1/commitments/${editingCommitment.id}` : '/api/v1/commitments', {
         method: editingCommitment ? 'PATCH' : 'POST', credentials: 'include', headers, body: JSON.stringify(body), cache: 'no-store',
       })
-      if (!response.ok) { setFormError(commitmentError(response, await readProblem(response))); return }
+      if (!response.ok) { setFormError(commitmentErrorMessage(response, await readProblem(response))); return }
       const etag = response.headers.get('ETag')
       if (etag && editingCommitment) etagById.current[editingCommitment.id] = etag
       closeForm(true)
       await loadPage(page)
     } catch (reason) {
-      setFormError(reason instanceof Error ? reason.message : 'Commitment could not be saved.')
+      setFormError(failureMessage(reason))
     } finally {
       setFormSubmitting(false)
       onOperationPendingChange?.(false)
@@ -264,20 +286,57 @@ export function CommitmentsSection({
       const detailResponse = await fetch(`/api/v1/commitments/${commitment.id}`, { credentials: 'include', cache: 'no-store' })
       if (!detailResponse.ok) { setTransitionError(await readProblem(detailResponse)); return }
       const etag = detailResponse.headers.get('ETag')
-      if (!etag) { setTransitionError('A current commitment version is required before saving.'); return }
+      if (!etag) { setTransitionError(t('error.preconditionRequired')); return }
       const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
-      if (!csrfResponse.ok) throw new Error('Unable to obtain a CSRF token.')
+      if (!csrfResponse.ok) throw new Error(phrase('Unable to obtain a CSRF token.'))
       const csrf = await csrfResponse.json() as { token: string }
       const response = await fetch(`/api/v1/commitments/${commitment.id}`, {
         method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': csrf.token, 'If-Match': etag }, body: JSON.stringify({ status }), cache: 'no-store',
       })
-      if (!response.ok) { setTransitionError(commitmentError(response, await readProblem(response))); return }
+      if (!response.ok) { setTransitionError(commitmentErrorMessage(response, await readProblem(response))); return }
       setTransitionTarget(null)
       await loadPage(page)
     } catch (reason) {
-      setTransitionError(reason instanceof Error ? reason.message : 'Commitment could not be updated.')
+      setTransitionError(failureMessage(reason))
     } finally {
       setTransitionSubmitting(false)
+      onOperationPendingChange?.(false)
+    }
+  }
+
+  const openDelete = (commitment: Commitment, trigger: HTMLButtonElement) => {
+    deleteTrigger.current = trigger
+    setDeleteError(null)
+    setDeleteTarget(commitment)
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || role !== 'ADMIN') return
+    setDeleteSubmitting(true)
+    setDeleteError(null)
+    onOperationPendingChange?.(true)
+    try {
+      const detailResponse = await fetch(`/api/v1/commitments/${deleteTarget.id}`, { credentials: 'include', cache: 'no-store' })
+      if (!detailResponse.ok) { setDeleteError(commitmentErrorMessage(detailResponse, await readProblem(detailResponse))); return }
+      const etag = detailResponse.headers.get('ETag')
+      if (!etag) { setDeleteError(t('error.preconditionRequired')); return }
+      const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
+      if (!csrfResponse.ok) throw new Error(t('error.csrfTokenUnavailable'))
+      const csrf = await csrfResponse.json() as { token: string }
+      const response = await fetch(`/api/v1/commitments/${deleteTarget.id}`, {
+        method: 'DELETE', credentials: 'include', cache: 'no-store',
+        headers: { 'X-CSRF-TOKEN': csrf.token, 'If-Match': etag },
+      })
+      if (!response.ok) { setDeleteError(commitmentErrorMessage(response, await readProblem(response))); return }
+      const deletedId = deleteTarget.id
+      setItems(current => current.filter(item => item.id !== deletedId))
+      setTotal(current => Math.max(0, current - 1))
+      setDeleteTarget(null)
+      await loadPage(page)
+    } catch (reason) {
+      setDeleteError(failureMessage(reason))
+    } finally {
+      setDeleteSubmitting(false)
       onOperationPendingChange?.(false)
     }
   }
@@ -292,29 +351,31 @@ export function CommitmentsSection({
 
   return <section className="commitments-section" aria-labelledby={`commitments-${activityId}-title`}>
     <div className="commitments-heading">
-      <div><h4 id={`commitments-${activityId}-title`}>Commitments</h4><p className="page-description">Shared follow-ups for {customerLabel}.</p></div>
-      <button type="button" className="secondary-button" onClick={event => openCreate(event.currentTarget)} disabled={formSubmitting || transitionSubmitting}>New commitment</button>
+      <div><h4 id={`commitments-${activityId}-title`}><Phrase source={"Commitments"} /></h4><p className="page-description">{t('commitment.sharedFollowUpFor', { customer: customerLabel })}</p></div>
+      <button type="button" className="secondary-button" onClick={event => openCreate(event.currentTarget)} disabled={formSubmitting || transitionSubmitting}><Phrase source={"New commitment"} /></button>
     </div>
-    {loading && <p role="status">Loading commitments...</p>}
-    {error && <p role="alert" className="feedback error-feedback">{error} <button type="button" className="link-button inline-action" onClick={() => void loadPage(page)}>Retry</button></p>}
-    {!loading && !error && items.length === 0 && <p className="empty-state" role="status">No commitments for this activity.</p>}
+    {loading && <p role="status"><Phrase source={"Loading commitments..."} /></p>}
+    {error && <p role="alert" className="feedback error-feedback">{error} <button type="button" className="link-button inline-action" onClick={() => void loadPage(page)}><Phrase source={"Retry"} /></button></p>}
+    {!loading && !error && items.length === 0 && <p className="empty-state" role="status"><Phrase source={"No commitments for this activity."} /></p>}
     {items.length > 0 && <ul className="commitment-list">
       {items.map(commitment => <li key={commitment.id} className="commitment-card">
         <div className="commitment-card-header"><strong>{commitment.description}</strong><span className={`status-pill status-${commitment.status.toLowerCase()}`}>{statusLabel(commitment.status)}</span></div>
-        <div className="commitment-card-meta"><span>{categoryLabel(commitment.category)}</span><span>Responsible: <ReferenceLabel label={commitment.assignedUserDisplayName} loadingLabel="Loading user…" unavailableLabel="Unknown user" /></span>{commitment.dueDate && <time dateTime={commitment.dueDate}>Due {commitment.dueDate}</time>}</div>
-        {detailsId === commitment.id && <div className="commitment-card-details"><p><strong>Customer:</strong> {customerLabel}</p><p><strong>Activity:</strong> {activityTitle}</p></div>}
+        <div className="commitment-card-meta"><span>{categoryLabel(commitment.category)}</span><span><Phrase source={"Responsible: "} /><ReferenceLabel label={commitment.assignedUserDisplayName} loadingLabel={phrase('Loading user…')} unavailableLabel={phrase('Unknown user')} /></span>{commitment.dueDate && <time dateTime={commitment.dueDate}>{t('calendar.due')} {formatLocalDueDate(commitment.dueDate)}</time>}</div>
+        {detailsId === commitment.id && <div className="commitment-card-details"><p><strong><Phrase source={"Customer:"} /></strong> {customerLabel}</p><p><strong><Phrase source={"Activity:"} /></strong> {activityTitle}</p></div>}
         <div className="record-actions">
-          <button type="button" className="secondary-button" onClick={() => setDetailsId(current => current === commitment.id ? null : commitment.id)}>{detailsId === commitment.id ? 'Hide details' : 'View details'}</button>
-          {commitment.status === 'OPEN' && <><button type="button" onClick={event => void openEdit(commitment, event.currentTarget)}>Edit commitment</button><button type="button" className="secondary-button" onClick={() => { setTransitionError(null); setTransitionTarget({ commitment, status: 'COMPLETED' }) }}>Mark completed</button><button type="button" className="danger-action" onClick={() => { setTransitionError(null); setTransitionTarget({ commitment, status: 'CANCELLED' }) }}>Cancel commitment</button></>}
+          <button type="button" className="secondary-button" onClick={() => setDetailsId(current => current === commitment.id ? null : commitment.id)}>{phrase(detailsId === commitment.id ? 'Hide details' : 'View details')}</button>
+          {commitment.status === 'OPEN' && <><button type="button" onClick={event => void openEdit(commitment, event.currentTarget)}><Phrase source={"Edit commitment"} /></button><button type="button" className="secondary-button" onClick={() => { setTransitionError(null); setTransitionTarget({ commitment, status: 'COMPLETED' }) }}><Phrase source={"Mark completed"} /></button><button type="button" className="danger-action" onClick={() => { setTransitionError(null); setTransitionTarget({ commitment, status: 'CANCELLED' }) }}><Phrase source={"Cancel commitment"} /></button></>}
+          {role === 'ADMIN' && <button type="button" className="danger-action" onClick={event => openDelete(commitment, event.currentTarget)}>{t('commitment.delete')}</button>}
         </div>
       </li>)}
     </ul>}
-    {totalPages > 1 && <nav className="pagination commitment-pagination" aria-label="Commitments pagination"><button type="button" className="secondary-button" disabled={page <= 1 || loading} onClick={() => void loadPage(page - 1)}>Previous</button><span>Page {page} of {totalPages}</span><button type="button" className="secondary-button" disabled={page >= totalPages || loading} onClick={() => void loadPage(page + 1)}>Next</button></nav>}
+    {totalPages > 1 && <nav className="pagination commitment-pagination" aria-label={phrase('Commitments pagination')}><button type="button" className="secondary-button" disabled={page <= 1 || loading} onClick={() => void loadPage(page - 1)}><Phrase source={"Previous"} /></button><span><PageCount page={page} total={totalPages} /></span><button type="button" className="secondary-button" disabled={page >= totalPages || loading} onClick={() => void loadPage(page + 1)}><Phrase source={"Next"} /></button></nav>}
 
-    <EntityFormDialog open={formOpen} size="md" className="commitment-form-dialog" title={editingCommitment ? 'Edit commitment' : 'New commitment'} description={`Commitment for ${customerLabel}.`} isSubmitting={formSubmitting} returnFocus={formTriggerRef.current} onRequestClose={cancelForm}>
-      {formOpen && <form className="customer-form commitment-form" onSubmit={submit}><fieldset><legend>{editingCommitment ? 'Edit commitment details' : 'New commitment'}</legend><label>Description *<textarea required maxLength={2000} data-dialog-autofocus value={draft.description} onChange={event => updateDraft('description', event.target.value)} /></label><div className="form-grid"><SearchableSelect label="Category *" value={draft.category} options={categoryOptions} onChange={value => updateDraft('category', value as Commitment['category'])} /><SearchableSelect label="Assigned user *" value={draft.assignedUserId} selectedOption={assignedOptions.find(user => user.id === draft.assignedUserId) ? { value: draft.assignedUserId, label: assignedOptions.find(user => user.id === draft.assignedUserId)?.displayName ?? 'Unknown user' } : undefined} options={assignedOptions.map(user => ({ value: user.id, label: user.displayName || user.email || 'Unknown user' }))} onQueryChange={onSearchUsers} onChange={value => updateDraft('assignedUserId', value)} /></div><label>Due date<input type="date" value={draft.dueDate} onChange={event => updateDraft('dueDate', event.target.value)} /></label></fieldset>{formError && <p role="alert" className="feedback error-feedback">{formError}</p>}<div className="record-actions"><button type="submit" disabled={formSubmitting}>{formSubmitting ? 'Saving...' : 'Save commitment'}</button><button type="button" className="secondary-button" disabled={formSubmitting} onClick={cancelForm}>Cancel</button></div></form>}
+    <EntityFormDialog open={formOpen} size="md" className="commitment-form-dialog" title={phrase(editingCommitment ? 'Edit commitment' : 'New commitment')} description={t('commitment.dialog.forCustomer', { customer: customerLabel })} isSubmitting={formSubmitting} returnFocus={formTriggerRef.current} onRequestClose={cancelForm}>
+      {formOpen && <form className="customer-form commitment-form" onSubmit={submit}><fieldset><legend>{phrase(editingCommitment ? 'Edit commitment details' : 'New commitment')}</legend><label><Phrase source={"Description *"} /><textarea required maxLength={2000} data-dialog-autofocus value={draft.description} onChange={event => updateDraft('description', event.target.value)} /></label><div className="form-grid"><SearchableSelect label={phrase('Category *')} value={draft.category} options={translatedCategoryOptions} onChange={value => updateDraft('category', value as Commitment['category'])} /><SearchableSelect label={phrase('Assigned user *')} value={draft.assignedUserId} selectedOption={assignedOptions.find(user => user.id === draft.assignedUserId) ? { value: draft.assignedUserId, label: assignedOptions.find(user => user.id === draft.assignedUserId)?.displayName ?? phrase('Unknown user') } : undefined} options={assignedOptions.map(user => ({ value: user.id, label: user.displayName || user.email || phrase('Unknown user') }))} onQueryChange={onSearchUsers} onChange={value => updateDraft('assignedUserId', value)} /></div><label><Phrase source={"Due date"} /><input type="date" value={draft.dueDate} onChange={event => updateDraft('dueDate', event.target.value)} /></label></fieldset>{formError && <p role="alert" className="feedback error-feedback">{formError}</p>}<div className="record-actions"><button type="submit" disabled={formSubmitting}>{formSubmitting ? phrase('Saving...') : phrase('Save commitment')}</button><button type="button" className="secondary-button" disabled={formSubmitting} onClick={cancelForm}><Phrase source={"Cancel"} /></button></div></form>}
     </EntityFormDialog>
-    {transitionTarget && <ConfirmationDialog title={`${transitionTarget.status === 'COMPLETED' ? 'Complete' : 'Cancel'} commitment?`} description={`This will mark the commitment as ${transitionTarget.status === 'COMPLETED' ? 'completed' : 'cancelled'}. Terminal commitments cannot be reopened.`} confirmLabel={transitionTarget.status === 'COMPLETED' ? 'Mark completed' : 'Cancel commitment'} confirmClassName={transitionTarget.status === 'CANCELLED' ? 'danger-action' : undefined} busyLabel="Saving..." error={transitionError} isSubmitting={transitionSubmitting} onCancel={() => { if (!transitionSubmitting) setTransitionTarget(null) }} onConfirm={() => void confirmTransition()} />}
-    {discardFormOpen && <ConfirmationDialog title="Discard unsaved commitment changes?" description="Finish editing the commitment to continue." confirmLabel="Discard changes" returnFocus={discardTrigger.current} onCancel={() => setDiscardFormOpen(false)} onConfirm={() => closeForm(true)} />}
+    {transitionTarget && <ConfirmationDialog title={t(transitionTarget.status === 'COMPLETED' ? 'commitment.transition.completeQuestion' : 'commitment.transition.cancelQuestion')} description={t('commitment.transition.description', { status: statusLabel(transitionTarget.status) })} confirmLabel={phrase(transitionTarget.status === 'COMPLETED' ? 'Mark completed' : 'Cancel commitment')} confirmClassName={transitionTarget.status === 'CANCELLED' ? 'danger-action' : undefined} busyLabel={phrase('Saving...')} error={transitionError} isSubmitting={transitionSubmitting} onCancel={() => { if (!transitionSubmitting) setTransitionTarget(null) }} onConfirm={() => void confirmTransition()} />}
+    {deleteTarget && <ConfirmationDialog title={t('commitment.deleteQuestion')} description={t('commitment.deleteDescription')} confirmLabel={t('commitment.delete')} confirmClassName="danger-action" busyLabel={t('commitment.deleting')} error={deleteError} isSubmitting={deleteSubmitting} returnFocus={deleteTrigger.current} onCancel={() => { if (!deleteSubmitting) { setDeleteTarget(null); setDeleteError(null) } }} onConfirm={() => void confirmDelete()} />}
+    {discardFormOpen && <ConfirmationDialog title={t('commitment.discardQuestion')} description={t('navigation.commitmentDiscardDescription')} confirmLabel={t('common.discardChanges')} returnFocus={discardTrigger.current} onCancel={() => setDiscardFormOpen(false)} onConfirm={() => closeForm(true)} />}
   </section>
 }

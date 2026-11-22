@@ -99,7 +99,7 @@ public static class InvitationEndpoints
         var idempotencyKey = context.Request.Headers["Idempotency-Key"].ToString();
         if (idempotencyKey.Length is < 16 or > 128) return await ProblemAsync(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
         var userId = GetUserId(context.User);
-        var result = await invitations.CreateAsync(userId, request!.Email, idempotencyKey, RemoteIp(context), cancellationToken);
+        var result = await invitations.CreateAsync(userId, request!.Email, request.PreferredLanguage, idempotencyKey, RemoteIp(context), cancellationToken);
         if (result.Kind == InvitationCommandKind.RateLimited)
         {
             return await ProblemAsync(context, StatusCodes.Status429TooManyRequests, "Too Many Requests", "rate_limited", result.RetryAfterSeconds);
@@ -133,7 +133,7 @@ public static class InvitationEndpoints
         if (page < 1 || pageSize is < 1 or > 100) return await ProblemAsync(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
         var result = await invitations.ListAsync(page, pageSize, cancellationToken);
         return Results.Ok(new InvitationListResponse(
-            result.Items.Select(item => new InvitationSummaryResponse(item.Id, item.Email, item.Status, item.CreatedAtUtc, item.ExpiresAtUtc, item.LastOtpAttemptAtUtc, item.LastOtpDeliveryStatus, item.LastInvitationEmailAttemptAtUtc, item.LastInvitationEmailDeliveryStatus)).ToArray(),
+            result.Items.Select(item => new InvitationSummaryResponse(item.Id, item.Email, item.PreferredLanguage, item.Status, item.CreatedAtUtc, item.ExpiresAtUtc, item.LastOtpAttemptAtUtc, item.LastOtpDeliveryStatus, item.LastInvitationEmailAttemptAtUtc, item.LastInvitationEmailDeliveryStatus)).ToArray(),
             result.Page,
             result.PageSize,
             result.TotalCount));
@@ -271,7 +271,7 @@ public static class InvitationEndpoints
         }
 
         await signInManager.SignInAsync(result.User, isPersistent: false);
-        var response = new AuthenticatedUserResponse(result.User.Id, result.User.Email!, result.User.DisplayName, WorkspaceRole.MEMBER.ToString());
+        var response = new AuthenticatedUserResponse(result.User.Id, result.User.Email!, result.User.DisplayName, WorkspaceRole.MEMBER.ToString(), result.User.PreferredLanguage);
         context.Response.Headers.Location = "/api/v1/auth/me";
         return Results.Created("/api/v1/auth/me", response);
     }
@@ -337,6 +337,7 @@ public static class InvitationEndpoints
         new(
             invitation.Id,
             invitation.EmailAddress,
+            SupportedLanguage.OrEnglish(invitation.PreferredLanguage),
             invitation.ConsumedAtUtc is not null
                 ? "CONSUMED"
                 : invitation.RevokedAtUtc is not null

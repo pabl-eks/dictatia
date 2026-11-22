@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import type { MapCoordinateBounds, MapMarker, MapViewport } from './MapWorkspace'
+import { useLocalization } from './localization'
 
 type MapCanvasProps = {
   tileLayerUrl: string | null
@@ -15,6 +16,7 @@ type MapCanvasProps = {
 }
 
 export function MapCanvas({ tileLayerUrl, tileAttribution, markers, customerExtent, customerFitVersion, onBoundsChange, onOpenActivity, onOpenCustomer }: MapCanvasProps) {
+  const { phrase } = useLocalization()
   const hostRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
   const markerLayerRef = useRef<L.LayerGroup | null>(null)
@@ -116,10 +118,10 @@ export function MapCanvas({ tileLayerUrl, tileAttribution, markers, customerExte
     })
   }, [markers])
 
-  return <section className="map-canvas-section" aria-label="Map view">
+  return <section className="map-canvas-section" aria-label={phrase('Map view')}>
     <div className="map-canvas" ref={hostRef} />
-    {!tileLayerUrl && <p role="status" className="map-canvas-status">Map tiles are disabled. Use the accessible record list below; saved coordinates are still available.</p>}
-    {tileLayerUrl && tileFailure && <p role="status" className="map-canvas-status">Map tiles are unavailable. The record list remains available.</p>}
+    {!tileLayerUrl && <p role="status" className="map-canvas-status">{phrase('Map tiles are disabled. Use the accessible record list below; saved coordinates are still available.')}</p>}
+    {tileLayerUrl && tileFailure && <p role="status" className="map-canvas-status">{phrase('Map tiles are unavailable. The record list remains available.')}</p>}
   </section>
 }
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Activity } from './Activities'
 import type { Commitment } from './Commitments'
 import './HomeDashboard.css'
+import { useLocalization } from './localization'
 
 type PanelState<T> =
   | { status: 'loading' }
@@ -23,35 +24,22 @@ function localDateKey(date = new Date()) {
   return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0')
 }
 
-function formatDateOnly(value: string) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
-  if (!match) return value
-  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12)
-  return Number.isNaN(date.valueOf()) ? value : date.toLocaleDateString(undefined, { dateStyle: 'medium' })
-}
-
-function formatActivityDate(value: string) {
-  const date = new Date(value)
-  return Number.isNaN(date.valueOf()) ? value : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-}
-
-function displayActivityType(type: Activity['type']) {
-  return type.charAt(0) + type.slice(1).toLowerCase()
-}
-
-function displayActivityStatus(status: Activity['status']) {
-  return status.charAt(0) + status.slice(1).toLowerCase()
-}
-
-function displayCommitmentCategory(category: Commitment['category']) {
-  return category === 'FOLLOW_UP' ? 'Follow-up' : category.charAt(0) + category.slice(1).toLowerCase()
-}
-
 function isAbortError(reason: unknown) {
   return reason instanceof DOMException && reason.name === 'AbortError'
 }
 
 export function HomeDashboard({ readProblem, navigate, assistantSlot }: HomeDashboardProps) {
+  const { t, phrase, formatDate } = useLocalization()
+  const formatDateOnly = (value: string) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+    if (!match) return value
+    const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12)
+    return Number.isNaN(date.valueOf()) ? value : formatDate(date, { dateStyle: 'medium' })
+  }
+  const formatActivityDate = (value: string) => formatDate(value, { dateStyle: 'medium', timeStyle: 'short' })
+  const activityTypeLabel = (type: Activity['type']) => t(type === 'VISIT' ? 'activityType.visit' : type === 'CALL' ? 'activityType.call' : type === 'EMAIL' ? 'activityType.email' : type === 'MEETING' ? 'activityType.meeting' : 'activityType.message')
+  const activityStatusLabel = (status: Activity['status']) => t(status === 'COMPLETED' ? 'activityStatus.completed' : status === 'CANCELLED' ? 'activityStatus.cancelled' : 'activityStatus.planned')
+  const commitmentCategoryLabel = (category: Commitment['category']) => t(category === 'FOLLOW_UP' ? 'commitment.category.followUp' : category === 'DELIVERABLE' ? 'commitment.category.deliverable' : category === 'OTHER' ? 'commitment.category.other' : 'commitment.category.task')
   const [commitments, setCommitments] = useState<PanelState<Commitment>>({ status: 'loading' })
   const [proposals, setProposals] = useState<PanelState<AiProposalListItem>>({ status: 'loading' })
   const [activities, setActivities] = useState<PanelState<Activity>>({ status: 'loading' })
@@ -78,11 +66,11 @@ export function HomeDashboard({ readProblem, navigate, assistantSlot }: HomeDash
         if (!controller.signal.aborted) setCommitments({ status: 'loaded', items: Array.isArray(result.items) ? result.items : [], total: result.total })
       } catch (reason) {
         if (!controller.signal.aborted && !isAbortError(reason)) {
-          setCommitments({ status: 'error', message: reason instanceof Error ? reason.message : 'Open commitments could not be loaded.' })
+          setCommitments({ status: 'error', message: reason instanceof Error ? reason.message : t('error.requestFailed') })
         }
       }
     })()
-  }, [])
+  }, [t])
 
   const loadProposals = useCallback(() => {
     proposalController.current?.abort()
@@ -101,11 +89,11 @@ export function HomeDashboard({ readProblem, navigate, assistantSlot }: HomeDash
         if (!controller.signal.aborted) setProposals({ status: 'loaded', items: Array.isArray(result.items) ? result.items : [], total: result.total })
       } catch (reason) {
         if (!controller.signal.aborted && !isAbortError(reason)) {
-          setProposals({ status: 'error', message: reason instanceof Error ? reason.message : 'Saved proposals could not be loaded.' })
+          setProposals({ status: 'error', message: reason instanceof Error ? reason.message : t('error.requestFailed') })
         }
       }
     })()
-  }, [])
+  }, [t])
 
   const loadActivities = useCallback(() => {
     activityController.current?.abort()
@@ -121,7 +109,7 @@ export function HomeDashboard({ readProblem, navigate, assistantSlot }: HomeDash
         })
         if (!upcomingResponse.ok) throw new Error(await readProblemRef.current(upcomingResponse))
         const upcoming = await upcomingResponse.json() as ActivityTimelineResponse
-        if (!upcoming.timelineReference) throw new Error('A consistent Activity timeline could not be loaded.')
+        if (!upcoming.timelineReference) throw new Error(t('activity.timelineUnavailable'))
 
         const params = new URLSearchParams({ section: 'history', limit: String(ITEM_LIMIT), timelineReference: upcoming.timelineReference })
         const historyResponse = await fetch('/api/v1/activities?' + params.toString(), {
@@ -134,11 +122,11 @@ export function HomeDashboard({ readProblem, navigate, assistantSlot }: HomeDash
         if (!controller.signal.aborted) setActivities({ status: 'loaded', items: Array.isArray(history.items) ? history.items : [] })
       } catch (reason) {
         if (!controller.signal.aborted && !isAbortError(reason)) {
-          setActivities({ status: 'error', message: reason instanceof Error ? reason.message : 'Recent Activities could not be loaded.' })
+          setActivities({ status: 'error', message: reason instanceof Error ? reason.message : t('error.requestFailed') })
         }
       }
     })()
-  }, [])
+  }, [t])
 
   useEffect(() => {
     loadCommitments()
@@ -156,33 +144,33 @@ export function HomeDashboard({ readProblem, navigate, assistantSlot }: HomeDash
   return <section className="page-section home-dashboard" aria-labelledby="home-title">
     <div className="page-header home-header">
       <div>
-        <p className="eyebrow">Workspace</p>
-        <h2 id="home-title">Home</h2>
-        <p className="page-description">A quick view of work that needs attention and recent customer activity.</p>
+        <p className="eyebrow">{t('home.workspace')}</p>
+        <h2 id="home-title">{t('home.title')}</h2>
+        <p className="page-description">{t('home.description')}</p>
       </div>
     </div>
 
-    {assistantSlot && <section className="home-assistant-slot" aria-label="Assistant">{assistantSlot}</section>}
+    {assistantSlot && <section className="home-assistant-slot" aria-label={phrase('Assistant')}>{assistantSlot}</section>}
 
-    <nav className="home-quick-links" aria-label="CRM shortcuts">
-      <button type="button" onClick={() => navigate('/customers')}>Open customers</button>
-      <button type="button" onClick={() => navigate('/activities')}>Open Activities</button>
-      <button type="button" onClick={() => navigate('/commitments')}>Open commitments</button>
-      <button type="button" onClick={() => navigate('/private-notes')}>Open Private Notes</button>
+    <nav className="home-quick-links" aria-label={phrase('CRM shortcuts')}>
+      <button type="button" onClick={() => navigate('/customers')}>{t('home.openCustomers')}</button>
+      <button type="button" onClick={() => navigate('/activities')}>{t('home.openActivities')}</button>
+      <button type="button" onClick={() => navigate('/commitments')}>{t('home.openCommitments')}</button>
+      <button type="button" onClick={() => navigate('/private-notes')}>{t('home.openPrivateNotes')}</button>
     </nav>
 
     <div className="home-dashboard-grid">
       <section className="home-panel" aria-labelledby="home-commitments-title" aria-busy={commitments.status === 'loading'}>
         <div className="home-panel-header">
           <div>
-            <h2 id="home-commitments-title">Open commitments</h2>
-            <p className="page-description">Overdue and upcoming work from the shared CRM.</p>
+            <h2 id="home-commitments-title">{t('home.openCommitments')}</h2>
+            <p className="page-description">{t('home.openCommitmentsDescription')}</p>
           </div>
-          <button type="button" className="home-text-link" onClick={() => navigate('/commitments')}>View all</button>
+          <button type="button" className="home-text-link" onClick={() => navigate('/commitments')}>{t('home.viewAll')}</button>
         </div>
-        {commitments.status === 'loading' && <p className="home-state" role="status">Loading commitments…</p>}
-        {commitments.status === 'error' && <div className="home-state home-error" role="alert"><p>{commitments.message}</p><button type="button" onClick={loadCommitments}>Retry commitments</button></div>}
-        {commitments.status === 'loaded' && commitments.items.length === 0 && <p className="home-state" role="status">No open commitments.</p>}
+        {commitments.status === 'loading' && <p className="home-state" role="status">{t('commitment.loading')}</p>}
+        {commitments.status === 'error' && <div className="home-state home-error" role="alert"><p>{commitments.message}</p><button type="button" onClick={loadCommitments}>{t('home.retryCommitments')}</button></div>}
+        {commitments.status === 'loaded' && commitments.items.length === 0 && <p className="home-state" role="status">{t('home.noOpenCommitments')}</p>}
         {commitments.status === 'loaded' && commitments.items.length > 0 && <>
           <ul className="home-record-list">
             {commitments.items.map(item => {
@@ -190,55 +178,55 @@ export function HomeDashboard({ readProblem, navigate, assistantSlot }: HomeDash
               return <li className="home-record-card" key={item.id}>
                 <button type="button" className="home-record-title" onClick={() => navigate('/commitments')}>{item.description}</button>
                 <div className="home-record-meta">
-                  <span>{displayCommitmentCategory(item.category)}</span>
-                  <span className={overdue ? 'home-due home-due-overdue' : 'home-due'}>{item.dueDate ? (overdue ? 'Overdue · due ' : 'Due ') + formatDateOnly(item.dueDate) : 'No due date'}</span>
+                  <span>{commitmentCategoryLabel(item.category)}</span>
+                  <span className={overdue ? 'home-due home-due-overdue' : 'home-due'}>{item.dueDate ? (overdue ? phrase('Overdue · due ') : phrase('Due ')) + formatDateOnly(item.dueDate) : t('commitment.withoutDueDate')}</span>
                 </div>
               </li>
             })}
           </ul>
-          {commitments.total !== undefined && commitments.total > commitments.items.length && <p className="home-more-items">Showing {commitments.items.length} of {commitments.total} open commitments.</p>}
+          {commitments.total !== undefined && commitments.total > commitments.items.length && <p className="home-more-items">{t('home.commitmentsCount', { shown: commitments.items.length, total: commitments.total })}</p>}
         </>}
       </section>
 
       <section className="home-panel" aria-labelledby="home-proposals-title" aria-busy={proposals.status === 'loading'}>
         <div className="home-panel-header">
           <div>
-            <h2 id="home-proposals-title">Saved proposals</h2>
-            <p className="page-description">Private drafts waiting for your review.</p>
+            <h2 id="home-proposals-title">{t('home.savedProposals')}</h2>
+            <p className="page-description">{t('home.proposalsDescription')}</p>
           </div>
         </div>
-        {proposals.status === 'loading' && <p className="home-state" role="status">Loading saved proposals…</p>}
-        {proposals.status === 'error' && <div className="home-state home-error" role="alert"><p>{proposals.message}</p><button type="button" onClick={loadProposals}>Retry proposals</button></div>}
-        {proposals.status === 'loaded' && proposals.items.length === 0 && <p className="home-state" role="status">No saved proposals need review.</p>}
+        {proposals.status === 'loading' && <p className="home-state" role="status">{phrase('Loading saved proposals…')}</p>}
+        {proposals.status === 'error' && <div className="home-state home-error" role="alert"><p>{proposals.message}</p><button type="button" onClick={loadProposals}>{t('home.retryProposals')}</button></div>}
+        {proposals.status === 'loaded' && proposals.items.length === 0 && <p className="home-state" role="status">{t('home.noSavedProposals')}</p>}
         {proposals.status === 'loaded' && proposals.items.length > 0 && <>
           <ul className="home-record-list home-proposal-list">
             {proposals.items.map(item => <li className="home-record-card" key={item.id}>
-              <p className="home-proposal-summary">{item.summary || 'Saved proposal ready for review.'}</p>
-              <time className="home-record-time" dateTime={item.updatedAtUtc}>Updated {formatActivityDate(item.updatedAtUtc)}</time>
+              <p className="home-proposal-summary">{item.summary || t('home.savedProposalReady')}</p>
+              <time className="home-record-time" dateTime={item.updatedAtUtc}>{phrase('Updated')} {formatActivityDate(item.updatedAtUtc)}</time>
             </li>)}
           </ul>
-          {proposals.total !== undefined && proposals.total > proposals.items.length && <p className="home-more-items">Showing {proposals.items.length} of {proposals.total} saved proposals.</p>}
-          <button type="button" className="home-text-link home-proposal-action" onClick={() => navigate('/private-notes')}>Review in Private Notes</button>
+          {proposals.total !== undefined && proposals.total > proposals.items.length && <p className="home-more-items">{t('home.proposalsCount', { shown: proposals.items.length, total: proposals.total })}</p>}
+          <button type="button" className="home-text-link home-proposal-action" onClick={() => navigate('/private-notes')}>{t('home.reviewInPrivateNotes')}</button>
         </>}
       </section>
 
       <section className="home-panel" aria-labelledby="home-activities-title" aria-busy={activities.status === 'loading'}>
         <div className="home-panel-header">
           <div>
-            <h2 id="home-activities-title">Recent activities</h2>
-            <p className="page-description">The latest completed, cancelled and overdue planned Activities.</p>
+            <h2 id="home-activities-title">{t('home.recentActivities')}</h2>
+            <p className="page-description">{t('home.latestActivityDescription')}</p>
           </div>
-          <button type="button" className="home-text-link" onClick={() => navigate('/activities')}>View all</button>
+          <button type="button" className="home-text-link" onClick={() => navigate('/activities')}>{t('home.viewAll')}</button>
         </div>
-        {activities.status === 'loading' && <p className="home-state" role="status">Loading recent activities…</p>}
-        {activities.status === 'error' && <div className="home-state home-error" role="alert"><p>{activities.message}</p><button type="button" onClick={loadActivities}>Retry activities</button></div>}
-        {activities.status === 'loaded' && activities.items.length === 0 && <p className="home-state" role="status">No recent activities.</p>}
+        {activities.status === 'loading' && <p className="home-state" role="status">{phrase('Loading recent activities…')}</p>}
+        {activities.status === 'error' && <div className="home-state home-error" role="alert"><p>{activities.message}</p><button type="button" onClick={loadActivities}>{t('home.retryActivities')}</button></div>}
+        {activities.status === 'loaded' && activities.items.length === 0 && <p className="home-state" role="status">{t('home.noRecentActivities')}</p>}
         {activities.status === 'loaded' && activities.items.length > 0 && <ul className="home-record-list">
           {activities.items.map(item => <li className="home-record-card" key={item.id}>
             <button type="button" className="home-record-title" onClick={() => navigate('/activities')}>{item.title}</button>
             <div className="home-record-meta">
-              <span>{displayActivityType(item.type)}</span>
-              <span>{displayActivityStatus(item.status)}</span>
+              <span>{activityTypeLabel(item.type)}</span>
+              <span>{activityStatusLabel(item.status)}</span>
             </div>
             <time className="home-record-time" dateTime={item.startsAtUtc}>{formatActivityDate(item.startsAtUtc)}</time>
           </li>)}

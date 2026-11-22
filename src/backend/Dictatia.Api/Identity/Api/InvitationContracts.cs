@@ -3,7 +3,8 @@ using System.ComponentModel.DataAnnotations;
 namespace Dictatia.Api.Identity.Api;
 
 public sealed record CreateInvitationRequest(
-    [property: Required, EmailAddress, MaxLength(320)] string Email);
+    [property: Required, EmailAddress, MaxLength(320)] string Email,
+    [property: RegularExpression("^(en|es-ES)$")] string? PreferredLanguage = null);
 
 public sealed record InvitationOtpRequest(
     [property: Required, EmailAddress, MaxLength(320)] string Email);
@@ -17,6 +18,7 @@ public sealed record InvitationRegistrationRequest(
 public sealed record InvitationSummaryResponse(
     Guid Id,
     string Email,
+    string PreferredLanguage,
     string Status,
     DateTime CreatedAtUtc,
     DateTime ExpiresAtUtc,

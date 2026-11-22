@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ConfirmationDialog } from './ConfirmationDialog'
 import { SearchableSelect } from './SearchableSelect'
+import { Phrase, useLocalization } from './localization'
 
 type Clip = { id: string }
 type Note = { id: string; audioClips?: Clip[] }
@@ -31,6 +32,17 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
   note: Note
   readProblem: (response: Response) => Promise<string>
 }) {
+  const { t, phrase, formatDate, formatNumber } = useLocalization()
+  const getCsrfToken = async () => {
+    const response = await fetch('/api/v1/auth/csrf', { credentials: 'include', cache: 'no-store' })
+    if (!response.ok) throw new Error(t('error.csrfTokenUnavailable'))
+    const body = await response.json() as { token?: string }
+    if (!body.token) throw new Error(t('error.csrfTokenUnavailable'))
+    return body.token
+  }
+  const failureMessage = (reason: unknown) => reason instanceof Error && !(reason instanceof TypeError) && !(typeof DOMException !== 'undefined' && reason instanceof DOMException)
+    ? reason.message
+    : t('error.requestFailed')
   const [open, setOpen] = useState(false)
   const [jobs, setJobs] = useState<AiJob[]>([])
   const [proposalRows, setProposalRows] = useState<ProposalList['items']>([])
@@ -76,7 +88,7 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
       if (matching) await loadProposal(matching.id)
       else { setProposal(null); setEtag(null); setSavedDraftSignature(null) }
       setInitialLoadComplete(true)
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'AI jobs could not be loaded.')
+    } catch (reason) { setError(failureMessage(reason))
       setInitialLoadComplete(false)
     } finally { setLoading(false) }
   }
@@ -135,7 +147,7 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
       void fetch(`/api/v1/ai-jobs/${job.id}`, { credentials: 'include', cache: 'no-store' })
         .then(async response => { if (!response.ok) throw new Error(await readProblem(response)); return await response.json() as AiJob })
         .then(next => { setJob(next); setJobs(current => current.map(item => item.id === next.id ? next : item)) })
-        .catch(reason => setError(reason instanceof Error ? reason.message : 'AI job status could not be read.'))
+        .catch(reason => setError(failureMessage(reason)))
     }, 1500)
     return () => window.clearInterval(timer)
   }, [open, job?.id, job?.status])
@@ -196,7 +208,7 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
   }, [open, customerQuery])
 
   const startJob = async (sourceClipIds: string[] = clips.map(clip => clip.id)) => {
-    if (!initialLoadComplete || sourceClipIds.length === 0) { setError('Save at least one audio clip before processing.'); return }
+    if (!initialLoadComplete || sourceClipIds.length === 0) { setError(t('ai.saveClipFirst')); return }
     const fingerprint = `${note.id}|${sourceClipIds.join('|')}`
     const key = createJobAttempt.current?.fingerprint === fingerprint
       ? createJobAttempt.current.key
@@ -204,20 +216,20 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     createJobAttempt.current = { fingerprint, key }
     setLoading(true); setError(null)
     try {
-      const csrf = await csrfToken()
+      const csrf = await getCsrfToken()
       const response = await fetch('/api/v1/ai-jobs', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf, 'Idempotency-Key': key }, body: JSON.stringify({ privateNoteId: note.id, clipIds: sourceClipIds }) })
       if (!response.ok) throw new Error(await readProblem(response))
       const next = await response.json() as AiJob
       createJobAttempt.current = null
       setJob(next); setJobs(current => [next, ...current.filter(item => item.id !== next.id)])
       setProposal(null); setEtag(null); setSavedDraftSignature(null); confirmKey.current = null
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'AI job could not be started.')
+    } catch (reason) { setError(failureMessage(reason))
     } finally { setLoading(false) }
   }
 
   const reprocessJob = async () => {
     if (!job || !['FAILED', 'COMPLETED'].includes(job.status)) return
-    if (hasUnsavedDraftChanges) { setError('Save the current proposal edits before reprocessing.'); return }
+    if (hasUnsavedDraftChanges) { setError(phrase('Save the current proposal edits before reprocessing.')); return }
     await startJob(job.sourceClipIds)
   }
 
@@ -227,7 +239,7 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     const existing = proposalRows.find(item => item.aiJobId === jobId)
     if (existing) {
       try { await loadProposal(existing.id) }
-      catch (reason) { setError(reason instanceof Error ? reason.message : 'Proposal could not be loaded.') }
+      catch (reason) { setError(failureMessage(reason)) }
     }
   }
 
@@ -235,12 +247,12 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     if (!job || job.status !== 'COMPLETED') return
     setLoading(true); setError(null)
     try {
-      const response = await fetch(`/api/v1/ai-jobs/${job.id}/proposal`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await csrfToken(), 'Idempotency-Key': idempotencyKey() }, body: JSON.stringify({ timeZoneId: Intl.DateTimeFormat().resolvedOptions().timeZone }) })
+      const response = await fetch(`/api/v1/ai-jobs/${job.id}/proposal`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await getCsrfToken(), 'Idempotency-Key': idempotencyKey() }, body: JSON.stringify({ timeZoneId: Intl.DateTimeFormat().resolvedOptions().timeZone }) })
       if (!response.ok) throw new Error(await readProblem(response))
       const created = await response.json() as Proposal
       setProposal(created); setSavedDraftSignature(JSON.stringify(created.draft)); setEtag(response.headers.get('ETag')); confirmKey.current = null
       await loadCustomerMatches(created)
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Proposal could not be created.')
+    } catch (reason) { setError(failureMessage(reason))
     } finally { setLoading(false) }
   }
 
@@ -305,12 +317,12 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     setLoading(true); setError(null)
     try {
       const mappings = proposal.draft.temporalSuggestions.map(({ sourceItemId, target, targetItemId }) => ({ sourceItemId, target, targetItemId }))
-      const response = await fetch(`/api/v1/ai-proposals/${proposal.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': await csrfToken(), 'If-Match': etag }, body: JSON.stringify({ timeZoneId: proposal.draft.timeZoneId, activity: proposal.draft.activity, commitments: proposal.draft.commitments, temporalMappings: mappings }) })
+      const response = await fetch(`/api/v1/ai-proposals/${proposal.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': await getCsrfToken(), 'If-Match': etag }, body: JSON.stringify({ timeZoneId: proposal.draft.timeZoneId, activity: proposal.draft.activity, commitments: proposal.draft.commitments, temporalMappings: mappings }) })
       if (!response.ok) throw new Error(await readProblem(response))
       const saved = await response.json() as Proposal
       setProposal(saved); setSavedDraftSignature(JSON.stringify(saved.draft)); setEtag(response.headers.get('ETag')); confirmKey.current = null
       await loadCustomerMatches(saved)
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Proposal draft could not be saved.')
+    } catch (reason) { setError(failureMessage(reason))
     } finally { setLoading(false) }
   }
 
@@ -319,7 +331,7 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     confirmKey.current ??= idempotencyKey()
     setLoading(true); setError(null)
     try {
-      const response = await fetch(`/api/v1/ai-proposals/${proposal.id}/confirm`, { method: 'POST', credentials: 'include', headers: { 'X-CSRF-TOKEN': await csrfToken(), 'If-Match': etag, 'Idempotency-Key': confirmKey.current } })
+      const response = await fetch(`/api/v1/ai-proposals/${proposal.id}/confirm`, { method: 'POST', credentials: 'include', headers: { 'X-CSRF-TOKEN': await getCsrfToken(), 'If-Match': etag, 'Idempotency-Key': confirmKey.current } })
       if (!response.ok) throw new Error(await readProblem(response))
       const receipt = await response.json() as Proposal['receipt']
       setProposal(current => current ? {
@@ -338,7 +350,7 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
           }),
         },
       } : current); setConfirmOpen(false)
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Proposal could not be confirmed.')
+    } catch (reason) { setError(failureMessage(reason))
       await loadCustomerMatches(proposal)
     } finally { setLoading(false) }
   }
@@ -347,11 +359,11 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     if (!proposal || !etag) return
     setLoading(true); setError(null)
     try {
-      const response = await fetch(`/api/v1/ai-proposals/${proposal.id}/${operation}`, { method: 'POST', credentials: 'include', headers: { 'X-CSRF-TOKEN': await csrfToken(), 'If-Match': etag } })
+      const response = await fetch(`/api/v1/ai-proposals/${proposal.id}/${operation}`, { method: 'POST', credentials: 'include', headers: { 'X-CSRF-TOKEN': await getCsrfToken(), 'If-Match': etag } })
       if (!response.ok) throw new Error(await readProblem(response))
       const changed = await response.json() as Proposal
       setProposal(changed); setSavedDraftSignature(JSON.stringify(changed.draft)); setEtag(response.headers.get('ETag')); setDiscardOpen(false)
-    } catch (reason) { setError(reason instanceof Error ? reason.message : `Proposal could not be ${operation}ed.`)
+    } catch (reason) { setError(failureMessage(reason))
     } finally { setLoading(false) }
   }
 
@@ -368,12 +380,12 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
   const canConfirm = Boolean(customerReady && duplicateReviewReady && activity?.activityDateLocal && activity.activityTimeLocal && activity.type && activity.status &&
     selectedCommitments.every(item => item.assignedUserId) && !hasUnsavedDraftChanges)
   const pendingItems = [
-    !customerReady ? 'Select an existing Customer or complete the new Customer name.' : null,
-    !activity?.type ? 'Choose the Activity type.' : null,
-    !activity?.status ? 'Choose whether the Activity is completed or planned.' : null,
-    !activity?.activityDateLocal ? 'Resolve the Activity date.' : null,
-    !activity?.activityTimeLocal ? 'Add the Activity start time.' : null,
-    ...selectedCommitments.filter(item => !item.assignedUserId).map(item => `Choose an owner for “${item.description}”.`),
+    !customerReady ? t('ai.pending.customer') : null,
+    !activity?.type ? t('ai.pending.activityType') : null,
+    !activity?.status ? t('ai.pending.activityStatus') : null,
+    !activity?.activityDateLocal ? t('ai.pending.activityDate') : null,
+    !activity?.activityTimeLocal ? t('ai.pending.activityTime') : null,
+    ...selectedCommitments.filter(item => !item.assignedUserId).map(item => t('ai.pending.commitmentOwner', { description: item.description })),
   ].filter((value): value is string => Boolean(value))
 
   const updateTemporalTarget = (sourceItemId: string, selection: string) => {
@@ -407,34 +419,38 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     })
   }
 
+  const formatLocalDate = (value: string | null | undefined) => value && /^\d{4}-\d{2}-\d{2}$/u.test(value)
+    ? formatDate(new Date(`${value}T12:00:00Z`), { dateStyle: 'medium', timeZone: 'UTC' })
+    : value ?? t('ai.notSet')
+
   const temporalDescription = (item: ProposalTemporal) => {
     const resolvedFromActivityDate = item.resolutionBasis?.startsWith('ACTIVITY_DATE_') === true
-    const anchorNote = resolvedFromActivityDate ? ' Calculated from the proposed Activity date.' : ''
-    if (item.interpretation === 'TIME_OF_DAY') return item.proposedLocalTime ? `Proposed activity time: ${item.proposedLocalTime}. Review or edit it before confirming.` : `Time needs review: “${item.originalText}”.`
+    const anchorNote = resolvedFromActivityDate ? t('ai.dateCalculatedFromActivity') : ''
+    if (item.interpretation === 'TIME_OF_DAY') return item.proposedLocalTime ? t('ai.proposedActivityTime', { time: item.proposedLocalTime }) : t('ai.timeNeedsReview', { reference: item.originalText })
     if (item.interpretation === 'BEFORE' && item.boundaryDateLocal)
-      return `Before ${item.boundaryDateLocal}; latest safe CRM date proposed: ${item.proposedDateLocal ?? 'not resolved'}.${anchorNote}`
+      return t('ai.beforeDate', { date: formatLocalDate(item.boundaryDateLocal), proposal: item.proposedDateLocal ? formatLocalDate(item.proposedDateLocal) : t('ai.proposedDateUnresolved'), anchor: anchorNote })
     if (item.interpretation === 'ON_OR_BEFORE' && item.boundaryDateLocal)
-      return `No later than ${item.boundaryDateLocal}; review the proposed CRM date ${item.proposedDateLocal ?? 'before saving'}.${anchorNote}`
+      return t('ai.onOrBeforeDate', { date: formatLocalDate(item.boundaryDateLocal), proposal: item.proposedDateLocal ? formatLocalDate(item.proposedDateLocal) : t('ai.proposedDateBeforeSaving'), anchor: anchorNote })
     if (item.interpretation === 'AFTER' && item.boundaryDateLocal)
-      return `After ${item.boundaryDateLocal}; earliest safe CRM date proposed: ${item.proposedDateLocal ?? 'not resolved'}.${anchorNote}`
+      return t('ai.afterDate', { date: formatLocalDate(item.boundaryDateLocal), proposal: item.proposedDateLocal ? formatLocalDate(item.proposedDateLocal) : t('ai.proposedDateUnresolved'), anchor: anchorNote })
     if (item.interpretation === 'ON_OR_AFTER' && item.boundaryDateLocal)
-      return `On or after ${item.boundaryDateLocal}; review the proposed CRM date ${item.proposedDateLocal ?? 'before saving'}.${anchorNote}`
-    if (item.interpretation === 'APPROXIMATE_PERIOD') return item.proposedDateLocal ? `Approximate planning date: ${item.proposedDateLocal}. The source describes a period, not an agreed exact day.` : `Approximate period: “${item.originalText}”. A calendar reference is needed.`
-    if (item.interpretation === 'DATE_RANGE' || item.temporalKind === 'DATE_RANGE') return `Date range: “${item.originalText}”. Choose one exact CRM date only if appropriate.`
-    if (item.temporalKind === 'WEEKDAY' && !item.proposedDateLocal) return `Weekday reference could not be resolved consistently with the proposed Activity date: “${item.originalText}”. Choose the date manually.`
-    if (item.temporalKind === 'RELATIVE_DURATION' && !item.proposedDateLocal) return `Relative deadline could not be resolved consistently with the proposed Activity date: “${item.originalText}”. Choose the due date manually.`
-    if (item.temporalKind === 'RELATIVE_DAY' && !item.proposedDateLocal) return `Relative date could not be resolved consistently with the proposed Activity date: “${item.originalText}”. Choose the date manually.`
-    return item.proposedDateLocal ? `Proposed date: ${item.proposedDateLocal}.${anchorNote}` : `Date needs review: “${item.originalText}”.`
+      return t('ai.onOrAfterDate', { date: formatLocalDate(item.boundaryDateLocal), proposal: item.proposedDateLocal ? formatLocalDate(item.proposedDateLocal) : t('ai.proposedDateBeforeSaving'), anchor: anchorNote })
+    if (item.interpretation === 'APPROXIMATE_PERIOD') return item.proposedDateLocal ? t('ai.approximatePlanningDate', { date: formatLocalDate(item.proposedDateLocal) }) : t('ai.approximatePeriodNeedsCalendar', { reference: item.originalText })
+    if (item.interpretation === 'DATE_RANGE' || item.temporalKind === 'DATE_RANGE') return t('ai.dateRange', { reference: item.originalText })
+    if (item.temporalKind === 'WEEKDAY' && !item.proposedDateLocal) return t('ai.weekdayUnresolved', { reference: item.originalText })
+    if (item.temporalKind === 'RELATIVE_DURATION' && !item.proposedDateLocal) return t('ai.deadlineUnresolved', { reference: item.originalText })
+    if (item.temporalKind === 'RELATIVE_DAY' && !item.proposedDateLocal) return t('ai.relativeDateUnresolved', { reference: item.originalText })
+    return item.proposedDateLocal ? t('ai.proposedDate', { date: formatLocalDate(item.proposedDateLocal), anchor: anchorNote }) : t('ai.dateNeedsReview', { reference: item.originalText })
   }
 
   const temporalWarningDescription = (item: ProposalTemporal) => {
     if (item.warningCode === 'day_duration_conflict')
-      return `The dictation gives a day of month, but its relative duration from ${item.referenceDateLocal ?? 'the Activity date'} gives ${item.alternativeDateLocal ?? 'another date'}. Original contextual suggestion: ${item.proposedDateLocal ?? 'unresolved'}. Month and year come from the Activity-date context. Review or edit the due date before confirming.`
+      return t('ai.dayDurationConflict', { referenceDate: item.referenceDateLocal ? formatLocalDate(item.referenceDateLocal) : t('ai.referenceActivityDate'), alternativeDate: item.alternativeDateLocal ? formatLocalDate(item.alternativeDateLocal) : t('ai.anotherDate'), suggestion: item.proposedDateLocal ? formatLocalDate(item.proposedDateLocal) : t('ai.unresolved') })
     if (item.warningCode === 'day_context_unresolved')
-      return `The spoken day of month has no unique month/year context. The relative alternative is ${item.alternativeDateLocal ?? 'unresolved'}. Choose the due date manually.`
-    if (item.warningCode === 'temporal_cue_conflict') return item.explanation ?? 'Competing temporal cues: review the provisional date before confirming.'
+      return t('ai.dayContextUnresolved', { alternativeDate: item.alternativeDateLocal ? formatLocalDate(item.alternativeDateLocal) : t('ai.unresolved') })
+    if (item.warningCode === 'temporal_cue_conflict') return item.explanation ?? t('ai.temporalCuesConflict')
     if (item.warningCode === 'temporal_link_unresolved' && item.target === null)
-      return 'The evidence does not identify a unique action for this date. Associate it manually; no deadline was copied to another commitment.'
+      return t('ai.temporalLinkUnresolved')
     return null
   }
   const isExternalReference = (item: ProposalTemporal) => {
@@ -447,122 +463,134 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     (item.target === null || (!item.proposedDateLocal && !item.proposedLocalTime))
   const isLinkedToDraftCommitment = (item: ProposalTemporal) => item.target === 'COMMITMENT' &&
     proposal?.draft.commitments.some(commitment => commitment.itemId === item.targetItemId) === true
+  const dateConfidence = (confidence: ProposalTemporal['confidence']) => t(confidence === 'HIGH' ? 'ai.confidence.high' : confidence === 'MEDIUM' ? 'ai.confidence.medium' : confidence === 'LOW' ? 'ai.confidence.low' : 'ai.confidence.unrated')
+  const formatTemporalValue = (value: string | null | undefined) => value && /^\d{4}-\d{2}-\d{2}$/u.test(value) ? formatLocalDate(value) : value ?? t('ai.notSet')
   const dateReview = (item: ProposalTemporal, visibleValue: string | null | undefined) => <div className="ai-proposal-temporal-hint">
-    <span className={`ai-date-confidence ai-date-confidence-${item.confidence?.toLowerCase() ?? 'unrated'}`} aria-label={`Date confidence ${item.confidence ?? 'not rated'}`}>
-      {item.confidence ?? 'Not rated'} confidence
-    </span>{' '}<strong>{item.dateKind === 'APPROXIMATE' ? 'Approximate planning date' : item.dateKind === 'EXACT' ? 'Stated date/time' : 'Calculated date/time'}</strong>
-    {item.status === 'USER_CONFIRMED' ? <p>Human-confirmed value: {item.confirmedDateLocal ?? item.confirmedLocalTime ?? visibleValue}.</p>
-      : visibleValue !== (item.proposedDateLocal ?? item.proposedLocalTime) && <p>Manually edited value: {visibleValue ?? 'cleared'}. Original suggestion: {item.proposedDateLocal ?? item.proposedLocalTime ?? 'not resolved'}.</p>}
-    <p>Extracted reference: “{item.originalText}”.</p><p>{temporalDescription(item)}</p>
+    <span className={`ai-date-confidence ai-date-confidence-${item.confidence?.toLowerCase() ?? 'unrated'}`} aria-label={t('ai.dateConfidenceAria', { confidence: dateConfidence(item.confidence) })}>
+      {t('ai.confidence', { confidence: dateConfidence(item.confidence) })}
+    </span>{' '}<strong>{t(item.dateKind === 'APPROXIMATE' ? 'ai.dateKind.approximate' : item.dateKind === 'EXACT' ? 'ai.dateKind.exact' : 'ai.dateKind.calculated')}</strong>
+    {item.status === 'USER_CONFIRMED' ? <p>{t('ai.humanConfirmedValue', { value: formatTemporalValue(item.confirmedDateLocal ?? item.confirmedLocalTime ?? visibleValue) })}</p>
+      : visibleValue !== (item.proposedDateLocal ?? item.proposedLocalTime) && <p>{t('ai.manuallyEditedValue', { value: visibleValue ? formatTemporalValue(visibleValue) : t('ai.cleared'), suggestion: item.proposedDateLocal || item.proposedLocalTime ? formatTemporalValue(item.proposedDateLocal ?? item.proposedLocalTime) : t('ai.proposedDateUnresolved') })}</p>}
+    <p>{t('ai.extractedReference', { reference: item.originalText })}</p><p>{temporalDescription(item)}</p>
     {item.explanation && <p>{item.explanation}</p>}
-    {item.referenceSource && <p>Reference source: {item.referenceSource.startsWith('FILE_METADATA') ? 'unverified file modification metadata' : item.referenceSource === 'MANUAL' ? 'user-reviewed Activity date' : item.referenceSource.replaceAll('_', ' ').toLowerCase()}.</p>}
+    {item.referenceSource && <p>{t('ai.referenceSource', { source: item.referenceSource.startsWith('FILE_METADATA') ? t('ai.referenceSource.fileMetadata') : item.referenceSource === 'MANUAL' ? t('ai.referenceSource.manual') : item.referenceSource.includes('CAPTURE') ? t('ai.referenceSource.recording') : t('ai.referenceSource.system') })}</p>}
     {temporalWarningDescription(item) && <p role="status" className="ai-proposal-pending">{temporalWarningDescription(item)}</p>}
-    <details><summary>Source evidence</summary><blockquote>{item.evidence}</blockquote></details>
+    <details><summary><Phrase source={"Source evidence"} /></summary><blockquote>{item.evidence}</blockquote></details>
   </div>
+  const dateSourceLabel = (source: string | null) => t(source === 'EXPLICIT' ? 'ai.createdAtSource.explicit'
+    : source === 'RELATIVE_RESOLVED' ? 'ai.createdAtSource.relative'
+      : source === 'FILE_METADATA_RELATIVE' ? 'ai.createdAtSource.fileRelative'
+        : source === 'RECORDING_DATE_DEFAULT' ? 'ai.createdAtSource.recordingDefault'
+          : source === 'FILE_METADATA_HINT' ? 'ai.createdAtSource.fileHint'
+            : source === 'SYSTEM_TIMESTAMP_RELATIVE' ? 'ai.createdAtSource.systemRelative'
+              : source === 'SYSTEM_DATE_DEFAULT' ? 'ai.createdAtSource.systemDefault'
+                : source === 'MANUAL' ? 'ai.createdAtSource.manual' : 'ai.createdAtSource.unresolved')
+  const activityDateSourceDescription = dateSourceLabel(activity?.activityDateSource ?? null)
+  const jobStatusLabel = (status: string) => t(status === 'PENDING' ? 'ai.jobStatus.pending' : status === 'PROCESSING' ? 'ai.jobStatus.processing' : status === 'COMPLETED' ? 'ai.jobStatus.completed' : 'ai.jobStatus.failed')
+  const proposalStateLabel = (state: string) => t(state === 'DRAFT' ? 'ai.proposalState.draft' : state === 'DISCARDED' ? 'ai.proposalState.discarded' : 'ai.proposalState.confirmed')
+  const activityTypeLabel = (type: string | null) => t(type === 'VISIT' ? 'ai.activityType.visit' : type === 'CALL' ? 'ai.activityType.call' : type === 'EMAIL' ? 'ai.activityType.email' : type === 'MEETING' ? 'ai.activityType.meeting' : 'ai.activityType.message')
+  const activityStatusLabel = (status: string | null) => t(status === 'COMPLETED' ? 'ai.activityStatus.completed' : status === 'CANCELLED' ? 'ai.activityStatus.cancelled' : 'ai.activityStatus.planned')
+  const commitmentCategoryLabel = (category: string) => t(category === 'FOLLOW_UP' ? 'ai.commitmentCategory.followUp' : category === 'DELIVERABLE' ? 'ai.commitmentCategory.deliverable' : category === 'OTHER' ? 'ai.commitmentCategory.other' : 'ai.commitmentCategory.task')
+  const matchKindLabel = (kind: string) => t(kind === 'EXACT' ? 'ai.matchKind.exact' : 'ai.matchKind.possible')
+  const sourceTypeLabel = (kind: string) => t(kind === 'ACTIVITY' ? 'ai.sourceType.activity' : kind === 'COMMITMENT' || kind === 'ACTION_ITEM' ? 'ai.sourceType.commitment' : kind === 'CUSTOMER' || kind === 'CUSTOMER_MENTION' ? 'ai.sourceType.customer' : kind === 'CONTACT' || kind === 'CONTACT_MENTION' ? 'ai.sourceType.contact' : kind === 'COMMERCIAL_SIGNAL' ? 'ai.sourceType.commercialSignal' : kind === 'PRODUCT' || kind === 'PRODUCT_MENTION' ? 'ai.sourceType.product' : kind === 'FOLLOW_UP' ? 'ai.sourceType.followUp' : kind === 'TEMPORAL' || kind === 'TEMPORAL_REFERENCE' ? 'ai.sourceType.temporal' : 'ai.sourceType.context')
   const interpretationDescription = (value: CommercialInterpretation | null) => {
     if (!value) return null
-    return [
-      value.activityType ? `Activity ${value.activityType}` : null,
-      value.activityStatus ? `Status ${value.activityStatus}` : null,
-      value.actorRole !== 'NOT_APPLICABLE' ? `Actor ${value.actorRole}` : null,
-      value.actionIntent !== 'NOT_APPLICABLE' ? `Intent ${value.actionIntent}` : null,
-      value.commitmentCategory ? `Category ${value.commitmentCategory}` : null,
-      value.commercialSignal ? `Signal ${value.commercialSignal}` : null,
-      value.temporal ? `Temporal ${value.temporal.kind} · ${value.temporal.target} · ${value.temporal.constraint}` : null,
-    ].filter((part): part is string => Boolean(part)).join(' · ')
+    const parts = [
+      value.activityType ? t('ai.interpretation.activity', { value: activityTypeLabel(value.activityType) }) : null,
+      value.activityStatus ? t('ai.interpretation.status', { value: activityStatusLabel(value.activityStatus) }) : null,
+    ].filter((part): part is string => Boolean(part))
+    return parts.length > 0 ? t('ai.suggestedInterpretation', { value: parts.join(' · ') }) : null
   }
-
-  const activityDateSourceDescription = dateSourceLabel(activity?.activityDateSource ?? null)
   return <div className="private-note-ai-workflow">
-    <button type="button" className="secondary-button" aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? 'Hide AI review' : 'Process and review'}</button>
-    {open && <section className="ai-proposal-panel" aria-label="Private AI job and proposal review" style={{ minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}>
-      <h3>Process, review and confirm</h3>
-      <p>AI results stay private until you explicitly confirm the CRM records.</p>
+    <button type="button" className="secondary-button" aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? phrase('Hide AI review') : phrase('Process and review')}</button>
+    {open && <section className="ai-proposal-panel" aria-label={phrase("Private AI job and proposal review")} style={{ minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}>
+      <h3><Phrase source={"Process, review and confirm"} /></h3>
+      <p><Phrase source={"AI results stay private until you explicitly confirm the CRM records."} /></p>
       {error && <p role="alert" className="feedback error-feedback">{error}</p>}
-      {loading && <p role="status">Working…</p>}
-      {!job && <button type="button" onClick={() => void startJob()} disabled={loading || !initialLoadComplete || clips.length === 0}>Process saved audio</button>}
-      {jobs.length > 1 && <label>AI Job<select value={job?.id ?? ''} onChange={event => void selectJob(event.target.value)}>{jobs.map(item => <option key={item.id} value={item.id}>{item.status} · {item.id.slice(0, 8)}</option>)}</select></label>}
-      {job && <div className="ai-job-status"><p>Job status: <strong>{job.status}</strong></p>{job.result?.warnings?.includes('unverified_extraction_items_omitted') && <p role="status" className="ai-proposal-pending">Some extracted details were omitted because their evidence could not be verified in the transcript. Review the transcript and enter any missing details manually before confirming.</p>}{['FAILED', 'COMPLETED'].includes(job.status) && <div className="ai-job-reprocess"><button type="button" className="secondary-button" onClick={() => void reprocessJob()} disabled={loading || hasUnsavedDraftChanges || hasActiveJob}>Reprocess with AI</button><p className="ai-proposal-subtle">Creates a separate job for the same clips using the currently deployed AI prompt and provider. Earlier results and proposals remain available; processing does not write to the CRM.</p>{hasUnsavedDraftChanges && <p role="status">Save the current proposal edits before reprocessing.</p>}{hasActiveJob && <p role="status">Wait for the active AI Job on this note to finish before reprocessing.</p>}</div>}{job.status === 'FAILED' && <p>The job failed. Its result remains in history; reprocessing starts a new job rather than changing this one.</p>}{job.status === 'COMPLETED' && <>
-        <details className="ai-review-disclosure"><summary>Read full transcript</summary><div className="private-ai-transcript" role="region" aria-label="Full transcript" tabIndex={0} style={{ maxWidth: '100%', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{formatTranscriptForDisplay(transcript)}</div></details>
-        {!proposal && <button type="button" onClick={() => void createProposal()} disabled={loading}>Review results</button>}
+      {loading && <p role="status"><Phrase source={"Working…"} /></p>}
+      {!job && <button type="button" onClick={() => void startJob()} disabled={loading || !initialLoadComplete || clips.length === 0}><Phrase source={"Process saved audio"} /></button>}
+      {jobs.length > 1 && <label><Phrase source={"AI Job"} /><select value={job?.id ?? ''} onChange={event => void selectJob(event.target.value)}>{jobs.map(item => <option key={item.id} value={item.id}>{jobStatusLabel(item.status)} · {item.id.slice(0, 8)}</option>)}</select></label>}
+      {job && <div className="ai-job-status"><p><Phrase source={"Job status:"} /> <strong>{jobStatusLabel(job.status)}</strong></p>{job.result?.warnings?.includes('unverified_extraction_items_omitted') && <p role="status" className="ai-proposal-pending">{t('ai.unverifiedExtraction')}</p>}{['FAILED', 'COMPLETED'].includes(job.status) && <div className="ai-job-reprocess"><button type="button" className="secondary-button" onClick={() => void reprocessJob()} disabled={loading || hasUnsavedDraftChanges || hasActiveJob}><Phrase source={"Reprocess with AI"} /></button><p className="ai-proposal-subtle">{t('ai.reprocessHelp')}</p>{hasUnsavedDraftChanges && <p role="status"><Phrase source={"Save the current proposal edits before reprocessing."} /></p>}{hasActiveJob && <p role="status"><Phrase source={"Wait for the active AI Job on this note to finish before reprocessing."} /></p>}</div>}{job.status === 'FAILED' && <p><Phrase source={"The job failed. Its result remains in history; reprocessing starts a new job rather than changing this one."} /></p>}{job.status === 'COMPLETED' && <>
+        <details className="ai-review-disclosure"><summary><Phrase source={"Read full transcript"} /></summary><div className="private-ai-transcript" role="region" aria-label={t('ai.fullTranscript')} tabIndex={0} style={{ maxWidth: '100%', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{formatTranscriptForDisplay(transcript)}</div></details>
+        {!proposal && <button type="button" onClick={() => void createProposal()} disabled={loading}><Phrase source={"Review results"} /></button>}
       </>}</div>}
       {proposal && activity && <div className="ai-proposal-review">
-        <p>Proposal: <strong>{proposal.state}</strong></p>
-        {proposal.state === 'DISCARDED' && <button type="button" onClick={() => void changeState('restore')} disabled={loading}>Restore proposal</button>}
-        {hasUnsavedDraftChanges && <p role="status">Save your draft changes before confirming.</p>}
+        <p><Phrase source={"Proposal:"} /> <strong>{proposalStateLabel(proposal.state)}</strong></p>
+        {proposal.state === 'DISCARDED' && <button type="button" onClick={() => void changeState('restore')} disabled={loading}><Phrase source={"Restore proposal"} /></button>}
+        {hasUnsavedDraftChanges && <p role="status"><Phrase source={"Save your draft changes before confirming."} /></p>}
         {proposal.state === 'DRAFT' && <>
           <section className="ai-proposal-card" aria-labelledby="ai-activity-heading">
-            <div className="ai-proposal-card-heading"><div><h4 id="ai-activity-heading">Activity</h4><p>Review the suggested visit and edit anything that needs correction.</p></div><span className="ai-proposal-badge">Editable proposal</span></div>
+            <div className="ai-proposal-card-heading"><div><h4 id="ai-activity-heading"><Phrase source={"Activity"} /></h4><p><Phrase source={"Review the suggested visit and edit anything that needs correction."} /></p></div><span className="ai-proposal-badge"><Phrase source={"Editable proposal"} /></span></div>
             <div className="ai-proposal-field-grid">
-              <SearchableSelect label="Existing Customer" ariaLabel="AI proposal Customer" value={activity.customerId ?? ''} selectedOption={proposalCustomer ? { value: proposalCustomer.id, label: proposalCustomer.legalName } : undefined} options={customers.map(item => ({ value: item.id, label: item.legalName }))} loading={false} placeholder="Search existing customers" emptyLabel="No matching customers." onQueryChange={setCustomerQuery} onLoadMore={() => undefined} hasMore={false} onChange={value => selectCustomer(value || null)} />
-              {!activity.customerId && customerMatches.map(match => <section className="ai-proposal-pending" key={match.sourceItemId} aria-label={`Customer matches for ${match.mention}`}>
-                <p>Extracted Customer mention: <strong>{match.mention}</strong> · {match.status.replaceAll('_', ' ').toLowerCase()}.</p>
-                {match.candidates.map(candidate => <button type="button" className="secondary-button" key={candidate.customerId} onClick={() => selectCustomer(candidate.customerId)}>{candidate.displayName} ({candidate.matchKind.toLowerCase()} match)</button>)}
+              <SearchableSelect label={t('ai.existingCustomer')} ariaLabel={phrase('AI proposal Customer')} value={activity.customerId ?? ''} selectedOption={proposalCustomer ? { value: proposalCustomer.id, label: proposalCustomer.legalName } : undefined} options={customers.map(item => ({ value: item.id, label: item.legalName }))} loading={false} placeholder={t('ai.searchExistingCustomers')} emptyLabel={t('ai.noMatchingCustomers')} onQueryChange={setCustomerQuery} onLoadMore={() => undefined} hasMore={false} onChange={value => selectCustomer(value || null)} />
+              {!activity.customerId && customerMatches.map(match => <section className="ai-proposal-pending" key={match.sourceItemId} aria-label={t('ai.customerMatchesFor', { mention: match.mention })}>
+                <p><Phrase source={"Extracted Customer mention:"} /> <strong>{match.mention}</strong> · {t('ai.matchStatus.potential')}.</p>
+                {match.candidates.map(candidate => <button type="button" className="secondary-button" key={candidate.customerId} onClick={() => selectCustomer(candidate.customerId)}>{candidate.displayName} ({matchKindLabel(candidate.matchKind)} {t('ai.matchLabel')})</button>)}
               </section>)}
-              {!activity.customerId && !activity.newCustomer && <button type="button" className="secondary-button" onClick={prepareNewCustomer}>Prepare a new Customer draft</button>}
+              {!activity.customerId && !activity.newCustomer && <button type="button" className="secondary-button" onClick={prepareNewCustomer}><Phrase source={"Prepare a new Customer draft"} /></button>}
               {!activity.customerId && activity.newCustomer && <section className="ai-proposal-pending" aria-labelledby="ai-new-customer-heading">
-                <h4 id="ai-new-customer-heading">New Customer draft</h4>
-                <p>This stays private. Dictatia creates the Customer only when you confirm the Activity.</p>
+                <h4 id="ai-new-customer-heading"><Phrase source={"New Customer draft"} /></h4>
+                <p><Phrase source={"This stays private. Dictatia creates the Customer only when you confirm the Activity."} /></p>
                 <div className="ai-proposal-field-grid">
-                  <label>Legal name<input value={activity.newCustomer.legalName} maxLength={100} onChange={event => updateNewCustomer('legalName', event.target.value)} /></label>
-                  <label>Trade name (optional)<input value={activity.newCustomer.tradeName ?? ''} maxLength={100} onChange={event => updateNewCustomer('tradeName', event.target.value || null)} /></label>
-                  <label>Tax identifier (optional)<input value={activity.newCustomer.taxIdentifier ?? ''} maxLength={20} onChange={event => updateNewCustomer('taxIdentifier', event.target.value || null)} /></label>
-                  <label>Tax country code<input value={activity.newCustomer.taxCountryCode} maxLength={2} onChange={event => updateNewCustomer('taxCountryCode', event.target.value.toUpperCase())} /></label>
-                  <label>Email (optional)<input type="email" value={activity.newCustomer.email ?? ''} maxLength={254} onChange={event => updateNewCustomer('email', event.target.value || null)} /></label>
-                  <label>Phone (optional)<input value={activity.newCustomer.phone ?? ''} maxLength={32} onChange={event => updateNewCustomer('phone', event.target.value || null)} /></label>
-                  <label>Website (optional)<input type="url" value={activity.newCustomer.website ?? ''} maxLength={255} onChange={event => updateNewCustomer('website', event.target.value || null)} /></label>
-                  <label>Notes (optional)<textarea value={activity.newCustomer.notes ?? ''} maxLength={4000} onChange={event => updateNewCustomer('notes', event.target.value || null)} /></label>
+                  <label><Phrase source={"Legal name"} /><input value={activity.newCustomer.legalName} maxLength={100} onChange={event => updateNewCustomer('legalName', event.target.value)} /></label>
+                  <label><Phrase source={"Trade name (optional)"} /><input value={activity.newCustomer.tradeName ?? ''} maxLength={100} onChange={event => updateNewCustomer('tradeName', event.target.value || null)} /></label>
+                  <label><Phrase source={"Tax identifier (optional)"} /><input value={activity.newCustomer.taxIdentifier ?? ''} maxLength={20} onChange={event => updateNewCustomer('taxIdentifier', event.target.value || null)} /></label>
+                  <label><Phrase source={"Tax country code"} /><input value={activity.newCustomer.taxCountryCode} maxLength={2} onChange={event => updateNewCustomer('taxCountryCode', event.target.value.toUpperCase())} /></label>
+                  <label><Phrase source={"Email (optional)"} /><input type="email" value={activity.newCustomer.email ?? ''} maxLength={254} onChange={event => updateNewCustomer('email', event.target.value || null)} /></label>
+                  <label><Phrase source={"Phone (optional)"} /><input value={activity.newCustomer.phone ?? ''} maxLength={32} onChange={event => updateNewCustomer('phone', event.target.value || null)} /></label>
+                  <label><Phrase source={"Website (optional)"} /><input type="url" value={activity.newCustomer.website ?? ''} maxLength={255} onChange={event => updateNewCustomer('website', event.target.value || null)} /></label>
+                  <label><Phrase source={"Notes (optional)"} /><textarea value={activity.newCustomer.notes ?? ''} maxLength={4000} onChange={event => updateNewCustomer('notes', event.target.value || null)} /></label>
                 </div>
-                {duplicateCandidatesLoading && <p role="status">Checking possible existing Customersâ€¦</p>}
+                {duplicateCandidatesLoading && <p role="status"><Phrase source={"Checking possible existing Customers…"} /></p>}
                 {!duplicateCandidatesLoading && duplicateCandidates.length > 0 && <div>
-                  <p>Possible existing Customers were found. Select one above, or explicitly confirm that this is a different Customer.</p>
-                  <ul>{duplicateCandidates.map(candidate => <li key={candidate.customerId}><button type="button" className="secondary-button" onClick={() => selectCustomer(candidate.customerId)}>{candidate.displayName} ({candidate.matchKind.toLowerCase()} match)</button></li>)}</ul>
-                  {activity.customerDecisionState === 'USER_CONFIRMED_DISTINCT' && <p role="status">You acknowledged these matches as distinct. The server will recheck them when confirming.</p>}
-                  <button type="button" className="secondary-button" onClick={acknowledgeDistinctCustomer} disabled={loading}>Acknowledge matches and create a distinct Customer</button>
+                  <p><Phrase source={"Possible existing Customers were found. Select one above, or explicitly confirm that this is a different Customer."} /></p>
+                  <ul>{duplicateCandidates.map(candidate => <li key={candidate.customerId}><button type="button" className="secondary-button" onClick={() => selectCustomer(candidate.customerId)}>{candidate.displayName} ({matchKindLabel(candidate.matchKind)} {t('ai.matchLabel')})</button></li>)}</ul>
+                  {activity.customerDecisionState === 'USER_CONFIRMED_DISTINCT' && <p role="status"><Phrase source={"You acknowledged these matches as distinct. The server will recheck them when confirming."} /></p>}
+                  <button type="button" className="secondary-button" onClick={acknowledgeDistinctCustomer} disabled={loading}><Phrase source={"Acknowledge matches and create a distinct Customer"} /></button>
                 </div>}
-                {!duplicateCandidatesLoading && duplicateCandidates.length === 0 && newCustomerMatchStatus === 'NO_MATCH' && <p className="ai-proposal-subtle">No possible duplicate is currently suggested. The server checks again during confirmation.</p>}
-                {!duplicateCandidatesLoading && newCustomerMatchStatus === 'NEEDS_INPUT' && <p className="ai-proposal-subtle">Save this draft to check the entered name for possible duplicates.</p>}
-                {!duplicateCandidatesLoading && newCustomerMatchStatus === 'NO_DRAFT' && <p className="ai-proposal-subtle">Save this draft to check for possible duplicates.</p>}
+                {!duplicateCandidatesLoading && duplicateCandidates.length === 0 && newCustomerMatchStatus === 'NO_MATCH' && <p className="ai-proposal-subtle"><Phrase source={"No possible duplicate is currently suggested. The server checks again during confirmation."} /></p>}
+                {!duplicateCandidatesLoading && newCustomerMatchStatus === 'NEEDS_INPUT' && <p className="ai-proposal-subtle"><Phrase source={"Save this draft to check the entered name for possible duplicates."} /></p>}
+                {!duplicateCandidatesLoading && newCustomerMatchStatus === 'NO_DRAFT' && <p className="ai-proposal-subtle"><Phrase source={"Save this draft to check for possible duplicates."} /></p>}
               </section>}
-              <label className="ai-proposal-title-field ai-proposal-wide-field">Activity title<textarea rows={4} value={activity.title} maxLength={200} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, title: event.target.value } }))} /></label>
-              <label>Type<select value={activity.type ?? ''} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, type: event.target.value || null } }))}><option value="">Choose type</option>{['VISIT', 'CALL', 'EMAIL', 'MEETING', 'MESSAGE'].map(value => <option key={value}>{value}</option>)}</select></label>
-              <label>Status<select value={activity.status ?? ''} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, status: event.target.value || null } }))}><option value="">Choose status</option>{['PLANNED', 'COMPLETED', 'CANCELLED'].map(value => <option key={value}>{value}</option>)}</select></label>
+              <label className="ai-proposal-title-field ai-proposal-wide-field"><Phrase source={"Activity title"} /><textarea rows={4} value={activity.title} maxLength={200} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, title: event.target.value } }))} /></label>
+              <label><Phrase source={"Type"} /><select value={activity.type ?? ''} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, type: event.target.value || null } }))}><option value=""><Phrase source={"Choose type"} /></option>{['VISIT', 'CALL', 'EMAIL', 'MEETING', 'MESSAGE'].map(value => <option key={value} value={value}>{activityTypeLabel(value)}</option>)}</select></label>
+              <label><Phrase source={"Status"} /><select value={activity.status ?? ''} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, status: event.target.value || null } }))}><option value=""><Phrase source={"Choose status"} /></option>{['PLANNED', 'COMPLETED', 'CANCELLED'].map(value => <option key={value} value={value}>{activityStatusLabel(value)}</option>)}</select></label>
               <div className="ai-proposal-date-field">
-              <label>Activity date<input type="date" value={activity.activityDateLocal ?? ''} onChange={event => updateActivityDate(event.target.value)} /></label>
+              <label><Phrase source={"Activity date"} /><input type="date" value={activity.activityDateLocal ?? ''} onChange={event => updateActivityDate(event.target.value)} /></label>
               {proposal.draft.temporalSuggestions.filter(item => item.target === 'ACTIVITY' && item.temporalKind !== 'TIME_OF_DAY').map(item => <div key={item.sourceItemId}>{dateReview(item, activity.activityDateLocal)}</div>)}
               </div>
-              <label>Start time<input type="time" value={activity.activityTimeLocal ?? ''} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, activityTimeLocal: event.target.value || null } }))} /></label>
-              <label>End time (optional)<input type="time" value={activity.activityEndTimeLocal ?? ''} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, activityEndTimeLocal: event.target.value || null } }))} /></label>
+              <label><Phrase source={"Start time"} /><input type="time" value={activity.activityTimeLocal ?? ''} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, activityTimeLocal: event.target.value || null } }))} /></label>
+              <label><Phrase source={"End time (optional)"} /><input type="time" value={activity.activityEndTimeLocal ?? ''} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, activityEndTimeLocal: event.target.value || null } }))} /></label>
             </div>
-            {!proposal.draft.temporalSuggestions.some(item => item.target === 'ACTIVITY' && item.proposedDateLocal) && activity.activityDateLocal && <p className="ai-proposal-temporal-hint"><span className="ai-date-confidence ai-date-confidence-medium">MEDIUM confidence</span> Calculated fallback date; {activity.activityDateSource === 'MANUAL' ? 'manually reviewed value' : dateSourceLabel(activity.activityDateSource)}.</p>}
-            <p className="ai-proposal-subtle">Activity date source: {dateSourceLabel(activity.activityDateSource)}. {activity.activityDateSourceClipId ? 'Based on the linked recording clip.' : ''} This date is editable and must be reviewed before confirmation.</p>
-            <label className="ai-proposal-wide-field">Summary<textarea value={activity.summary ?? ''} maxLength={2000} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, summary: event.target.value || null } }))} /></label>
+            {!proposal.draft.temporalSuggestions.some(item => item.target === 'ACTIVITY' && item.proposedDateLocal) && activity.activityDateLocal && <p className="ai-proposal-temporal-hint"><span className="ai-date-confidence ai-date-confidence-medium"><Phrase source={"MEDIUM confidence"} /></span> {t('ai.activityDateFallback', { source: dateSourceLabel(activity.activityDateSource) })}</p>}
+            <p className="ai-proposal-subtle">{t('ai.activityDateSource', { source: dateSourceLabel(activity.activityDateSource), clip: activity.activityDateSourceClipId ? t('ai.activityDateClip') : '' })}</p>
+            <label className="ai-proposal-wide-field"><Phrase source={"Summary"} /><textarea value={activity.summary ?? ''} maxLength={2000} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, summary: event.target.value || null } }))} /></label>
             {proposal.draft.commitments.length > 0 && <section className="ai-proposal-commitments" aria-labelledby="ai-commitments-heading">
-              <div className="ai-proposal-card-heading"><div><h4 id="ai-commitments-heading">Commitments</h4><p>Include only internal actions you want to track in Dictatia.</p></div><span>{selectedCommitments.length} selected</span></div>
+              <div className="ai-proposal-card-heading"><div><h4 id="ai-commitments-heading"><Phrase source={"Commitments"} /></h4><p><Phrase source={"Include only internal actions you want to track in Dictatia."} /></p></div><span>{t('ai.selectedCount', { count: selectedCommitments.length })}</span></div>
               <div className="ai-proposal-commitment-list">{proposal.draft.commitments.map((item, index) => {
                 const temporal = proposal.draft.temporalSuggestions.filter(value => value.target === 'COMMITMENT' && value.targetItemId === item.itemId)
                 return <article className="ai-proposal-commitment-card" key={item.itemId}>
-                  <div className="ai-proposal-commitment-heading"><label className="checkbox-label"><input type="checkbox" checked={item.selected} onChange={event => updateDraft(draft => ({ ...draft, commitments: draft.commitments.map(value => value.itemId === item.itemId ? { ...value, selected: event.target.checked } : value) }))} /> Include in CRM</label><span className="ai-proposal-category">{item.category}</span></div>
-                  <label>Description<input value={item.description} maxLength={2000} aria-label={`Commitment ${index + 1} description`} onChange={event => updateDraft(draft => ({ ...draft, commitments: draft.commitments.map(value => value.itemId === item.itemId ? { ...value, description: event.target.value } : value) }))} /></label>
+                  <div className="ai-proposal-commitment-heading"><label className="checkbox-label"><input type="checkbox" checked={item.selected} onChange={event => updateDraft(draft => ({ ...draft, commitments: draft.commitments.map(value => value.itemId === item.itemId ? { ...value, selected: event.target.checked } : value) }))} /> <Phrase source={"Include in CRM"} /></label><span className="ai-proposal-category">{commitmentCategoryLabel(item.category)}</span></div>
+                  <label><Phrase source={"Description"} /><input value={item.description} maxLength={2000} aria-label={t('ai.commitmentDescription', { number: formatNumber(index + 1) })} onChange={event => updateDraft(draft => ({ ...draft, commitments: draft.commitments.map(value => value.itemId === item.itemId ? { ...value, description: event.target.value } : value) }))} /></label>
                   {temporal.map(value => <div className={`ai-proposal-linked-date${needsTemporalResolution(value) ? ' is-unresolved' : ''}`} key={value.sourceItemId}>
-                    {needsTemporalResolution(value) && <strong>Date to resolve for this commitment</strong>}
+                    {needsTemporalResolution(value) && <strong><Phrase source={"Date to resolve for this commitment"} /></strong>}
                     {dateReview(value, item.dueDate)}
                   </div>)}
                   <div className="ai-proposal-commitment-fields">
-                    <label>Due date<input type="date" aria-label={`Due date for ${item.description}`} value={item.dueDate ?? ''} onChange={event => updateDraft(draft => ({ ...draft, commitments: draft.commitments.map(value => value.itemId === item.itemId ? { ...value, dueDate: event.target.value || null } : value) }))} /></label>
-                    <label>Owner<select aria-label={`Owner for ${item.description}`} value={item.assignedUserId ?? ''} onChange={event => updateDraft(draft => ({ ...draft, commitments: draft.commitments.map(value => value.itemId === item.itemId ? { ...value, assignedUserId: event.target.value || null } : value) }))}><option value="">Choose an active member</option>{activeUsers.map(user => <option key={user.id} value={user.id}>{user.displayName}</option>)}</select></label>
-                    <label>Category<select aria-label={`Category for ${item.description}`} value={item.category} onChange={event => updateDraft(draft => ({ ...draft, commitments: draft.commitments.map(value => value.itemId === item.itemId ? { ...value, category: event.target.value } : value) }))}>{['TASK', 'FOLLOW_UP', 'DELIVERABLE', 'OTHER'].map(value => <option key={value}>{value}</option>)}</select></label>
+                    <label><Phrase source={"Due date"} /><input type="date" aria-label={t('ai.dueDateForCommitment', { description: item.description })} value={item.dueDate ?? ''} onChange={event => updateDraft(draft => ({ ...draft, commitments: draft.commitments.map(value => value.itemId === item.itemId ? { ...value, dueDate: event.target.value || null } : value) }))} /></label>
+                    <label><Phrase source={"Owner"} /><select aria-label={t('ai.ownerForCommitment', { description: item.description })} value={item.assignedUserId ?? ''} onChange={event => updateDraft(draft => ({ ...draft, commitments: draft.commitments.map(value => value.itemId === item.itemId ? { ...value, assignedUserId: event.target.value || null } : value) }))}><option value=""><Phrase source={"Choose an active member"} /></option>{activeUsers.map(user => <option key={user.id} value={user.id}>{user.displayName}</option>)}</select></label>
+                    <label><Phrase source={"Category"} /><select aria-label={`Category for ${item.description}`} value={item.category} onChange={event => updateDraft(draft => ({ ...draft, commitments: draft.commitments.map(value => value.itemId === item.itemId ? { ...value, category: event.target.value } : value) }))}>{['TASK', 'FOLLOW_UP', 'DELIVERABLE', 'OTHER'].map(value => <option key={value} value={value}>{commitmentCategoryLabel(value)}</option>)}</select></label>
                   </div>
-                  {!item.assignedUserId && <p className="ai-proposal-subtle">No owner selected. Client actions must not be assigned to a Dictatia member automatically.</p>}
+                  {!item.assignedUserId && <p className="ai-proposal-subtle"><Phrase source={"No owner selected. Client actions must not be assigned to a Dictatia member automatically."} /></p>}
                 </article>
               })}</div>
             </section>}
-            {activity.customerId && contacts.length > 0 && <details className="ai-review-disclosure"><summary>Associate existing contacts (optional)</summary>
+            {activity.customerId && contacts.length > 0 && <details className="ai-review-disclosure"><summary><Phrase source={"Associate existing contacts (optional)"} /></summary>
               {proposal.sourceItems.filter(item => item.kind === 'CONTACT_MENTION').map(item => {
                 const resolution = activity.contactResolutions?.find(value => value.sourceItemId === item.itemId)
-                return <label key={item.itemId}>Contact mentioned as “{item.text}”<select aria-label={`Contact for ${item.text}`} value={resolution?.contactId ?? ''} onChange={event => updateContactResolution(item, event.target.value)}><option value="">No contact selected</option>{contacts.map(contact => <option key={contact.id} value={contact.id}>{contact.name}</option>)}</select></label>
+                return <label key={item.itemId}>{t('ai.contactMention', { contact: item.text })}<select aria-label={t('ai.contactFor', { mention: item.text })} value={resolution?.contactId ?? ''} onChange={event => updateContactResolution(item, event.target.value)}><option value=""><Phrase source={"No contact selected"} /></option>{contacts.map(contact => <option key={contact.id} value={contact.id}>{contact.name}</option>)}</select></label>
               })}
-              <fieldset className="ai-proposal-contact-list"><legend>Other contacts at {proposalCustomer?.legalName ?? 'this Customer'}</legend>{contacts.map(contact => <label className="checkbox-label" key={contact.id}><input type="checkbox" checked={activity.contactIds.includes(contact.id)} onChange={event => updateDraft(draft => {
+              <fieldset className="ai-proposal-contact-list"><legend>{t('ai.otherContactsAt', { customer: proposalCustomer?.legalName ?? t('ai.thisCustomer') })}</legend>{contacts.map(contact => <label className="checkbox-label" key={contact.id}><input type="checkbox" checked={activity.contactIds.includes(contact.id)} onChange={event => updateDraft(draft => {
                 const resolutions = draft.activity.contactResolutions ?? []
                 return { ...draft, activity: { ...draft.activity,
                   contactIds: event.target.checked ? [...new Set([...draft.activity.contactIds, contact.id])] : draft.activity.contactIds.filter(id => id !== contact.id),
@@ -570,58 +598,52 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
                 } }
               })} /> {contact.name}</label>)}</fieldset>
             </details>}
-            <details className="ai-review-disclosure"><summary>Additional Activity details</summary><div className="ai-proposal-field-grid"><label>Notes<textarea value={activity.notes ?? ''} maxLength={20000} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, notes: event.target.value || null } }))} /></label><label>Location<input value={activity.location ?? ''} maxLength={500} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, location: event.target.value || null } }))} /></label><label>Activity owner<select value={activity.responsibleUserId ?? ''} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, responsibleUserId: event.target.value || null } }))}><option value="">Unassigned</option>{activeUsers.map(user => <option key={user.id} value={user.id}>{user.displayName}</option>)}</select></label></div></details>
+            <details className="ai-review-disclosure"><summary><Phrase source={"Additional Activity details"} /></summary><div className="ai-proposal-field-grid"><label><Phrase source={"Notes"} /><textarea value={activity.notes ?? ''} maxLength={20000} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, notes: event.target.value || null } }))} /></label><label><Phrase source={"Location"} /><input value={activity.location ?? ''} maxLength={500} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, location: event.target.value || null } }))} /></label><label><Phrase source={"Activity owner"} /><select value={activity.responsibleUserId ?? ''} onChange={event => updateDraft(draft => ({ ...draft, activity: { ...draft.activity, responsibleUserId: event.target.value || null } }))}><option value=""><Phrase source={"Unassigned"} /></option>{activeUsers.map(user => <option key={user.id} value={user.id}>{user.displayName}</option>)}</select></label></div></details>
           </section>
-          {pendingItems.length > 0 && <section className="ai-proposal-pending" aria-labelledby="ai-pending-heading"><h4 id="ai-pending-heading">Still needed</h4><ul>{pendingItems.map(value => <li key={value}>{value}</li>)}</ul></section>}
+          {pendingItems.length > 0 && <section className="ai-proposal-pending" aria-labelledby="ai-pending-heading"><h4 id="ai-pending-heading"><Phrase source={"Still needed"} /></h4><ul>{pendingItems.map(value => <li key={value}>{value}</li>)}</ul></section>}
           {proposal.draft.temporalSuggestions.some(item => needsTemporalResolution(item) && !isLinkedToDraftCommitment(item)) && <section className="ai-proposal-pending" aria-labelledby="ai-temporal-heading">
-            <h4 id="ai-temporal-heading">Dates to resolve</h4>
-            <p className="ai-proposal-subtle">References linked to a Commitment appear on that Commitment. The dates below could not be linked to one specific Commitment.</p>
+            <h4 id="ai-temporal-heading"><Phrase source={"Dates to resolve"} /></h4>
+            <p className="ai-proposal-subtle"><Phrase source={"References linked to a Commitment appear on that Commitment. The dates below could not be linked to one specific Commitment."} /></p>
             {proposal.draft.temporalSuggestions.filter(item => needsTemporalResolution(item) && !isLinkedToDraftCommitment(item)).map(item => <div className="ai-proposal-temporal-review" key={item.sourceItemId}>
-              <p>Extracted reference: “{item.originalText}”.</p><p>{temporalDescription(item)}</p>{temporalWarningDescription(item) && <p role="status">{temporalWarningDescription(item)}</p>}
-              {item.target === null && <label>Apply this reference to<select aria-label={`Apply temporal phrase ${item.sourceItemId}`} value="" onChange={event => updateTemporalTarget(item.sourceItemId, event.target.value)}><option value="">Choose a target</option><option value="ACTIVITY">Activity date</option>{proposal.draft.commitments.map(value => <option key={value.itemId} value={`COMMITMENT:${value.itemId}`}>Commitment: {value.description.slice(0, 60)}</option>)}</select></label>}
+              <p>{t('ai.extractedReference', { reference: item.originalText })}</p><p>{temporalDescription(item)}</p>{temporalWarningDescription(item) && <p role="status">{temporalWarningDescription(item)}</p>}
+              {item.target === null && <label><Phrase source={"Apply this reference to"} /><select aria-label={t('ai.applyTemporalReference', { reference: item.originalText })} value="" onChange={event => updateTemporalTarget(item.sourceItemId, event.target.value)}><option value=""><Phrase source={"Choose a target"} /></option><option value="ACTIVITY"><Phrase source={"Activity date"} /></option>{proposal.draft.commitments.map(value => <option key={value.itemId} value={`COMMITMENT:${value.itemId}`}>{t('ai.temporalTargetCommitment', { description: value.description.slice(0, 60) })}</option>)}</select></label>}
             </div>)}
           </section>}
-          {proposal.draft.temporalSuggestions.some(isExternalReference) && <details className="ai-review-disclosure"><summary>Customer and third-party timing (context only)</summary>{proposal.draft.temporalSuggestions.filter(isExternalReference).map(item => <div key={item.sourceItemId}><p>“{item.originalText}”. Context only; no internal task deadline is required.</p><blockquote>{item.evidence}</blockquote></div>)}</details>}
-          <details className="ai-review-disclosure"><summary>{`View extracted evidence (${proposal.sourceItems.length})`}</summary><div className="ai-proposal-evidence-list">{proposal.sourceItems.map(item => <article className="ai-proposal-source-item" key={item.itemId}><strong>{item.kind.replaceAll('_', ' ')}</strong><p>{item.text} <small>({item.certainty})</small></p><blockquote>{item.evidence}</blockquote>{interpretationDescription(item.interpretation) && <p className="ai-proposal-temporal-hint">Suggested interpretation: {interpretationDescription(item.interpretation)}</p>}</article>)}{proposal.draft.temporalSuggestions.map(item => <article className="ai-proposal-source-item" key={item.sourceItemId}><strong>Temporal reference</strong><p>{item.originalText} <small>({item.certainty})</small></p><blockquote>{item.evidence}</blockquote><p>{temporalDescription(item)}</p><label>Target for “{item.originalText}”<select aria-label={`Target for ${item.originalText}`} value={item.target === 'COMMITMENT' ? `COMMITMENT:${item.targetItemId}` : item.target ?? ''} onChange={event => updateTemporalTarget(item.sourceItemId, event.target.value)}><option value="">Unresolved</option><option value="ACTIVITY">Activity date</option>{proposal.draft.commitments.map(value => <option key={value.itemId} value={`COMMITMENT:${value.itemId}`}>Commitment: {value.description.slice(0, 60)}</option>)}</select></label></article>)}</div></details>
-          <div className="record-actions ai-proposal-actions"><button type="button" onClick={() => void saveDraft()} disabled={loading}>Save draft</button><button type="button" className="secondary-button" onClick={() => setDiscardOpen(true)} disabled={loading}>Discard proposal</button><button type="button" onClick={() => setConfirmOpen(true)} disabled={loading || !canConfirm}>Confirm Activity and {selectedCommitments.length} commitment{selectedCommitments.length === 1 ? '' : 's'}</button></div>
+          {proposal.draft.temporalSuggestions.some(isExternalReference) && <details className="ai-review-disclosure"><summary><Phrase source={"Customer and third-party timing (context only)"} /></summary>{proposal.draft.temporalSuggestions.filter(isExternalReference).map(item => <div key={item.sourceItemId}><p>{t('ai.externalTiming', { reference: item.originalText })}</p><blockquote>{item.evidence}</blockquote></div>)}</details>}
+          <details className="ai-review-disclosure"><summary>{t('ai.evidenceCount', { count: proposal.sourceItems.length })}</summary><div className="ai-proposal-evidence-list">{proposal.sourceItems.map(item => <article className="ai-proposal-source-item" key={item.itemId}><strong>{sourceTypeLabel(item.kind)}</strong><p>{item.text} <small>({dateConfidence(item.certainty === 'HIGH' || item.certainty === 'MEDIUM' || item.certainty === 'LOW' ? item.certainty : null)})</small></p><blockquote>{item.evidence}</blockquote>{interpretationDescription(item.interpretation) && <p className="ai-proposal-temporal-hint">{interpretationDescription(item.interpretation)}</p>}</article>)}{proposal.draft.temporalSuggestions.map(item => <article className="ai-proposal-source-item" key={item.sourceItemId}><strong><Phrase source={"Temporal reference"} /></strong><p>{item.originalText} <small>({dateConfidence(item.confidence ?? null)})</small></p><blockquote>{item.evidence}</blockquote><p>{temporalDescription(item)}</p><label>{t('ai.targetFor', { reference: item.originalText })}<select aria-label={t('ai.targetFor', { reference: item.originalText })} value={item.target === 'COMMITMENT' ? `COMMITMENT:${item.targetItemId}` : item.target ?? ''} onChange={event => updateTemporalTarget(item.sourceItemId, event.target.value)}><option value=""><Phrase source={"Unresolved"} /></option><option value="ACTIVITY"><Phrase source={"Activity date"} /></option>{proposal.draft.commitments.map(value => <option key={value.itemId} value={`COMMITMENT:${value.itemId}`}>{t('ai.temporalTargetCommitment', { description: value.description.slice(0, 60) })}</option>)}</select></label></article>)}</div></details>
+          <div className="record-actions ai-proposal-actions"><button type="button" onClick={() => void saveDraft()} disabled={loading}><Phrase source={"Save draft"} /></button><button type="button" className="secondary-button" onClick={() => setDiscardOpen(true)} disabled={loading}><Phrase source={"Discard proposal"} /></button><button type="button" onClick={() => setConfirmOpen(true)} disabled={loading || !canConfirm}>{t('ai.confirmActivityAndCommitments', { count: selectedCommitments.length, commitmentLabel: selectedCommitments.length === 1 ? t('ai.commitmentSingular') : t('ai.commitmentPlural') })}</button></div>
         </>}
-      {proposal.receipt && <section className="ai-proposal-confirmed-values" aria-label="Human-confirmed CRM values"><p role="status">Created Activity {proposal.receipt.activityId}{proposal.receipt.customerId ? ' and Customer' : ''} and {proposal.receipt.commitmentIds.length} Commitment(s).</p><p>Activity date confirmed: {proposal.draft.activity.activityDateLocal ?? 'not set'} ({activityDateSourceDescription}); start time confirmed: {proposal.draft.activity.activityTimeLocal ?? 'not set'}.</p>{proposal.draft.temporalSuggestions.filter(item => item.status === 'USER_CONFIRMED').length > 0 && <ul>{proposal.draft.temporalSuggestions.filter(item => item.status === 'USER_CONFIRMED').map(item => <li key={item.sourceItemId}>Confirmed from “{item.originalText}”: {item.confirmedDateLocal ?? item.confirmedLocalTime ?? 'reviewed'}.</li>)}</ul>}</section>}
+      {proposal.receipt && <section className="ai-proposal-confirmed-values" aria-label={phrase('Human-confirmed CRM values')}><p role="status">{t('ai.confirmation.recordsCreated', { activityId: proposal.receipt.activityId, customerPart: proposal.receipt.customerId ? t('ai.confirmedCustomer') : '', count: proposal.receipt.commitmentIds.length })}</p><p>{t('ai.confirmation.activityDate', { date: formatLocalDate(proposal.draft.activity.activityDateLocal), source: activityDateSourceDescription, time: proposal.draft.activity.activityTimeLocal ?? t('ai.notSet') })}</p>{proposal.draft.temporalSuggestions.filter(item => item.status === 'USER_CONFIRMED').length > 0 && <ul>{proposal.draft.temporalSuggestions.filter(item => item.status === 'USER_CONFIRMED').map(item => <li key={item.sourceItemId}>{t('ai.confirmedFrom', { reference: item.originalText, value: formatTemporalValue(item.confirmedDateLocal ?? item.confirmedLocalTime ?? 'reviewed') })}</li>)}</ul>}</section>}
       </div>}
     </section>}
-    {confirmOpen && <ConfirmationDialog title="Confirm CRM records?" description={
+    {confirmOpen && <ConfirmationDialog title={t('ai.confirmTitle')} description={
       <div className="crm-confirmation-summary">
-        <p>Review the records below. Dictatia will create them only after you confirm.</p>
+        <p><Phrase source={"Review the records below. Dictatia will create them only after you confirm."} /></p>
         <section aria-labelledby="crm-confirmation-activity-heading">
-          <h3 id="crm-confirmation-activity-heading">Activity details</h3>
+          <h3 id="crm-confirmation-activity-heading"><Phrase source={"Activity details"} /></h3>
           <dl>
-            <div><dt>Title</dt><dd>{activity?.title ?? 'Untitled Activity'}</dd></div>
-            <div><dt>Customer</dt><dd>{customerName ?? 'No Customer selected'}</dd></div>
-            <div><dt>Activity date</dt><dd>{activity?.activityDateLocal ?? 'Unresolved'} <span className="crm-confirmation-secondary">({activityDateSourceDescription})</span></dd></div>
-            {activity?.activityTimeLocal && <div><dt>Start time</dt><dd>{activity.activityTimeLocal}</dd></div>}
-            {activity?.activityEndTimeLocal && <div><dt>End time</dt><dd>{activity.activityEndTimeLocal}</dd></div>}
-            {activity?.summary?.trim() && <div><dt>Summary</dt><dd className="crm-confirmation-record-text">{activity.summary}</dd></div>}
+            <div><dt><Phrase source={"Title"} /></dt><dd>{activity?.title ?? 'Untitled Activity'}</dd></div>
+            <div><dt><Phrase source={"Customer"} /></dt><dd>{customerName ?? 'No Customer selected'}</dd></div>
+            <div><dt><Phrase source={"Activity date"} /></dt><dd>{activity?.activityDateLocal ?? 'Unresolved'} <span className="crm-confirmation-secondary">({activityDateSourceDescription})</span></dd></div>
+            {activity?.activityTimeLocal && <div><dt><Phrase source={"Start time"} /></dt><dd>{activity.activityTimeLocal}</dd></div>}
+            {activity?.activityEndTimeLocal && <div><dt><Phrase source={"End time"} /></dt><dd>{activity.activityEndTimeLocal}</dd></div>}
+            {activity?.summary?.trim() && <div><dt><Phrase source={"Summary"} /></dt><dd className="crm-confirmation-record-text">{activity.summary}</dd></div>}
           </dl>
         </section>
         <section aria-labelledby="crm-confirmation-commitments-heading">
-          <h3 id="crm-confirmation-commitments-heading">Selected commitments ({selectedCommitments.length})</h3>
+          <h3 id="crm-confirmation-commitments-heading">{t('ai.confirmation.commitments', { count: selectedCommitments.length })}</h3>
           {selectedCommitments.length > 0 ? <ol className="crm-confirmation-commitment-list">{selectedCommitments.map(item => <li key={item.itemId}>
             <strong>{item.description}</strong>
-            <p className="crm-confirmation-secondary">Due date: {item.dueDate ?? 'No due date'}</p>
+            <p className="crm-confirmation-secondary">{t('ai.confirmation.dueDate', { date: item.dueDate ? formatLocalDate(item.dueDate) : t('ai.confirmation.noDueDate') })}</p>
             {proposal?.draft.temporalSuggestions.filter(value => value.target === 'COMMITMENT' && value.targetItemId === item.itemId).map(value => <p className="crm-confirmation-temporal" key={value.sourceItemId}>
-              Source: “{value.originalText}”. {temporalDescription(value)} {value.confidence ? `${value.confidence} confidence.` : ''} {temporalWarningDescription(value)}
+              {t('ai.confirmation.source', { reference: value.originalText, description: temporalDescription(value), confidence: value.confidence ? `${t('ai.confidence', { confidence: dateConfidence(value.confidence) })}.` : '' })} {temporalWarningDescription(value)}
             </p>)}
-          </li>)}</ol> : <p>No commitments selected.</p>}
+          </li>)}</ol> : <p><Phrase source={"No commitments selected."} /></p>}
         </section>
       </div>
-    } confirmLabel="Confirm and create" isSubmitting={loading} onCancel={() => { if (!loading) setConfirmOpen(false) }} onConfirm={() => void confirm()} />}
-    {discardOpen && <ConfirmationDialog title="Discard proposal?" description="The proposal remains private and can be restored while its AI Job exists." confirmLabel="Discard proposal" isSubmitting={loading} onCancel={() => { if (!loading) setDiscardOpen(false) }} onConfirm={() => void changeState('discard')} />}
+    } confirmLabel={t('ai.confirmButton')} isSubmitting={loading} onCancel={() => { if (!loading) setConfirmOpen(false) }} onConfirm={() => void confirm()} />}
+    {discardOpen && <ConfirmationDialog title={t('ai.discardTitle')} description={t('ai.discardDescription')} confirmLabel={t('ai.discardButton')} isSubmitting={loading} onCancel={() => { if (!loading) setDiscardOpen(false) }} onConfirm={() => void changeState('discard')} />}
   </div>
-}
-
-async function csrfToken() {
-  const response = await fetch('/api/v1/auth/csrf', { credentials: 'include', cache: 'no-store' })
-  if (!response.ok) throw new Error('Unable to obtain a CSRF token.')
-  return (await response.json() as { token: string }).token
 }
 
 function createNewCustomerDraft(legalName: string): NewCustomerDraft {
@@ -631,20 +653,6 @@ function createNewCustomerDraft(legalName: string): NewCustomerDraft {
 
 function normalizeEntityName(value: string) {
   return value.normalize('NFC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase()
-}
-
-function dateSourceLabel(source: string | null) {
-  switch (source) {
-    case 'EXPLICIT': return 'explicit date extracted from the dictation'
-    case 'RELATIVE_RESOLVED': return 'relative date resolved using the recording date'
-    case 'FILE_METADATA_RELATIVE': return 'relative date resolved using the uploaded file modification date (low confidence)'
-    case 'RECORDING_DATE_DEFAULT': return 'defaulted from the recording date'
-    case 'FILE_METADATA_HINT': return 'low-confidence file modification date'
-    case 'SYSTEM_TIMESTAMP_RELATIVE': return 'relative date resolved using the upload/current system date'
-    case 'SYSTEM_DATE_DEFAULT': return 'defaulted from the system upload date or current system date'
-    case 'MANUAL': return 'manually entered by the owner'
-    default: return 'unresolved; owner review required'
-  }
 }
 
 function formatTranscriptForDisplay(transcript: string) {

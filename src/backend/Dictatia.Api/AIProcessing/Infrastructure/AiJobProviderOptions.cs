@@ -10,6 +10,7 @@ public sealed class AiJobProviderOptions
     public string ApiKey { get; set; } = string.Empty;
     public string TranscriptionModel { get; set; } = "gpt-transcribe";
     public string ExtractionModel { get; set; } = "gpt-6-luna";
+    public string? ReasoningEffort { get; set; } = "none";
     public int TimeoutSeconds { get; set; } = 180;
     public long MaxAudioBytes { get; set; } = 25_000_000;
     public int MaxOutputTokens { get; set; } = 15_000;
@@ -33,6 +34,10 @@ public sealed class AiJobProviderOptionsValidator : IValidateOptions<AiJobProvid
 
         if (options.MaxOutputTokens is < 256 or > 15_000)
             failures.Add("AIProcessing:Provider:MaxOutputTokens must be between 256 and 15000.");
+
+        if (!string.IsNullOrWhiteSpace(options.ReasoningEffort) &&
+            options.ReasoningEffort is not ("none" or "minimal" or "low" or "medium" or "high" or "xhigh" or "max"))
+            failures.Add("AIProcessing:Provider:ReasoningEffort must be empty or one of none, minimal, low, medium, high, xhigh, max.");
 
         if (string.Equals(provider, "OpenAI", StringComparison.OrdinalIgnoreCase))
         {

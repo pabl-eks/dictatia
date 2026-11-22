@@ -241,6 +241,38 @@ paths:
                 $ref: '#/components/schemas/AuthenticatedUser'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /api/v1/auth/preferred-language:
+    put:
+      operationId: updatePreferredLanguage
+      tags: [Authentication]
+      summary: Update the current interactive user's preferred interface language
+      description: >-
+        Updates only the authenticated user's interface-language preference.
+        The value is restricted to en or es-ES. This endpoint requires an active
+        cookie-authenticated workspace membership and CSRF protection; Bearer
+        integrations cannot change interactive user preferences. It does not
+        alter CRM content, API enum values, stored dates or timezone behavior.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PreferredLanguageRequest'
+      responses:
+        '204':
+          description: The preference was saved.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CsrfFailure'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /api/v1/auth/password-recovery/request:
     post:
       operationId: requestPasswordRecovery
@@ -3121,6 +3153,39 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '429':
           $ref: '#/components/responses/RateLimited'
+    delete:
+      operationId: deleteCommitment
+      tags: [Commitments]
+      summary: Delete a shared commitment
+      description: >-
+        Physically deletes a shared commitment in any status, including
+        COMPLETED or CANCELLED. This operation is Admin-only, requires a cookie
+        session, CSRF protection and the current strong ETag. Bearer integrations
+        cannot delete commitments. Deleting a commitment does not delete its
+        Customer or Activity.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CommitmentId'
+        - $ref: '#/components/parameters/ConditionalCsrfHeader'
+        - $ref: '#/components/parameters/CommitmentIfMatch'
+      responses:
+        '204':
+          description: The commitment was deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/CommitmentConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
 
   /api/v1/calendar/activities:
     get:
@@ -4821,7 +4886,7 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     CommitmentConflict:
-      description: The commitment conflicts with an idempotency fingerprint, an Activity/Customer relationship mismatch or a terminal state. Stable codes include idempotency_conflict, commitment_customer_mismatch and commitment_terminal.
+      description: The commitment conflicts with an idempotency fingerprint, an Activity/Customer relationship mismatch, a terminal update, or a protected reference during deletion. Stable codes include idempotency_conflict, commitment_customer_mismatch, commitment_terminal and commitment_reference_conflict.
       content:
         application/problem+json:
           schema:
@@ -8070,6 +8135,11 @@ components:
           type: string
           format: email
           maxLength: 320
+        preferredLanguage:
+          oneOf:
+            - $ref: '#/components/schemas/PreferredLanguage'
+            - type: 'null'
+          description: Intended language for invitation and registration emails. Omission or null uses the inviter's stored preference or English.
     InvitationOtpRequest:
       type: object
       additionalProperties: false
@@ -8112,7 +8182,7 @@ components:
     InvitationSummary:
       type: object
       additionalProperties: false
-      required: [id, email, status, createdAtUtc, expiresAtUtc]
+      required: [id, email, preferredLanguage, status, createdAtUtc, expiresAtUtc]
       properties:
         id:
           type: string
@@ -8120,6 +8190,8 @@ components:
         email:
           type: string
           format: email
+        preferredLanguage:
+          $ref: '#/components/schemas/PreferredLanguage'
         status:
           type: string
           description: Derived from expiration, closure, revocation and consumption timestamps.
@@ -8320,7 +8392,7 @@ components:
     AuthenticatedUser:
       type: object
       additionalProperties: false
-      required: [id, email, displayName, role]
+      required: [id, email, displayName, role, preferredLanguage]
       properties:
         id:
           type: string
@@ -8333,6 +8405,21 @@ components:
         role:
           type: string
           enum: [ADMIN, MEMBER]
+        preferredLanguage:
+          oneOf:
+            - $ref: '#/components/schemas/PreferredLanguage'
+            - type: 'null'
+          description: Null until the user selects a language; clients then use their supported browser/local preference.
+    PreferredLanguageRequest:
+      type: object
+      additionalProperties: false
+      required: [preferredLanguage]
+      properties:
+        preferredLanguage:
+          $ref: '#/components/schemas/PreferredLanguage'
+    PreferredLanguage:
+      type: string
+      enum: [en, es-ES]
     HealthResponse:
       type: object
       additionalProperties: false

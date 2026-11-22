@@ -5,6 +5,7 @@ import { SearchableSelect, type SearchableSelectOption } from './SearchableSelec
 import { cacheContextKey, queryKey, serverStateCache, ServerQueryError } from './serverStateCache'
 import { PrivateNoteAiWorkflow } from './PrivateNoteAiWorkflow'
 import { claimOfflineAudioUpload, deleteOfflineAudio, deleteAcknowledgedOfflineAudio, enqueueOfflineAudioBatch, getRecordedAtUtcForUpload, markOfflineAudioRequestStarted, OFFLINE_AUDIO_LIMITS, recoverOfflineAudio, releaseOfflineAudioUpload, type OfflineAudioRecord } from './offlineAudioQueue'
+import { PageCount, Phrase, useLocalization } from './localization'
 
 type AudioClip = {
   id: string
@@ -102,6 +103,10 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
   onOperationPendingChange: (pending: boolean) => void
   onCreationLockChange: (locked: boolean) => void
 }) {
+  const { t, phrase, formatDate, formatNumber } = useLocalization()
+  const localizedError = (reason: unknown) => reason instanceof Error && !(reason instanceof TypeError) && !(typeof DOMException !== 'undefined' && reason instanceof DOMException)
+    ? reason.message
+    : t('error.requestFailed')
   const context = cacheContextKey(currentUserId, 'private-notes')
   const initialList = serverStateCache.getState<PageResponse>(queryKey(context, 'private-notes:list', { page: 1, pageSize: PAGE_SIZE, q: '' }))
   const [items, setItems] = useState<PrivateNote[]>(initialList.data?.items ?? [])
@@ -237,7 +242,7 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
 
   const startAudioMeter = (stream: MediaStream) => {
     const AudioContextType = getAudioContextConstructor()
-    if (!AudioContextType) throw new Error('AudioContext is not available.')
+    if (!AudioContextType) throw new Error(phrase("AudioContext is not available."))
     const context = new AudioContextType()
     try {
       const source = context.createMediaStreamSource(stream)
@@ -288,7 +293,7 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
           pendingClipsRef.current = next
           return next
         })
-        setFormError('Each audio clip must not exceed 10 minutes.')
+        setFormError(phrase("Each audio clip must not exceed 10 minutes."))
       }
     }
     audio.onerror = () => undefined
@@ -299,7 +304,7 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
 
   const persistCapturedAudio = async (captured: PendingAudioClip[]) => {
     if (captured.length === 0 || captured.some(clip => clip.durationSeconds === null || clip.durationSeconds <= 0 || !clip.offlineId || !clip.idempotencyKey || !clip.recordedAtUtc)) {
-      throw new Error('Wait for each recording duration to be determined before saving it on this device.')
+      throw new Error(phrase("Wait for each recording duration to be determined before saving it on this device."))
     }
     const ownerId = currentUserIdRef.current
     const saved = await enqueueOfflineAudioBatch(captured.map(clip => ({
@@ -309,7 +314,7 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
     if (currentUserIdRef.current === ownerId) {
       setDeviceAudio(current => [...current.filter(item => !saved.some(next => next.id === item.id)), ...saved].sort((a, b) => a.capturedAtUtc.localeCompare(b.capturedAtUtc)))
       setDeviceAudioVisible(true)
-      setDeviceAudioMessage('Recording saved in this browser. Only its audio is stored; any text or Customer selection in the open form remains unsaved and will not be attached to a later upload.')
+      setDeviceAudioMessage(phrase("Recording saved in this browser. Only its audio is stored; any text or Customer selection in the open form remains unsaved and will not be attached to a later upload."))
       setDeviceAudioError(null)
     }
     const savedIds = new Set(captured.map(clip => clip.id))
@@ -324,9 +329,9 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
   }
 
   const persistCapturedAudioAfterOfflineCapture = (clip: PendingAudioClip) => {
-    setDeviceAudioVisible(true); setDeviceAudioError(null); setDeviceAudioMessage('Saving the recording on this device…')
+    setDeviceAudioVisible(true); setDeviceAudioError(null); setDeviceAudioMessage(phrase("Saving the recording on this device…"))
     void persistCapturedAudio([clip]).then(() => setFormError(null)).catch(reason => {
-      const message = reason instanceof Error ? reason.message : 'The recording could not be saved in this browser.'
+      const message = localizedError(reason)
       setDeviceAudioError(message); setDeviceAudioMessage(null); setFormError(message)
     })
   }
@@ -334,21 +339,21 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
     if (input) input.value = ''
     if (!files.length || mutation || recording || legacySingleMode) return
     const available = MAX_AUDIO_CLIPS - activePersistedClips.length - pendingClips.length
-    if (files.length > available) { setFormError(`A private note can contain at most ${MAX_AUDIO_CLIPS} audio clips.`); return }
+    if (files.length > available) { setFormError(t('notes.maxAudioClips', { count: formatNumber(MAX_AUDIO_CLIPS) })); return }
     for (const file of files) {
-      if (file.size > MAX_AUDIO_BYTES) { setFormError('Each audio clip must not exceed 25 MiB.'); return }
-      if (!AUDIO_EXTENSIONS.test(file.name)) { setFormError('Unsupported audio format. Choose an MP3, WAV, M4A or WebM (.webm or .weba) file.'); return }
+      if (file.size > MAX_AUDIO_BYTES) { setFormError(phrase("Each audio clip must not exceed 25 MiB.")); return }
+      if (!AUDIO_EXTENSIONS.test(file.name)) { setFormError(phrase("Unsupported audio format. Choose an MP3, WAV, M4A or WebM (.webm or .weba) file.")); return }
     }
     const existingBytes = activePersistedClips.reduce((sum, clip) => sum + clip.byteLength, 0) + pendingClips.reduce((sum, clip) => sum + clip.file.size, 0)
     const addedBytes = files.reduce((sum, file) => sum + file.size, 0)
-    if (existingBytes + addedBytes > MAX_AUDIO_AGGREGATE_BYTES) { setFormError('The combined audio clips must not exceed 200 MiB.'); return }
+    if (existingBytes + addedBytes > MAX_AUDIO_AGGREGATE_BYTES) { setFormError(phrase("The combined audio clips must not exceed 200 MiB.")); return }
     setFormError(null)
     files.forEach(file => addPendingClip(file))
   }
 
   const startRecording = async () => {
     if (!canAddAudio) return
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') { setFormError('Audio recording is not supported by this browser. You can upload an audio file instead.'); return }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') { setFormError(phrase("Audio recording is not supported by this browser. You can upload an audio file instead.")); return }
     const captureRequest = ++recordingRequest.current
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
@@ -370,8 +375,8 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
         const pending = addPendingClip(new File([blob], `recording.${blob.type.includes('mp4') ? 'm4a' : 'webm'}`, { type: blob.type }), capturedAt, true, Math.min(MAX_AUDIO_DURATION_SECONDS, estimatedDuration))
         if (!navigator.onLine) persistCapturedAudioAfterOfflineCapture(pending)
       }
-      try { startAudioMeter(stream) } catch { setFormError('Live microphone level is unavailable, but recording can continue.') }
-      stream.getTracks().forEach(track => { track.onended = () => { if (captureRequest === recordingRequest.current) { setFormError('Microphone capture ended unexpectedly. The recording has been stopped.'); stopRecording() } } })
+      try { startAudioMeter(stream) } catch { setFormError(phrase("Live microphone level is unavailable, but recording can continue.")) }
+      stream.getTracks().forEach(track => { track.onended = () => { if (captureRequest === recordingRequest.current) { setFormError(phrase("Microphone capture ended unexpectedly. The recording has been stopped.")); stopRecording() } } })
       capturedAtUtc = new Date().toISOString()
       recorder.start()
       setRecording(true)
@@ -382,7 +387,7 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
         if (elapsed >= MAX_AUDIO_DURATION_SECONDS) stopRecording()
       }, 1000)
     } catch {
-      if (captureRequest === recordingRequest.current) setFormError('Unable to start audio recording. Check microphone permissions and browser support.')
+      if (captureRequest === recordingRequest.current) setFormError(phrase("Unable to start audio recording. Check microphone permissions and browser support."))
       stopTracks()
     }
   }
@@ -407,7 +412,7 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
       const pageCount = Math.max(1, Math.ceil(result.total / Math.max(1, result.pageSize)))
       if (targetPage > pageCount) { void load(pageCount, targetQuery); return }
       setItems(result.items); setTotal(result.total); setPage(result.page)
-    } catch (reason) { if (currentRequest === requestId.current) setError(reason instanceof Error ? reason.message : 'Private notes could not be loaded.')
+    } catch (reason) { if (currentRequest === requestId.current) setError(localizedError(reason))
     } finally { if (currentRequest === requestId.current) setLoading(false) }
   }
 
@@ -429,7 +434,7 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
       if (cancelled || !result) return
       setCustomerSearchTotal(result.total); setCustomerLabels(labels => ({ ...labels, ...Object.fromEntries(result.items.map(item => [item.id, item.legalName])) }))
       setCustomerOptions(current => { const merged = customerSearchPage === 1 ? result.items : [...current, ...result.items]; return [...new Map(merged.map(item => [item.id, item])).values()] })
-    }).catch(reason => { if (!cancelled) setCustomerSearchError(reason instanceof Error ? reason.message : 'Customers could not be loaded.') }).finally(() => { if (!cancelled) setCustomerSearchLoading(false) })
+    }).catch(reason => { if (!cancelled) setCustomerSearchError(localizedError(reason)) }).finally(() => { if (!cancelled) setCustomerSearchLoading(false) })
     return () => { cancelled = true }
   }, [context, customerSearch, customerSearchPage, formOpen, readProblem])
 
@@ -495,7 +500,7 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
           void serverStateCache.ensure(customerKey, async signal => { const response = await fetch('/api/v1/customers/' + customerId, { credentials: 'include', cache: 'no-store', signal }); if (!response.ok) throw new ServerQueryError(response.status, await readProblem(response)); return await response.json() as CustomerOption }).then(customer => { if (customer && currentDetailRequest === detailRequestId.current) setCustomerLabels(labels => ({ ...labels, [customerId]: customer.legalName })) }).catch(() => undefined)
         }
       }
-    } catch (reason) { if (currentDetailRequest === detailRequestId.current) setFormError(reason instanceof Error ? reason.message : 'Private note could not be loaded.') }
+    } catch (reason) { if (currentDetailRequest === detailRequestId.current) setFormError(localizedError(reason)) }
   }
 
   const finishCloseForm = (refreshList = false) => {
@@ -546,7 +551,7 @@ const closeForm = () => {
         }).then(customer => { if (customer && currentDetailRequest === detailRequestId.current) setCustomerLabels(labels => ({ ...labels, [customerId]: customer.legalName })) }).catch(() => undefined)
       }
     } catch (reason) {
-      if (currentDetailRequest === detailRequestId.current) setFormError(reason instanceof Error ? reason.message : 'The latest private note version could not be loaded.')
+      if (currentDetailRequest === detailRequestId.current) setFormError(localizedError(reason))
     } finally {
       if (currentDetailRequest === detailRequestId.current) setMutation(false)
     }
@@ -567,7 +572,7 @@ const closeForm = () => {
       const blob = await response.blob()
       if (request !== downloadRequest.current) return
       const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = audioDownloadName(target.note.id, target.clip.contentType, format); document.body.append(anchor); anchor.click(); anchor.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 0); setDownloadTarget(null)
-    } catch (reason) { if (request === downloadRequest.current) setDownloadError(reason instanceof Error ? reason.message : 'Audio could not be downloaded.')
+    } catch (reason) { if (request === downloadRequest.current) setDownloadError(localizedError(reason))
     } finally { if (request === downloadRequest.current) setDownloadLoading(false) }
   }
 
@@ -577,7 +582,7 @@ const closeForm = () => {
     setPendingClipRemovals(current => { const next = new Set(current); if (next.has(clip.id)) next.delete(clip.id); else next.add(clip.id); return next })
   }
 
-  const getCsrf = async (signal?: AbortSignal) => { const response = await fetch('/api/v1/auth/csrf', { credentials: 'include', ...(signal ? { signal } : {}) }); if (!response.ok) throw new Error('Unable to obtain a CSRF token.'); return (await response.json() as { token: string }).token }
+  const getCsrf = async (signal?: AbortSignal) => { const response = await fetch('/api/v1/auth/csrf', { credentials: 'include', ...(signal ? { signal } : {}) }); if (!response.ok) throw new Error(phrase("Unable to obtain a CSRF token.")); return (await response.json() as { token: string }).token }
 
   const refreshDeviceAudioQueue = async (showError = false) => {
     const ownerId = currentUserIdRef.current
@@ -591,7 +596,7 @@ const closeForm = () => {
     } catch (reason) {
       if (showError && currentUserIdRef.current === ownerId) {
         setDeviceAudioVisible(true)
-        setDeviceAudioError(reason instanceof Error ? reason.message : 'Device-only recordings could not be loaded.')
+        setDeviceAudioError(localizedError(reason))
       }
       return []
     }
@@ -603,15 +608,15 @@ const closeForm = () => {
     if (captured.length === 0) return
     setDeviceAudioVisible(true); setDeviceAudioError(null); setDeviceAudioMessage(null)
     if (captured.length !== pendingClips.length) {
-      setDeviceAudioError('Only microphone recordings can be saved for later upload. Remove selected audio files first.')
+      setDeviceAudioError(phrase("Only microphone recordings can be saved for later upload. Remove selected audio files first."))
       return
     }
     try { await persistCapturedAudio(captured) }
-    catch (reason) { setDeviceAudioError(reason instanceof Error ? reason.message : 'The recording could not be saved in this browser.') }
+    catch (reason) { setDeviceAudioError(localizedError(reason)) }
   }
   const uploadDeviceAudio = async (record: OfflineAudioRecord) => {
     if (deviceAudioBusy.current) return
-    if (!online) { setDeviceAudioError('Reconnect to the internet before uploading this recording.'); return }
+    if (!online) { setDeviceAudioError(phrase("Reconnect to the internet before uploading this recording.")); return }
     const ownerId = record.ownerId
     if (ownerId !== currentUserIdRef.current) return
     deviceAudioBusy.current = true
@@ -621,7 +626,7 @@ const closeForm = () => {
       const claimed = await claimOfflineAudioUpload(ownerId, record.id)
       if (!claimed) {
         await refreshDeviceAudioQueue(true)
-        setDeviceAudioMessage('This recording is already uploading or its safe retry window has expired. Check its status before continuing.')
+        setDeviceAudioMessage(phrase("This recording is already uploading or its safe retry window has expired. Check its status before continuing."))
         return
       }
       setDeviceAudio(current => current.map(item => item.id === claimed.id ? claimed : item))
@@ -638,7 +643,7 @@ const closeForm = () => {
       }
       const candidateRecordedAtUtc = claimed.firstAttemptAtUtc ? claimed.uploadRecordedAtUtc : getRecordedAtUtcForUpload(claimed)
       const requestRecord = await markOfflineAudioRequestStarted(ownerId, claimed.id, candidateRecordedAtUtc)
-      if (!requestRecord) throw new Error('The local upload could not be prepared safely.')
+      if (!requestRecord) throw new Error(phrase("The local upload could not be prepared safely."))
       const body = new FormData()
       body.set('audio', requestRecord.blob, requestRecord.originalFileName)
       const recordedAtUtc = requestRecord.uploadRecordedAtUtc
@@ -651,11 +656,11 @@ const closeForm = () => {
         body,
         signal: controller.signal,
       })
-      if (!response.ok) throw new Error('The server did not confirm that the recording was saved.')
+      if (!response.ok) throw new Error(phrase("The server did not confirm that the recording was saved."))
       const created = await response.json() as { id?: unknown }
-      if (typeof created?.id !== 'string' || created.id.length === 0) throw new Error('The upload response did not confirm a persisted private note.')
+      if (typeof created?.id !== 'string' || created.id.length === 0) throw new Error(phrase("The upload response did not confirm a persisted private note."))
       const deleted = await deleteAcknowledgedOfflineAudio(ownerId, claimed.id)
-      if (!deleted) throw new Error('The server saved the note, but the local copy could not be removed.')
+      if (!deleted) throw new Error(phrase("The server saved the note, but the local copy could not be removed."))
       if (currentUserIdRef.current === ownerId) {
         await refreshDeviceAudioQueue(true)
         serverStateCache.invalidate(queryKey(context, 'private-notes:list', { page, pageSize: PAGE_SIZE, q: appliedQuery }))
@@ -667,12 +672,12 @@ const closeForm = () => {
       if (currentUserIdRef.current === ownerId) {
         await refreshDeviceAudioQueue(true)
         if (released?.state === 'UNRESOLVED') {
-          setDeviceAudioError('Upload was not confirmed. The recording remains on this device.')
-          setDeviceAudioMessage('The seven-day idempotency window has expired. To avoid creating a duplicate, this app will not resend the recording; the local audio is preserved.')
+          setDeviceAudioError(phrase("Upload was not confirmed. The recording remains on this device."))
+          setDeviceAudioMessage(phrase("The seven-day idempotency window has expired. To avoid creating a duplicate, this app will not resend the recording; the local audio is preserved."))
         } else if (released?.firstAttemptAtUtc) {
-          setDeviceAudioError('Upload was not confirmed. The recording remains on this device. You can retry with the same idempotency key while the server’s seven-day retry window remains open.')
+          setDeviceAudioError(phrase("Upload was not confirmed. The recording remains on this device. You can retry with the same idempotency key while the server’s seven-day retry window remains open."))
         } else {
-          setDeviceAudioError('Upload could not be started. The recording remains on this device and can be uploaded when the connection is available.')
+          setDeviceAudioError(phrase("Upload could not be started. The recording remains on this device and can be uploaded when the connection is available."))
         }
       }
     } finally {
@@ -688,22 +693,22 @@ const closeForm = () => {
     setDeviceAudioError(null)
     try {
       const deleted = await deleteOfflineAudio(target.ownerId, target.id)
-      if (!deleted) throw new Error('This recording is currently uploading and cannot be deleted yet.')
+      if (!deleted) throw new Error(phrase("This recording is currently uploading and cannot be deleted yet."))
       setDeviceAudio(current => current.filter(item => item.id !== target.id))
       setDeviceAudioDeleteTarget(null)
-      setDeviceAudioMessage('The device-only recording was deleted from this browser.')
+      setDeviceAudioMessage(phrase("The device-only recording was deleted from this browser."))
     } catch (reason) {
-      setDeviceAudioError(reason instanceof Error ? reason.message : 'The device-only recording could not be deleted.')
+      setDeviceAudioError(localizedError(reason))
     }
   }
 
   const validateFinalState = () => {
     const finalBytes = activePersistedClips.reduce((sum, clip) => sum + clip.byteLength, 0) + pendingClips.reduce((sum, clip) => sum + clip.file.size, 0)
     const knownDuration = activePersistedClips.reduce((sum, clip) => sum + clip.durationSeconds, 0) + pendingClips.reduce((sum, clip) => sum + (clip.durationSeconds ?? 0), 0)
-    if (activePersistedClips.length + pendingClips.length > MAX_AUDIO_CLIPS) return `A private note can contain at most ${MAX_AUDIO_CLIPS} audio clips.`
-    if (finalBytes > MAX_AUDIO_AGGREGATE_BYTES) return 'The combined audio clips must not exceed 200 MiB.'
-    if (knownDuration > MAX_AUDIO_AGGREGATE_DURATION_SECONDS) return 'The combined audio duration must not exceed 60 minutes.'
-    if (!formText.trim() && activePersistedClips.length + pendingClips.length === 0) return 'Text or audio is required.'
+    if (activePersistedClips.length + pendingClips.length > MAX_AUDIO_CLIPS) return t('notes.maxAudioClips', { count: formatNumber(MAX_AUDIO_CLIPS) })
+    if (finalBytes > MAX_AUDIO_AGGREGATE_BYTES) return phrase('The combined audio clips must not exceed 200 MiB.')
+    if (knownDuration > MAX_AUDIO_AGGREGATE_DURATION_SECONDS) return t('notes.maxAudioDuration')
+    if (!formText.trim() && activePersistedClips.length + pendingClips.length === 0) return t('notes.textOrAudioRequired')
     return null
   }
 
@@ -749,7 +754,7 @@ const closeForm = () => {
       if (next.customerId && formCustomerLabel && !formCustomerLabel.startsWith('Loading ')) setCustomerLabels(labels => ({ ...labels, [next.customerId!]: formCustomerLabel }))
       if (formMode === 'edit') serverStateCache.set(queryKey(context, 'private-notes:detail', { id: next.id }), { note: next, etag: responseEtag })
       serverStateCache.invalidate(queryKey(context, 'private-notes:list')); finishCloseForm(); await load(page, query)
-    } catch (reason) { setFormError(reason instanceof Error ? reason.message : 'Private note could not be saved.')
+    } catch (reason) { setFormError(localizedError(reason))
     } finally { setMutation(false) }
   }
 
@@ -759,19 +764,19 @@ const closeForm = () => {
     try {
       const key = queryKey(context, 'private-notes:detail', { id: deleteTarget.id })
       const detail = await serverStateCache.ensure(key, async signal => { const response = await fetch('/api/v1/private-notes/' + deleteTarget.id, { credentials: 'include', cache: 'no-store', signal }); if (!response.ok) throw new ServerQueryError(response.status, await readProblem(response)); return { note: await response.json() as PrivateNote, etag: response.headers.get('ETag') } })
-      if (!detail?.etag) { setDeleteError('The note version could not be verified.'); return }
+      if (!detail?.etag) { setDeleteError(phrase("The note version could not be verified.")); return }
       const response = await fetch('/api/v1/private-notes/' + deleteTarget.id, { method: 'DELETE', credentials: 'include', headers: { 'X-CSRF-TOKEN': await getCsrf(), 'If-Match': detail.etag } })
       if (!response.ok) { setDeleteError(await readProblem(response)); return }
       setDeleteTarget(null); serverStateCache.invalidate(key); serverStateCache.invalidate(queryKey(context, 'private-notes:list')); await load(page, query)
-    } catch (reason) { setDeleteError(reason instanceof Error ? reason.message : 'Private note could not be deleted.')
+    } catch (reason) { setDeleteError(localizedError(reason))
     } finally { setMutation(false) }
   }
 
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE))
   return <section className="page-section private-notes-page" aria-labelledby="private-notes-title">
-    <div className="page-header"><div><p className="eyebrow">Workspace</p><h2 id="private-notes-title">Private Notes</h2><p className="page-description">Notes visible only to you.</p></div><button type="button" onClick={event => openCreate(event.currentTarget)} disabled={mutation || formOpen}>New private note</button></div>
+    <div className="page-header"><div><p className="eyebrow"><Phrase source={"Workspace"} /></p><h2 id="private-notes-title"><Phrase source={"Private Notes"} /></h2><p className="page-description"><Phrase source={"Notes visible only to you."} /></p></div><button type="button" onClick={event => openCreate(event.currentTarget)} disabled={mutation || formOpen}><Phrase source={"New private note"} /></button></div>
     {deviceAudioVisible && <section className="private-note-pending-clips private-note-device-audio" aria-labelledby="device-audio-title">
-      <div className="private-note-pending-heading"><h4 id="device-audio-title">Device-only recordings</h4><p>These recordings are stored only in this browser and are not backed up. Browser storage may be cleared or evicted. Only audio is saved here; note text and Customer details are never queued.</p></div>
+      <div className="private-note-pending-heading"><h4 id="device-audio-title"><Phrase source={"Device-only recordings"} /></h4><p>{t('notes.deviceOnlyAudioNotice')}</p></div>
       {deviceAudioError && <p role="alert" className="feedback error-feedback">{deviceAudioError}</p>}
       {deviceAudioMessage && <p role="status" className="feedback">{deviceAudioMessage}</p>}
       {deviceAudio.filter(record => record.ownerId === currentUserId).map(record => {
@@ -781,46 +786,46 @@ const closeForm = () => {
 const captureTimeOutsideWindow = getRecordedAtUtcForUpload(record) === null
         const captureTimeWillBeOmitted = record.firstAttemptAtUtc ? !record.uploadRecordedAtUtc : captureTimeOutsideWindow
         const retryTimestampMayBeRejected = Boolean(record.firstAttemptAtUtc && record.uploadRecordedAtUtc && captureTimeOutsideWindow)
-        const status = record.state === 'UPLOADING' ? 'Upload in progress.' : unresolved
-          ? 'The upload outcome is uncertain and the server’s seven-day idempotency window has expired. This app will not resend it; the audio remains on this device.'
-          : record.firstAttemptAtUtc ? 'The upload outcome is uncertain. A manual retry reuses the same idempotency key for up to seven days after the first attempt.'
-            : 'Device only. The server has not received this recording.'
+        const status = record.state === 'UPLOADING' ? t('notes.deviceAudioStatus.uploading') : unresolved
+          ? t('notes.deviceAudioStatus.expired')
+          : record.firstAttemptAtUtc ? t('notes.deviceAudioStatus.retry')
+            : t('notes.deviceAudioStatus.deviceOnly')
         return <article className="private-note-clip pending-audio-clip" key={record.id}>
-          <strong>{record.originalFileName}</strong><small>{Math.round(record.durationSeconds)}s · {Math.round(record.byteLength / 1024)} KiB · captured {new Date(record.capturedAtUtc).toLocaleString()}</small>
+          <strong>{record.originalFileName}</strong><small>{t('notes.deviceAudioMetadata', { duration: formatNumber(Math.round(record.durationSeconds)), size: formatNumber(Math.round(record.byteLength / 1024)), date: formatDate(record.capturedAtUtc, { dateStyle: 'medium', timeStyle: 'short' }) })}</small>
           <p role="status">{status}</p>
-          {captureTimeWillBeOmitted && <small>The original capture time is outside the server’s accepted window (recording duration plus 15 minutes). Audio can still be uploaded, but the capture time will be omitted and may not be available for future date suggestions.</small>}{retryTimestampMayBeRejected && <small>A retry preserves the timestamp from the first request to keep its idempotency payload stable. If that first request was not persisted, the server may no longer accept the timestamp for date inference.</small>}
-          <div className="private-note-clip-actions"><button type="button" onClick={() => void uploadDeviceAudio(record)} disabled={!online || deviceAudioBusyId !== null || record.state === 'UPLOADING' || unresolved}>{record.state === 'UPLOADING' ? 'Uploading…' : record.firstAttemptAtUtc ? 'Retry upload' : 'Upload when online'}</button><button type="button" className="secondary-button" onClick={() => setDeviceAudioDeleteTarget(record)} disabled={deviceAudioBusyId === record.id || record.state === 'UPLOADING'}>Delete from this device</button></div>
+          {captureTimeWillBeOmitted && <small>{t('notes.captureTimeExpired')}</small>}{retryTimestampMayBeRejected && <small>{t('notes.captureTimeRetry')}</small>}
+          <div className="private-note-clip-actions"><button type="button" onClick={() => void uploadDeviceAudio(record)} disabled={!online || deviceAudioBusyId !== null || record.state === 'UPLOADING' || unresolved}>{record.state === 'UPLOADING' ? t('common.uploading') : record.firstAttemptAtUtc ? t('common.retryUpload') : t('common.uploadWhenOnline')}</button><button type="button" className="secondary-button" onClick={() => setDeviceAudioDeleteTarget(record)} disabled={deviceAudioBusyId === record.id || record.state === 'UPLOADING'}><Phrase source={"Delete from this device"} /></button></div>
         </article>
       })}
-      {deviceAudio.length === 0 && !deviceAudioError && <p role="status">No device-only recordings are waiting to upload.</p>}
+      {deviceAudio.length === 0 && !deviceAudioError && <p role="status"><Phrase source={"No device-only recordings are waiting to upload."} /></p>}
     </section>}
-    <div className="customer-filters"><label>Search private notes<input aria-label="Search private notes" value={query} maxLength={100} disabled={formOpen || mutation} onChange={event => setQuery(event.target.value)} /></label></div>
-    {error && <p role="alert" className="feedback error-feedback">{error}</p>}{loading && <p role="status">Loading private notes…</p>}{!loading && items.length === 0 && <p role="status" className="empty-state">No private notes found.</p>}
+    <div className="customer-filters"><label><Phrase source={"Search private notes"} /><input aria-label={t('notes.search')} value={query} maxLength={100} disabled={formOpen || mutation} onChange={event => setQuery(event.target.value)} /></label></div>
+    {error && <p role="alert" className="feedback error-feedback">{error}</p>}{loading && <p role="status"><Phrase source={"Loading private notes…"} /></p>}{!loading && items.length === 0 && <p role="status" className="empty-state"><Phrase source={"No private notes found."} /></p>}
     {!loading && items.length > 0 && <ul className="record-list private-note-list">{items.map(note => { const clips = clipItems(note); return <li className="record-card private-note-card" key={note.id}>
-      <p>{note.text}</p>{note.customerId && <small>Customer: {customerLabels[note.customerId] ?? 'Loading customer…'}</small>}
-      {clips.map((clip, index) => <div className="private-note-audio" key={clip.id}><audio controls preload="none" src={clipAudioUrl(note, clip)} aria-label={clips.length === 1 ? 'Private note audio' : `Private note clip ${index + 1} audio`} /><small>{clip.originalFileName} · {Math.round(clip.durationSeconds)}s · {Math.round(clip.byteLength / 1024)} KiB</small><button type="button" className="secondary-button" onClick={event => openDownload(note, clip, index, event.currentTarget)} disabled={mutation || formOpen}>{clips.length === 1 ? 'Download audio' : `Download clip ${index + 1}`}</button></div>)}
-      <small>{new Date(note.createdAtUtc).toLocaleString()}</small><div className="record-actions"><button type="button" onClick={event => void openEdit(note, event.currentTarget)} disabled={mutation || formOpen}>Edit note</button><button type="button" className="danger-action" onClick={() => { setDeleteError(null); setDeleteTarget(note) }} disabled={mutation || formOpen}>Delete note</button></div>
+      <p>{note.text}</p>{note.customerId && <small>{t('notes.customerLabel', { name: customerLabels[note.customerId] ?? phrase('Loading customer…') })}</small>}
+      {clips.map((clip, index) => <div className="private-note-audio" key={clip.id}><audio controls preload="none" src={clipAudioUrl(note, clip)} aria-label={clips.length === 1 ? t('notes.audio.label') : t('notes.audio.clipLabel', { index: index + 1 })} /><small>{t('notes.audioMetadata', { name: clip.originalFileName, duration: formatNumber(Math.round(clip.durationSeconds)), size: formatNumber(Math.round(clip.byteLength / 1024)) })}</small><button type="button" className="secondary-button" onClick={event => openDownload(note, clip, index, event.currentTarget)} disabled={mutation || formOpen}>{clips.length === 1 ? t('notes.audio.download') : t('notes.audio.downloadClip', { index: index + 1 })}</button></div>)}
+      <small>{formatDate(note.createdAtUtc, { dateStyle: 'medium', timeStyle: 'short' })}</small><div className="record-actions"><button type="button" onClick={event => void openEdit(note, event.currentTarget)} disabled={mutation || formOpen}><Phrase source={"Edit note"} /></button><button type="button" className="danger-action" onClick={() => { setDeleteError(null); setDeleteTarget(note) }} disabled={mutation || formOpen}><Phrase source={"Delete note"} /></button></div>
       <PrivateNoteAiWorkflow key={`${currentUserId}:${note.id}`} note={note} readProblem={readProblem} />
     </li> })}</ul>}
-    {!loading && items.length > 0 && <div className="list-footer"><span>{total} note{total === 1 ? '' : 's'}</span>{pageCount > 1 && <nav className="pagination" aria-label="Private notes pagination"><button type="button" disabled={page <= 1 || mutation} onClick={() => { setPage(value => value - 1); void load(page - 1, query) }}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" disabled={page >= pageCount || mutation} onClick={() => { setPage(value => value + 1); void load(page + 1, query) }}>Next</button></nav>}</div>}
-    <EntityFormDialog open={formOpen} size="lg" className="private-note-dialog" title={formMode === 'create' ? 'New private note' : 'Edit private note'} description="Private notes are visible only to their owner." isSubmitting={mutation} returnFocus={formTrigger.current} onRequestClose={closeForm} footer={<div className="record-actions private-note-form-actions">{formMode === 'create' && pendingClips.some(clip => clip.captured) && <button type="button" className="secondary-button" onClick={() => void keepCapturedAudioOnDevice()} disabled={mutation || recording}>Save recording on this device</button>}
-<button type="submit" form="private-note-form" disabled={mutation || concurrencyConflict}>{mutation ? 'Saving…' : 'Save note'}</button><button type="button" className="secondary-button" onClick={closeForm} disabled={mutation}>Cancel</button></div>}>
+    {!loading && items.length > 0 && <div className="list-footer"><span>{t(total === 1 ? 'notes.noteCount.one' : 'notes.noteCount.many', { count: formatNumber(total) })}</span>{pageCount > 1 && <nav className="pagination" aria-label={t('notes.notePagination')}><button type="button" disabled={page <= 1 || mutation} onClick={() => { setPage(value => value - 1); void load(page - 1, query) }}><Phrase source={"Previous"} /></button><span><PageCount page={page} total={pageCount} /></span><button type="button" disabled={page >= pageCount || mutation} onClick={() => { setPage(value => value + 1); void load(page + 1, query) }}><Phrase source={"Next"} /></button></nav>}</div>}
+    <EntityFormDialog open={formOpen} size="lg" className="private-note-dialog" title={phrase(formMode === 'create' ? 'New private note' : 'Edit private note')} description={phrase('Private notes are visible only to their owner.')} isSubmitting={mutation} returnFocus={formTrigger.current} onRequestClose={closeForm} footer={<div className="record-actions private-note-form-actions">{formMode === 'create' && pendingClips.some(clip => clip.captured) && <button type="button" className="secondary-button" onClick={() => void keepCapturedAudioOnDevice()} disabled={mutation || recording}><Phrase source={"Save recording on this device"} /></button>}
+<button type="submit" form="private-note-form" disabled={mutation || concurrencyConflict}>{mutation ? 'Saving…' : 'Save note'}</button><button type="button" className="secondary-button" onClick={closeForm} disabled={mutation}><Phrase source={"Cancel"} /></button></div>}>
       <form id="private-note-form" className="customer-form private-note-form" onSubmit={save}><fieldset className="private-note-form-fields" disabled={mutation}>
-        <SearchableSelect label="Customer (optional)" ariaLabel="Private note customer" value={formCustomerId} selectedOption={formCustomerId ? { value: formCustomerId, label: customerLabels[formCustomerId] ?? 'Loading customer…' } : undefined} options={[{ value: '', label: 'No customer' }, ...customerOptions.map(customer => ({ value: customer.id, label: customer.legalName } as SearchableSelectOption))]} loading={customerSearchLoading} error={customerSearchError} placeholder="Search customers" emptyLabel="No matching customers." onQueryChange={value => { setCustomerSearch(value); setCustomerSearchPage(1) }} onLoadMore={() => setCustomerSearchPage(value => value + 1)} hasMore={customerOptions.length < customerSearchTotal} onChange={value => setFormCustomerId(value)} />
-        <label>Text<textarea aria-label="Private note text" value={formText} maxLength={20_000} onChange={event => setFormText(event.target.value)} autoFocus /></label>
-        {persistedClips.length > 0 && <div className="private-note-audio-controls persisted-audio-clips"><h3>Saved audio clips</h3>{persistedClips.map((clip, index) => { const removed = pendingClipRemovals.has(clip.id); const legacy = clip.id.startsWith('legacy-'); return <div className={`private-note-clip ${removed ? 'pending-audio-removal' : ''}`} key={clip.id}>
-          <audio controls preload="none" src={clipAudioUrl(selected!, clip)} aria-label={legacy ? 'Saved private note audio' : `Saved private note clip ${index + 1} audio`} /><small className="private-note-clip-meta" title={clip.originalFileName}><span className="private-note-clip-name">{clip.originalFileName}</span><span aria-hidden="true">·</span><span>{Math.round(clip.durationSeconds)}s · {Math.round(clip.byteLength / 1024)} KiB</span></small><div className="private-note-clip-actions"><button type="button" className="secondary-button" onClick={event => openDownload(selected!, clip, index, event.currentTarget)} disabled={mutation}>{legacy ? 'Download audio' : `Download clip ${index + 1}`}</button>{removed ? <button type="button" className="secondary-button" onClick={() => togglePersistedClipRemoval(clip)}>{legacy ? 'Undo removal' : `Undo clip ${index + 1} removal`}</button> : <button type="button" className="secondary-button" onClick={() => togglePersistedClipRemoval(clip)}>{legacy ? 'Delete audio' : `Delete clip ${index + 1}`}</button>}</div>{removed && <p role="status" className="feedback">{legacy ? 'Audio' : `Clip ${index + 1}`} will be deleted when you save.</p>}
+        <SearchableSelect label={phrase('Customer (optional)')} ariaLabel={phrase('Private note customer')} value={formCustomerId} selectedOption={formCustomerId ? { value: formCustomerId, label: customerLabels[formCustomerId] ?? phrase('Loading customer…') } : undefined} options={[{ value: '', label: t('notes.noCustomer') }, ...customerOptions.map(customer => ({ value: customer.id, label: customer.legalName } as SearchableSelectOption))]} loading={customerSearchLoading} error={customerSearchError} placeholder={phrase('Search customers')} emptyLabel={phrase('No matching customers.')} onQueryChange={value => { setCustomerSearch(value); setCustomerSearchPage(1) }} onLoadMore={() => setCustomerSearchPage(value => value + 1)} hasMore={customerOptions.length < customerSearchTotal} onChange={value => setFormCustomerId(value)} />
+        <label><Phrase source={"Text"} /><textarea aria-label={phrase('Private note text')} value={formText} maxLength={20_000} onChange={event => setFormText(event.target.value)} autoFocus /></label>
+        {persistedClips.length > 0 && <div className="private-note-audio-controls persisted-audio-clips"><h3><Phrase source={"Saved audio clips"} /></h3>{persistedClips.map((clip, index) => { const removed = pendingClipRemovals.has(clip.id); const legacy = clip.id.startsWith('legacy-'); const clipNumber = formatNumber(index + 1); const audioItem = legacy ? t('notes.audio.item') : t('notes.audio.clipItem', { index: clipNumber }); return <div className={`private-note-clip ${removed ? 'pending-audio-removal' : ''}`} key={clip.id}>
+          <audio controls preload="none" src={clipAudioUrl(selected!, clip)} aria-label={legacy ? t('notes.audio.savedLabel') : t('notes.audio.savedClipLabel', { index: clipNumber })} /><small className="private-note-clip-meta" title={clip.originalFileName}><span className="private-note-clip-name">{clip.originalFileName}</span><span aria-hidden="true">·</span><span>{t('notes.audioMeasurements', { duration: formatNumber(Math.round(clip.durationSeconds)), size: formatNumber(Math.round(clip.byteLength / 1024)) })}</span></small><div className="private-note-clip-actions"><button type="button" className="secondary-button" onClick={event => openDownload(selected!, clip, index, event.currentTarget)} disabled={mutation}>{legacy ? t('notes.audio.download') : t('notes.audio.downloadClip', { index: clipNumber })}</button>{removed ? <button type="button" className="secondary-button" onClick={() => togglePersistedClipRemoval(clip)}>{legacy ? t('notes.audio.undoRemoval') : t('notes.audio.undoClipRemoval', { index: clipNumber })}</button> : <button type="button" className="secondary-button" onClick={() => togglePersistedClipRemoval(clip)}>{legacy ? t('notes.audio.delete') : t('notes.audio.deleteClip', { index: clipNumber })}</button>}</div>{removed && <p role="status" className="feedback">{t('notes.audioWillBeDeleted', { item: audioItem })}</p>}
         </div>})}</div>}
-        <div className="private-note-audio-controls private-note-add-audio"><h3>Add audio clips</h3>{!online && <p role="status">Offline: microphone recordings will be stored only in this browser. Text and Customer details are not saved with device-only audio.</p>}<label>Upload audio clips<input ref={audioInputRef} aria-label="Upload private note audio" type="file" multiple accept="audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/webm,.webm,.weba" disabled={!canAddAudio} onChange={event => addPendingFiles(Array.from(event.target.files ?? []), event.currentTarget)} /></label>
-          <div className="record-actions"><button type="button" onClick={() => void startRecording()} disabled={!canAddAudio}>Start recording</button>{recording && <button type="button" onClick={stopRecording}>Stop recording</button>}{recording && <div className="recording-status" role="status" aria-label={`Recording, ${recordingSeconds} seconds elapsed`}><span className="recording-led" aria-hidden="true" /><strong>Recording</strong><span>{formatRecordingTime(recordingSeconds)} / 10:00</span><span className="recording-level-meter" aria-hidden="true">{Array.from({ length: RECORDING_BAR_COUNT }, (_, index) => <span className="recording-level-bar" key={index} ref={bar => { meterBars.current[index] = bar }} />)}</span></div>}</div>
-          {deviceAudioMessage && formOpen && <p role="status" className="feedback">{deviceAudioMessage}</p>}{pendingClips.length > 0 && <div className="private-note-pending-clips"><div className="private-note-pending-heading"><h4>Pending audio clips ({pendingClips.length})</h4><p>These clips will be added when you save the note.</p></div>{pendingClips.map((clip, index) => <div className="private-note-clip pending-audio-clip" key={clip.id}><audio controls src={clip.objectUrl} aria-label={pendingClips.length === 1 ? 'Audio preview' : `Audio preview ${index + 1}`} /><small className="private-note-clip-meta" title={clip.file.name}><span className="private-note-clip-name">{clip.file.name}</span><span aria-hidden="true">·</span><span>{clip.durationSeconds === null ? 'Duration pending' : `${Math.round(clip.durationSeconds)}s`} · {Math.round(clip.file.size / 1024)} KiB</span></small><div className="private-note-clip-actions"><button type="button" className="secondary-button" onClick={() => removePendingClip(clip.id)}>{pendingClips.length === 1 ? 'Discard audio' : `Discard clip ${index + 1}`}</button></div></div>)}</div>}
+        <div className="private-note-audio-controls private-note-add-audio"><h3><Phrase source={"Add audio clips"} /></h3>{!online && <p role="status"><Phrase source={"Offline: microphone recordings will be stored only in this browser. Text and Customer details are not saved with device-only audio."} /></p>}<label><Phrase source={"Upload audio clips"} /><input ref={audioInputRef} aria-label={phrase('Upload private note audio')} type="file" multiple accept="audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/webm,.webm,.weba" disabled={!canAddAudio} onChange={event => addPendingFiles(Array.from(event.target.files ?? []), event.currentTarget)} /></label>
+          <div className="record-actions"><button type="button" onClick={() => void startRecording()} disabled={!canAddAudio}><Phrase source={"Start recording"} /></button>{recording && <button type="button" onClick={stopRecording}><Phrase source={"Stop recording"} /></button>}{recording && <div className="recording-status" role="status" aria-label={`Recording, ${recordingSeconds} seconds elapsed`}><span className="recording-led" aria-hidden="true" /><strong><Phrase source={"Recording"} /></strong><span>{formatRecordingTime(recordingSeconds)} / 10:00</span><span className="recording-level-meter" aria-hidden="true">{Array.from({ length: RECORDING_BAR_COUNT }, (_, index) => <span className="recording-level-bar" key={index} ref={bar => { meterBars.current[index] = bar }} />)}</span></div>}</div>
+      {deviceAudioMessage && formOpen && <p role="status" className="feedback">{deviceAudioMessage}</p>}{pendingClips.length > 0 && <div className="private-note-pending-clips"><div className="private-note-pending-heading"><h4>{t('notes.pendingAudioClips', { count: formatNumber(pendingClips.length) })}</h4><p><Phrase source={"These clips will be added when you save the note."} /></p></div>{pendingClips.map((clip, index) => { const clipNumber = formatNumber(index + 1); return <div className="private-note-clip pending-audio-clip" key={clip.id}><audio controls src={clip.objectUrl} aria-label={pendingClips.length === 1 ? t('notes.audio.previewLabel') : t('notes.audio.previewClipLabel', { index: clipNumber })} /><small className="private-note-clip-meta" title={clip.file.name}><span className="private-note-clip-name">{clip.file.name}</span><span aria-hidden="true">·</span><span>{clip.durationSeconds === null ? t('notes.durationPending') : `${formatNumber(Math.round(clip.durationSeconds))} s`} · {formatNumber(Math.round(clip.file.size / 1024))} KiB</span></small><div className="private-note-clip-actions"><button type="button" className="secondary-button" onClick={() => removePendingClip(clip.id)}>{pendingClips.length === 1 ? t('notes.audio.discard') : t('notes.audio.discardClip', { index: clipNumber })}</button></div></div>})}</div>}
         </div>
       </fieldset>{formError && <p role="alert" className="feedback error-feedback">{formError}</p>}</form>
-      {concurrencyConflict && concurrencyPopupOpen && <div role="alert" aria-live="assertive" className="feedback error-feedback private-note-concurrency-popup"><h3>This note has changed</h3><p>This note was updated in another tab or session after you opened it. Your changes haven't been saved.</p><p>Your draft is still open. Reloading the latest version will discard pending changes.</p><div className="private-note-concurrency-actions"><button type="button" onClick={requestLatestReload} disabled={mutation}>Reload latest version</button><button type="button" className="secondary-button" onClick={() => { setConcurrencyPopupOpen(false); closeForm() }} disabled={mutation}>Cancel</button></div></div>}
+      {concurrencyConflict && concurrencyPopupOpen && <div role="alert" aria-live="assertive" className="feedback error-feedback private-note-concurrency-popup"><h3><Phrase source={"This note has changed"} /></h3><p>{t('notes.updatedElsewhere')}</p><p><Phrase source={"Your draft is still open. Reloading the latest version will discard pending changes."} /></p><div className="private-note-concurrency-actions"><button type="button" onClick={requestLatestReload} disabled={mutation}><Phrase source={"Reload latest version"} /></button><button type="button" className="secondary-button" onClick={() => { setConcurrencyPopupOpen(false); closeForm() }} disabled={mutation}><Phrase source={"Cancel"} /></button></div></div>}
     </EntityFormDialog>
-    <EntityFormDialog open={downloadTarget !== null} size="sm" className="audio-download-dialog" title="Download audio" description={downloadTarget ? `Original format: ${downloadTarget.clip.contentType}` : undefined} isSubmitting={downloadLoading} returnFocus={downloadTrigger.current} onRequestClose={closeDownload}>{downloadTarget && <div className="audio-download-options"><p>{downloadTarget.clip.originalFileName}</p><button type="button" onClick={() => void downloadAudio('original')} disabled={downloadLoading}>Original audio</button><p>Download the original recording without conversion.</p><button type="button" onClick={() => void downloadAudio('mp3')} disabled={downloadLoading}>{downloadLoading ? 'Converting to MP3…' : 'MP3'}</button><p>Download a converted MP3 for wider compatibility.</p>{downloadError && <p role="alert" className="feedback error-feedback">{downloadError}</p>}<div className="record-actions"><button type="button" className="secondary-button" onClick={closeDownload} disabled={downloadLoading}>Cancel</button></div></div>}</EntityFormDialog>
-    {deleteTarget && <ConfirmationDialog title="Delete private note?" description="This permanently deletes the private note." confirmLabel="Delete note" confirmClassName="danger-action" error={deleteError} isSubmitting={mutation} onCancel={() => { if (!mutation) setDeleteTarget(null) }} onConfirm={() => void remove()} />}
-    {deviceAudioDeleteTarget && <ConfirmationDialog title="Delete device-only recording?" description="This permanently removes the audio from this browser. It does not delete any Private Note already saved on the server." confirmLabel="Delete from device" confirmClassName="danger-action" onCancel={() => setDeviceAudioDeleteTarget(null)} onConfirm={() => void confirmDeleteDeviceAudio()} />}
-    {discardOpen && <ConfirmationDialog title="Discard unsaved private note changes?" description="Finish editing the private note to continue." confirmLabel="Discard changes" onCancel={() => setDiscardOpen(false)} onConfirm={() => { setDiscardOpen(false); finishCloseForm(formMode === 'edit') }} />}
+    <EntityFormDialog open={downloadTarget !== null} size="sm" className="audio-download-dialog" title={phrase('Download audio')} description={downloadTarget ? t('notes.originalFormat', { format: downloadTarget.clip.contentType }) : undefined} isSubmitting={downloadLoading} returnFocus={downloadTrigger.current} onRequestClose={closeDownload}>{downloadTarget && <div className="audio-download-options"><p>{downloadTarget.clip.originalFileName}</p><button type="button" onClick={() => void downloadAudio('original')} disabled={downloadLoading}><Phrase source={"Original audio"} /></button><p><Phrase source={"Download the original recording without conversion."} /></p><button type="button" onClick={() => void downloadAudio('mp3')} disabled={downloadLoading}>{downloadLoading ? t('notes.convertingMp3') : 'MP3'}</button><p><Phrase source={"Download a converted MP3 for wider compatibility."} /></p>{downloadError && <p role="alert" className="feedback error-feedback">{downloadError}</p>}<div className="record-actions"><button type="button" className="secondary-button" onClick={closeDownload} disabled={downloadLoading}><Phrase source={"Cancel"} /></button></div></div>}</EntityFormDialog>
+    {deleteTarget && <ConfirmationDialog title={t('notes.deletePrivateNoteQuestion')} description={t('notes.privateNoteDeletedDescription')} confirmLabel={phrase('Delete note')} confirmClassName="danger-action" error={deleteError} isSubmitting={mutation} onCancel={() => { if (!mutation) setDeleteTarget(null) }} onConfirm={() => void remove()} />}
+    {deviceAudioDeleteTarget && <ConfirmationDialog title={t('notes.deleteDeviceRecordingQuestion')} description={t('notes.deviceRecordingDeletedDescription')} confirmLabel={t('notes.deleteFromDevice')} confirmClassName="danger-action" onCancel={() => setDeviceAudioDeleteTarget(null)} onConfirm={() => void confirmDeleteDeviceAudio()} />}
+    {discardOpen && <ConfirmationDialog title={t('notes.discardUnsavedQuestion')} description={t('navigation.privateNoteDiscardDescription')} confirmLabel={t('common.discardChanges')} onCancel={() => setDiscardOpen(false)} onConfirm={() => { setDiscardOpen(false); finishCloseForm(formMode === 'edit') }} />}
   </section>
 }

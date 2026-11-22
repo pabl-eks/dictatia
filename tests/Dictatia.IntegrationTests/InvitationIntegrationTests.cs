@@ -20,6 +20,51 @@ namespace Dictatia.IntegrationTests;
 public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres) : IClassFixture<IdentityPostgresFixture>
 {
     [Fact]
+    public async Task Invitation_recipient_language_is_inherited_from_admin_and_new_user_and_localizes_email()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+
+        var languageResponse = await PutWithHeadersAsync(admin, "/api/v1/auth/preferred-language", await GetCsrfAsync(admin),
+            new { preferredLanguage = "es-ES" });
+        Assert.Equal(HttpStatusCode.NoContent, languageResponse.StatusCode);
+        using (var restoredSession = factory.CreateClient())
+        {
+            await LoginAsync(restoredSession);
+            Assert.Equal("es-ES", (await restoredSession.GetFromJsonAsync<AuthenticatedUserResponse>("/api/v1/auth/me"))?.PreferredLanguage);
+        }
+
+        var invitationResponse = await PostWithHeadersAsync(admin, "/api/v1/admin/invitations", await GetCsrfAsync(admin),
+            new CreateInvitationRequest("miembro@example.com"), ("Idempotency-Key", "invite-key-spanish-1234"));
+        Assert.Equal(HttpStatusCode.Created, invitationResponse.StatusCode);
+        var invitation = await invitationResponse.Content.ReadFromJsonAsync<InvitationSummaryResponse>();
+        Assert.Equal("es-ES", invitation?.PreferredLanguage);
+        var sender = factory.Services.GetRequiredService<FakeEmailSender>();
+        Assert.Contains("invitado a unirte a Dictatia", sender.InvitationMessages.Single().TextBody, StringComparison.OrdinalIgnoreCase);
+
+        using var member = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.Accepted, (await PostAsync(member, "/api/v1/auth/invitations/otp/request", await GetCsrfAsync(member),
+            new InvitationOtpRequest("miembro@example.com"))).StatusCode);
+        var otpMessage = sender.OtpMessages.Single();
+        Assert.Contains("código de verificación", otpMessage.TextBody, StringComparison.OrdinalIgnoreCase);
+        var code = Regex.Match(otpMessage.TextBody, "código de verificación (\\d{6})", RegexOptions.IgnoreCase).Groups[1].Value;
+        Assert.Matches("^[0-9]{6}$", code);
+
+        var registration = await PostAsync(member, "/api/v1/auth/invitations/accept", await GetCsrfAsync(member),
+            new InvitationRegistrationRequest("miembro@example.com", code, "Usuario Miembro", "Password123!"));
+        Assert.Equal(HttpStatusCode.Created, registration.StatusCode);
+        Assert.Equal("es-ES", (await registration.Content.ReadFromJsonAsync<AuthenticatedUserResponse>())?.PreferredLanguage);
+
+        var explicitEnglish = await PostWithHeadersAsync(admin, "/api/v1/admin/invitations", await GetCsrfAsync(admin),
+            new CreateInvitationRequest("english@example.com", "en"), ("Idempotency-Key", "invite-key-english-1234"));
+        Assert.Equal(HttpStatusCode.Created, explicitEnglish.StatusCode);
+        Assert.Equal("en", (await explicitEnglish.Content.ReadFromJsonAsync<InvitationSummaryResponse>())?.PreferredLanguage);
+        Assert.Contains("You have been invited to join Dictatia", sender.InvitationMessages.Last().TextBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Admin_can_invite_member_and_member_can_register_with_email_otp()
     {
         await postgres.ResetAsync();
@@ -714,6 +759,13 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
         return await client.SendAsync(request);
     }
 
+    private static async Task<HttpResponseMessage> PutWithHeadersAsync(HttpClient client, string path, string csrf, object body)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Put, path) { Content = JsonContent.Create(body) };
+        request.Headers.Add("X-CSRF-TOKEN", csrf);
+        return await client.SendAsync(request);
+    }
+
     private static async Task<HttpResponseMessage> PatchAsync(HttpClient client, string path, string csrf, object body)
     {
         using var request = new HttpRequestMessage(HttpMethod.Patch, path) { Content = JsonContent.Create(body) };
@@ -722,21 +774,21 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
     }
 
     private sealed record BootstrapRequest(string Email, string DisplayName, string Password);
-    private sealed record CreateInvitationRequest(string Email);
+    private sealed record CreateInvitationRequest(string Email, string? PreferredLanguage = null);
     private sealed record InvitationOtpRequest(string Email);
     private sealed record InvitationRegistrationRequest(string Email, string Code, string DisplayName, string Password);
     private sealed record LoginRequest(string Email, string Password);
     private sealed record CsrfTokenResponse(string Token);
-    private sealed record AuthenticatedUserResponse(Guid Id, string Email, string DisplayName, string Role);
+    private sealed record AuthenticatedUserResponse(Guid Id, string Email, string DisplayName, string Role, string? PreferredLanguage = null);
     private sealed record UpdateUserStatusRequest(bool IsActive);
 }
 
 public sealed class FakeEmailSender : IEmailSender
 {
     public ConcurrentQueue<EmailMessage> Messages { get; } = new();
-    public IEnumerable<EmailMessage> InvitationMessages => Messages.Where(message => message.Subject == "You have been invited to join Dictatia");
-    public IEnumerable<EmailMessage> OtpMessages => Messages.Where(message => message.Subject == "Dictatia verification code");
-    public IEnumerable<EmailMessage> PasswordRecoveryMessages => Messages.Where(message => message.Subject == "Dictatia password recovery code");
+    public IEnumerable<EmailMessage> InvitationMessages => Messages.Where(message => message.Subject is "You have been invited to join Dictatia" or "Te han invitado a unirte a Dictatia");
+    public IEnumerable<EmailMessage> OtpMessages => Messages.Where(message => message.Subject is "Dictatia verification code" or "Código de verificación de Dictatia");
+    public IEnumerable<EmailMessage> PasswordRecoveryMessages => Messages.Where(message => message.Subject is "Dictatia password recovery code" or "Código de recuperación de contraseña de Dictatia");
     public bool FailDelivery { get; set; }
     public bool TimeoutDelivery { get; set; }
     public bool BlockDelivery { get; set; }

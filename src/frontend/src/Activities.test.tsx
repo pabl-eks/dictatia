@@ -209,3 +209,189 @@ describe('ActivityTimelinePage reference labels', () => {
     expect(document.body).not.toHaveTextContent(contactId)
   })
 })
+
+describe('Activity deletion dependency check', () => {
+  const activity = {
+    id: activityId,
+    customerId,
+    title: 'Activity with linked commitment',
+    type: 'VISIT',
+    status: 'PLANNED',
+    startsAtUtc: '2099-01-02T10:00:00Z',
+    endsAtUtc: null,
+    location: null,
+    notes: null,
+    summary: null,
+    responsibleUserId: null,
+    responsibleUserDisplayName: null,
+    contactIds: [],
+    createdAtUtc: '2026-01-01T00:00:00Z',
+    updatedAtUtc: '2026-01-01T00:00:00Z',
+    createdByUserId: null,
+    createdByIntegrationId: null,
+    updatedByUserId: null,
+    updatedByIntegrationId: null,
+  }
+
+  function mockActivityRequests(commitmentsResponse: () => Promise<Response>) {
+    const requests: Array<{ path: string; method: string }> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      requests.push({ path, method: init?.method ?? 'GET' })
+      if (path === `/api/v1/customers/${customerId}/activities/${activityId}`) return new Response(JSON.stringify(activity), { status: 200, headers: { ETag: '"activity-v1"' } })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups')) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
+      if (path.startsWith('/api/v1/activities?')) {
+        const section = new URL(`http://localhost${path}`).searchParams.get('section')
+        return new Response(JSON.stringify({ items: section === 'upcoming' ? [activity] : [], nextCursor: null, timelineReference: 'timeline-1', hasMore: false }), { status: 200 })
+      }
+      if (path.startsWith('/api/v1/users/active?')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (path.startsWith('/api/v1/commitments?')) {
+        const query = new URL(`http://localhost${path}`).searchParams
+        if (query.get('pageSize') === '1') return commitmentsResponse()
+        return new Response(JSON.stringify({ items: [], page: 1, pageSize: 10, total: 0 }), { status: 200 })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    return requests
+  }
+
+  async function openDeleteDialog() {
+    render(<ActivityTimelinePage scope="global" currentUserId="member" directActivity={{ customerId, activityId }} readProblem={async response => `Request failed (${response.status}).`} onEditingChange={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete activity' }))
+    return await screen.findByRole('dialog', { name: 'Delete activity?' })
+  }
+
+  it('blocks deletion and explains that linked commitments must be removed first', async () => {
+    const requests = mockActivityRequests(async () => new Response(JSON.stringify({ items: [{ id: 'commitment-1' }], page: 1, pageSize: 1, total: 1 }), { status: 200 }))
+    const dialog = await openDeleteDialog()
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('This activity still has associated commitments. Remove them before deleting the activity.')
+    expect(within(dialog).getByText(/remove its associated commitments/i)).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Delete activity' })).toBeDisabled()
+    expect(requests.some(request => request.method === 'DELETE')).toBe(false)
+    const check = requests.find(request => request.path.startsWith('/api/v1/commitments?') && new URL(`http://localhost${request.path}`).searchParams.get('pageSize') === '1')
+    expect(check).toBeDefined()
+    expect(new URL(`http://localhost${check!.path}`).searchParams.get('activityId')).toBe(activityId)
+  })
+
+  it('keeps confirmation disabled until the dependency check proves there are none', async () => {
+    let resolveCheck!: (response: Response) => void
+    mockActivityRequests(() => new Promise<Response>(resolve => { resolveCheck = resolve }))
+    const dialog = await openDeleteDialog()
+    const confirm = within(dialog).getByRole('button', { name: /Checking associated commitments|Delete activity/ })
+
+    expect(confirm).toBeDisabled()
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Checking associated commitments')
+    resolveCheck(new Response(JSON.stringify({ items: [], page: 1, pageSize: 1, total: 0 }), { status: 200 }))
+    await waitFor(() => expect(confirm).toBeEnabled())
+  })
+
+  it('keeps deletion blocked when associated commitments cannot be checked', async () => {
+    mockActivityRequests(async () => new Response(null, { status: 503 }))
+    const dialog = await openDeleteDialog()
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Request failed (503).')
+    expect(within(dialog).getByRole('button', { name: 'Delete activity' })).toBeDisabled()
+  })
+})
+
+describe('Commitment deletion from an Activity', () => {
+  const activity = {
+    id: activityId,
+    customerId,
+    title: 'Activity with cancelled commitment',
+    type: 'VISIT',
+    status: 'COMPLETED',
+    startsAtUtc: '2026-11-07T10:00:00Z',
+    endsAtUtc: '2026-11-07T11:00:00Z',
+    location: null,
+    notes: null,
+    summary: null,
+    responsibleUserId: null,
+    responsibleUserDisplayName: null,
+    contactIds: [],
+    createdAtUtc: '2026-11-07T11:00:00Z',
+    updatedAtUtc: '2026-11-07T11:00:00Z',
+    createdByUserId: null,
+    createdByIntegrationId: null,
+    updatedByUserId: null,
+    updatedByIntegrationId: null,
+  }
+  const commitment = {
+    id: '00000000-0000-0000-0000-000000000914',
+    description: 'Cancelled follow-up that can be removed',
+    category: 'FOLLOW_UP',
+    status: 'CANCELLED',
+    assignedUserId: 'admin',
+    assignedUserDisplayName: 'Administrator',
+    dueDate: '2026-11-20',
+    activityId,
+    customerId,
+    createdAtUtc: '2026-11-07T11:00:00Z',
+    updatedAtUtc: '2026-11-08T11:00:00Z',
+    createdByUserId: 'admin',
+    createdByIntegrationId: null,
+    updatedByUserId: 'admin',
+    updatedByIntegrationId: null,
+  }
+
+  function mockRequests(refreshCommitments?: () => Promise<Response>) {
+    const requests: Array<{ path: string; method: string; headers?: Headers }> = []
+    let commitmentListLoads = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      const method = init?.method ?? 'GET'
+      requests.push({ path, method, headers: new Headers(init?.headers) })
+      if (path === `/api/v1/customers/${customerId}/activities/${activityId}`) return new Response(JSON.stringify(activity), { status: 200, headers: { ETag: '"activity-v1"' } })
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups')) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
+      if (path.startsWith('/api/v1/activities?')) {
+        const section = new URL(`http://localhost${path}`).searchParams.get('section')
+        return new Response(JSON.stringify({ items: section === 'history' ? [activity] : [], nextCursor: null, timelineReference: 'timeline-1', hasMore: false }), { status: 200 })
+      }
+      if (path.startsWith('/api/v1/users/active?')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (path.startsWith('/api/v1/commitments?')) {
+        commitmentListLoads += 1
+        if (commitmentListLoads > 1 && refreshCommitments) return refreshCommitments()
+        const items = commitmentListLoads === 1 ? [commitment] : []
+        return new Response(JSON.stringify({ items, page: 1, pageSize: 10, total: items.length }), { status: 200 })
+      }
+      if (path === `/api/v1/commitments/${commitment.id}` && method === 'GET') return new Response(JSON.stringify(commitment), { status: 200, headers: { ETag: '"commitment-v1"' } })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-token' }), { status: 200 })
+      if (path === `/api/v1/commitments/${commitment.id}` && method === 'DELETE') return new Response(null, { status: 204 })
+      throw new Error(`Unexpected request: ${method} ${path}`)
+    })
+    return requests
+  }
+
+  async function expandActivity() {
+    expect(await screen.findByText(commitment.description)).toBeInTheDocument()
+  }
+
+  it('lets an Admin delete a cancelled commitment in the Activity details', async () => {
+    let completeRefresh!: (response: Response) => void
+    const requests = mockRequests(() => new Promise<Response>(resolve => { completeRefresh = resolve }))
+    render(<ActivityTimelinePage scope="global" currentUserId="admin" role="ADMIN" directActivity={{ customerId, activityId }} readProblem={async response => `Request failed (${response.status}).`} onEditingChange={vi.fn()} />)
+    await expandActivity()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete commitment' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Delete commitment?' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete commitment' }))
+
+    await waitFor(() => expect(requests.some(request => request.method === 'DELETE' && request.path === `/api/v1/commitments/${commitment.id}`)).toBe(true))
+    expect(requests.find(request => request.method === 'DELETE')?.headers?.get('If-Match')).toBe('"commitment-v1"')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete commitment?' })).not.toBeInTheDocument())
+    expect(screen.queryByText(commitment.description)).not.toBeInTheDocument()
+    completeRefresh(new Response(JSON.stringify({ items: [], page: 1, pageSize: 10, total: 0 }), { status: 200 }))
+    await waitFor(() => expect(screen.queryByText(commitment.description)).not.toBeInTheDocument())
+  })
+
+  it('does not expose commitment deletion to a Member', async () => {
+    mockRequests()
+    render(<ActivityTimelinePage scope="global" currentUserId="member" role="MEMBER" directActivity={{ customerId, activityId }} readProblem={async response => `Request failed (${response.status}).`} onEditingChange={vi.fn()} />)
+    await expandActivity()
+
+    expect(screen.queryByRole('button', { name: 'Delete commitment' })).not.toBeInTheDocument()
+  })
+})

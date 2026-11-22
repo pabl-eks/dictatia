@@ -18,13 +18,15 @@ public sealed class InvitationService(
     public async Task<InvitationCommandResult> CreateAsync(
         Guid adminUserId,
         string email,
+        string? preferredLanguage,
         string idempotencyKey,
         string remoteIp,
         CancellationToken cancellationToken)
     {
         var emailAddress = email.Trim();
         var normalizedEmail = userManager.NormalizeEmail(emailAddress)!;
-        var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalizedEmail)));
+        var fingerprintPayload = preferredLanguage is null ? normalizedEmail : $"{normalizedEmail}\n{preferredLanguage}";
+        var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprintPayload)));
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         await LockEmailAsync(normalizedEmail, cancellationToken);
@@ -83,7 +85,11 @@ public sealed class InvitationService(
             now,
             now.AddDays(invitationOptions.Value.LifetimeDays),
             idempotencyKey,
-            fingerprint);
+            fingerprint,
+            preferredLanguage ?? await db.Users
+                .Where(user => user.Id == adminUserId)
+                .Select(user => user.PreferredLanguage)
+                .SingleOrDefaultAsync(cancellationToken));
         db.Invitations.Add(invitation);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -184,6 +190,7 @@ public sealed record InvitationListResponseModel(
 public sealed record InvitationSummaryModel(
     Guid Id,
     string Email,
+    string PreferredLanguage,
     string Status,
     DateTime CreatedAtUtc,
     DateTime ExpiresAtUtc,
@@ -217,6 +224,7 @@ public sealed record InvitationSummaryModel(
         return new(
             invitation.Id,
             invitation.EmailAddress,
+            SupportedLanguage.OrEnglish(invitation.PreferredLanguage),
             status,
             invitation.CreatedAtUtc,
             invitation.ExpiresAtUtc,

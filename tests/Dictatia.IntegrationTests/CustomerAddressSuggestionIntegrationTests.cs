@@ -22,7 +22,7 @@ public sealed class CustomerAddressSuggestionIntegrationTests(IdentityPostgresFi
         await postgres.ResetAsync();
         using var handler = new RecordingGeoapifyHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
         {
-            Content = new StringContent("""{"results":[{"formatted":"Calle de Alcalá 1, 28014 Madrid, Spain","address_line1":"Calle de Alcalá 1","address_line2":"Madrid","postcode":"28014","city":"Madrid","state":"Madrid","country_code":"es","lat":40.4168005,"lon":-3.7037995}]}""", Encoding.UTF8, "application/json")
+            Content = new StringContent("""{"results":[{"formatted":"Calle de Alcala 1, 28014 Getafe, Community of Madrid, Spain","address_line1":"Calle de Alcala 1","address_line2":"28014 Getafe, Community of Madrid, Spain","postcode":"28014","city":"Getafe","state":"Community of Madrid","country":"Spain","country_code":"es","lat":40.4168005,"lon":-3.7037995},{"formatted":"Calle de Alcala 1, Floor 2, 28014 Getafe, Community of Madrid, Spain","address_line1":"Calle de Alcala 1","address_line2":"Floor 2, 28014 Getafe, Community of Madrid, Spain","postcode":"28014","city":"Getafe","state":"Community of Madrid","country":"Spain","country_code":"es","lat":40.417,"lon":-3.704}]}""", Encoding.UTF8, "application/json")
         });
         using var factory = CreateFactory(handler);
         using var admin = factory.CreateClient();
@@ -48,11 +48,15 @@ public sealed class CustomerAddressSuggestionIntegrationTests(IdentityPostgresFi
         Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
 
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        var candidate = Assert.Single(json.RootElement.GetProperty("items").EnumerateArray());
-        Assert.Equal("Calle de Alcalá 1", candidate.GetProperty("addressLine1").GetString());
-        Assert.Equal("Madrid", candidate.GetProperty("locality").GetString());
+        var candidates = json.RootElement.GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(2, candidates.Length);
+        var candidate = candidates[0];
+        Assert.Equal("Calle de Alcala 1", candidate.GetProperty("addressLine1").GetString());
+        Assert.Null(candidate.GetProperty("addressLine2").GetString());
+        Assert.Equal("Getafe", candidate.GetProperty("locality").GetString());
         Assert.Equal("ES", candidate.GetProperty("countryCode").GetString());
         Assert.Equal(40.416801m, candidate.GetProperty("coordinates").GetProperty("latitude").GetDecimal());
+        Assert.Equal("Floor 2", candidates[1].GetProperty("addressLine2").GetString());
         var responseText = await response.Content.ReadAsStringAsync();
         Assert.DoesNotContain("fictional-geoapify-key", responseText, StringComparison.Ordinal);
 

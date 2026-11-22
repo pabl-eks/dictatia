@@ -1,4 +1,5 @@
 import { KeyboardEvent, ReactNode, useEffect, useId, useRef } from 'react'
+import { useLocalization } from './localization'
 
 type EntityFormDialogProps = {
   open: boolean
@@ -34,6 +35,7 @@ export function EntityFormDialog({
   footer,
   onRequestClose,
 }: EntityFormDialogProps) {
+  const { phrase } = useLocalization()
   const dialogRef = useRef<HTMLDivElement>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const onRequestCloseRef = useRef(onRequestClose)
@@ -117,7 +119,7 @@ export function EntityFormDialog({
           <h2 id={titleId}>{title}</h2>
           {description && <p id={descriptionId}>{description}</p>}
         </div>
-        <button type="button" className="entity-form-dialog-close" aria-label="Close form" disabled={isSubmitting} onClick={onRequestClose}>×</button>
+        <button type="button" className="entity-form-dialog-close" aria-label={phrase('Close form')} disabled={isSubmitting} onClick={onRequestClose}>×</button>
       </header>
       <div className="entity-form-dialog-body">{children}</div>
       {footer && <footer className="entity-form-dialog-footer">{footer}</footer>}

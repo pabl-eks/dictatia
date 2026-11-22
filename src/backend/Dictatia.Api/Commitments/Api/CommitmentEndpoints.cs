@@ -6,6 +6,7 @@ using Dictatia.Api.Commitments.Domain;
 using Dictatia.Api.Customers.Application;
 using Dictatia.Api.Customers.Api;
 using Dictatia.Api.Identity.Application;
+using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Identity.Infrastructure.Security;
 using Dictatia.Api.Infrastructure;
 using Microsoft.AspNetCore.Antiforgery;
@@ -48,6 +49,11 @@ public static class CommitmentEndpoints
             .ProducesProblem(StatusCodes.Status413PayloadTooLarge).ProducesProblem(StatusCodes.Status415UnsupportedMediaType)
             .ProducesProblem(StatusCodes.Status422UnprocessableEntity).ProducesProblem(StatusCodes.Status428PreconditionRequired)
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
+        commitments.MapDelete("{commitmentId:guid}", Delete).WithName("deleteCommitment")
+            .Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict).ProducesProblem(StatusCodes.Status412PreconditionFailed)
+            .ProducesProblem(StatusCodes.Status428PreconditionRequired).ProducesProblem(StatusCodes.Status429TooManyRequests);
         return endpoints;
     }
 
@@ -135,6 +141,18 @@ public static class CommitmentEndpoints
         return Results.Json(ToResponse(commitment, labels.GetValueOrDefault(commitment.AssignedUserId)), JsonOptions);
     }
 
+    private static async Task<IResult> Delete(Guid commitmentId, HttpContext context, IAntiforgery antiforgery,
+        AuthenticationService authentication, CommitmentService service, CancellationToken cancellationToken)
+    {
+        if (await AuthorizeAdminCookieAsync(context, authentication, cancellationToken) is null) return Results.Empty;
+        if (!await ValidateCsrfAsync(context, antiforgery)) return Results.Empty;
+        var result = await service.DeleteAsync(commitmentId, context.Request.Headers.IfMatch.ToString(), cancellationToken);
+        if (result.ConflictCode == "not_found")
+            return await Problem(context, StatusCodes.Status404NotFound, "Not Found", result.ConflictCode);
+        if (result.ConflictCode is not null) return await HandleConflict(context, result.ConflictCode);
+        return Results.NoContent();
+    }
+
     private static async Task<CustomerActor?> AuthorizeAsync(HttpContext context, AuthenticationService authentication,
         bool write, CancellationToken cancellationToken)
     {
@@ -153,6 +171,31 @@ public static class CommitmentEndpoints
             await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
             return null;
         }
+        return new CustomerActor("user", identity.User.Id, identity.User.Id, null);
+    }
+
+    private static async Task<CustomerActor?> AuthorizeAdminCookieAsync(HttpContext context,
+        AuthenticationService authentication, CancellationToken cancellationToken)
+    {
+        if (context.User.IsIntegrationPrincipal())
+        {
+            await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status403Forbidden, "Forbidden", "forbidden");
+            return null;
+        }
+
+        var identity = await authentication.GetActiveIdentityAsync(context.User, cancellationToken);
+        if (identity is null)
+        {
+            await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
+            return null;
+        }
+
+        if (identity.Role != WorkspaceRole.ADMIN)
+        {
+            await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status403Forbidden, "Forbidden", "forbidden");
+            return null;
+        }
+
         return new CustomerActor("user", identity.User.Id, identity.User.Id, null);
     }
 
@@ -223,7 +266,7 @@ public static class CommitmentEndpoints
 
     private static async Task<IResult> HandleConflict(HttpContext context, string code) => code switch
     {
-        "commitment_reference_not_found" => await Problem(context, StatusCodes.Status404NotFound, "Not Found", code),
+        "not_found" or "commitment_reference_not_found" => await Problem(context, StatusCodes.Status404NotFound, "Not Found", code),
         "precondition_required" => await Problem(context, StatusCodes.Status428PreconditionRequired, "Precondition Required", code),
         "precondition_failed" => await Problem(context, StatusCodes.Status412PreconditionFailed, "Precondition Failed", code),
         _ => await Problem(context, StatusCodes.Status409Conflict, "Commitment Conflict", code)

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import './MapWorkspace.css'
+import { useLocalization } from './localization'
 
 export type CoordinatePair = { latitude: number; longitude: number }
 
@@ -16,6 +17,7 @@ type CoordinateEditorProps = {
 
 /** Numeric coordinates always work; optional Leaflet point selection is only an editing aid. */
 export function CoordinateEditor({ value, onChange, onValidityChange, tileLayerUrl = null, tileAttribution = null, idPrefix = 'coordinates' }: CoordinateEditorProps) {
+  const { t, phrase } = useLocalization()
   const [latitude, setLatitude] = useState(value ? String(value.latitude) : '')
   const [longitude, setLongitude] = useState(value ? String(value.longitude) : '')
   const [validationMessage, setValidationMessage] = useState<string | null>(null)
@@ -92,35 +94,35 @@ export function CoordinateEditor({ value, onChange, onValidityChange, tileLayerU
       onChange(parsed)
     } else {
       onValidityChangeRef.current?.(false)
-      setValidationMessage('Enter both coordinates within WGS84 ranges, or clear both values.')
+      setValidationMessage(t('error.coordinatesInvalid'))
     }
   }
 
   return <fieldset className="coordinate-editor" aria-describedby={`${idPrefix}-help`}>
-    <legend>Location coordinates (optional)</legend>
-    <p id={`${idPrefix}-help`} className="coordinate-editor-help">Coordinates are stored separately from the address text. Values are saved only with the containing record.</p>
+    <legend>{phrase('Location coordinates (optional)')}</legend>
+    <p id={`${idPrefix}-help`} className="coordinate-editor-help">{phrase('Coordinates are stored separately from the address text. Values are saved only with the containing record.')}</p>
     <div className="coordinate-editor-fields">
-      <label htmlFor={`${idPrefix}-latitude`}>Latitude
+      <label htmlFor={`${idPrefix}-latitude`}>{phrase('Latitude')}
         <input id={`${idPrefix}-latitude`} type="number" min="-90" max="90" step="0.000001" inputMode="decimal" value={latitude}
           name="coordinatesLatitude" onChange={event => update(event.target.value, longitude)} aria-invalid={validationMessage ? true : undefined} />
       </label>
-      <label htmlFor={`${idPrefix}-longitude`}>Longitude
+      <label htmlFor={`${idPrefix}-longitude`}>{phrase('Longitude')}
         <input id={`${idPrefix}-longitude`} type="number" min="-180" max="180" step="0.000001" inputMode="decimal" value={longitude}
           name="coordinatesLongitude" onChange={event => update(latitude, event.target.value)} aria-invalid={validationMessage ? true : undefined} />
       </label>
     </div>
     {validationMessage && <p className="coordinate-editor-error" role="alert">{validationMessage}</p>}
     {tileLayerUrl ? <>
-      <div className="coordinate-editor-map" ref={mapHostRef} aria-label="Select a point on the map" />
-      <p className="coordinate-editor-help">Select a point on the map, or enter coordinates above.</p>
-      {tileFailure && <p role="status" className="coordinate-editor-help">Map tiles are unavailable. Coordinate fields remain available.</p>}
-    </> : <p role="status" className="coordinate-editor-help">Map tiles are disabled. Enter coordinates manually.</p>}
+      <div className="coordinate-editor-map" ref={mapHostRef} aria-label={phrase('Select a point on the map')} />
+      <p className="coordinate-editor-help">{phrase('Select a point on the map, or enter coordinates above.')}</p>
+      {tileFailure && <p role="status" className="coordinate-editor-help">{phrase('Map tiles are unavailable. Coordinate fields remain available.')}</p>}
+    </> : <p role="status" className="coordinate-editor-help">{phrase('Map tiles are disabled. Enter coordinates manually.')}</p>}
     {value && <button type="button" className="link-button coordinate-editor-clear" onClick={() => {
       setLatitude('')
       setLongitude('')
       setValidationMessage(null)
       onChange(null)
-    }}>Clear location</button>}
+    }}>{phrase('Clear location')}</button>}
   </fieldset>
 }
 

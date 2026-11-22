@@ -55,6 +55,15 @@ When Docker access fails due to sandbox restrictions (e.g. permission denied on 
 5. If escalation is unavailable, report the limitation and provide the exact command for manual execution.
 6. Never report integration tests as passed unless they were actually executed successfully.
 
+## Interface localization
+
+- The supported interface locales are English (en) and Castilian Spanish (es-ES). Do not accept arbitrary locale identifiers.
+- Put all user-facing interface and system copy in the typed frontend catalog; add the same key to both locales. Use localized messages for controls, accessibility names, statuses, loading/empty states, errors and confirmations. Do not render raw ProblemDetails titles, details or codes.
+- Preserve user-entered CRM content, transcripts, evidence, company/product names and AI-generated text in their source language. Do not translate API field names, stable enum values, identifiers or persisted data.
+- Format dates, times, numbers and country names with Intl for the selected locale while preserving API UTC values, local-date semantics and timezone behavior.
+- Use the ASP.NET resource catalogs for transactional emails. Invitation email locale follows the invitation recipient; recovery email locale follows the account preference.
+- Add tests for catalog parity, interpolation, initial browser preference, authenticated preference reconciliation, locale switching, representative screens, date/number formatting and localized email flows when changing localization.
+
 ### Documentation and precedence
 
 Keep `SPECS.md` synchronized with requirement changes, `ARCHITECTURE.md` with architectural changes, `README.md` with installation and public capability changes, and OpenAPI with contract changes. Avoid unnecessary edits.

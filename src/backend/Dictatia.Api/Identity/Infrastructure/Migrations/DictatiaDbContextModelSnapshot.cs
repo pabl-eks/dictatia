@@ -810,6 +810,10 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .HasMaxLength(320)
                         .HasColumnType("character varying(320)");
 
+                    b.Property<string>("PreferredLanguage")
+                        .HasMaxLength(5)
+                        .HasColumnType("character varying(5)");
+
                     b.Property<string>("PasswordHash")
                         .HasColumnType("text");
 
@@ -838,7 +842,10 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .IsUnique()
                         .HasDatabaseName("UserNameIndex");
 
-                    b.ToTable("Users", "dictatia");
+                    b.ToTable("Users", "dictatia", t =>
+                        {
+                            t.HasCheckConstraint("CK_Users_PreferredLanguage", "\"PreferredLanguage\" IS NULL OR \"PreferredLanguage\" IN ('en', 'es-ES')");
+                        });
                 });
 
             modelBuilder.Entity("Dictatia.Api.Identity.Domain.Instance", b =>
@@ -1058,6 +1065,10 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .HasMaxLength(320)
                         .HasColumnType("character varying(320)");
 
+                    b.Property<string>("PreferredLanguage")
+                        .HasMaxLength(5)
+                        .HasColumnType("character varying(5)");
+
                     b.Property<string>("RequestFingerprint")
                         .IsRequired()
                         .HasMaxLength(128)
@@ -1077,7 +1088,10 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .IsUnique()
                         .HasDatabaseName("UX_Invitations_Idempotency");
 
-                    b.ToTable("Invitations", "dictatia");
+                    b.ToTable("Invitations", "dictatia", t =>
+                        {
+                            t.HasCheckConstraint("CK_Invitations_PreferredLanguage", "\"PreferredLanguage\" IS NULL OR \"PreferredLanguage\" IN ('en', 'es-ES')");
+                        });
                 });
 
             modelBuilder.Entity("Dictatia.Api.Identity.Domain.Membership", b =>

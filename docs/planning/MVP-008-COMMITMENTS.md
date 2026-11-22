@@ -35,8 +35,11 @@ The approved increment includes:
   reconciliation.
 
 It excludes reminders, notifications, calendar synchronization, automatic or
-AI-created commitments, recurring work, private ownership, physical deletion,
-soft-delete semantics, a new workspace model and speculative infrastructure.
+AI-created commitments, recurring work, private ownership, soft-delete
+semantics, a new workspace model and speculative infrastructure. A user-approved
+post-acceptance correction adds Admin-only physical deletion of a Commitment in
+any status, with CSRF and a current ETag; Members and Bearer integrations remain
+unable to delete.
 
 The authoritative OpenAPI file contains the reviewed Commitments paths and
 schemas, and the generated runtime document exposes the same backend surface.
@@ -116,7 +119,7 @@ The independent integration permissions are `commitments.read` and
 |---|---:|---:|---:|---:|
 | List/get | Allow | Allow | Allow | Does not grant read |
 | Create/update/reassign/complete/cancel | Allow + CSRF | Allow + CSRF | Deny | Allow |
-| Physical delete | Not available | Not available | Not available | Not available |
+| Physical delete | Admin cookie only + CSRF + If-Match | Deny | Deny | Deny |
 
 Every cookie request revalidates active membership server-side. Invalid Bearer
 credentials never fall back to a cookie. Object authorization is applied to
@@ -273,8 +276,9 @@ navigation guard. Activity-context Commitments remain covered by Slice 2.
 ## 8. Acceptance criteria
 
 1. Active Admins and Members can create, list, retrieve and update shared
-   Commitments; no physical delete exists and a second Member sees the same
-   record.
+   Commitments; a second Member sees the same record. The later approved
+   correction permits only Admins to physically delete a Commitment in any
+   status with CSRF and a current ETag; Members and Bearer integrations are denied.
 2. Description/category/responsible-member validation enforces the approved
    bounds, trimming and requiredness; due dates are optional calendar dates.
 3. Creation defaults to OPEN; only OPEN -> COMPLETED/CANCELLED is allowed and

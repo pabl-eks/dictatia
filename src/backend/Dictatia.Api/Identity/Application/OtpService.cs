@@ -34,6 +34,7 @@ public sealed class OtpService(
         Guid? challengeId = null;
         string? code = null;
         DateTime? expiresAt = null;
+        string? preferredLanguage = null;
 
         await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
         {
@@ -53,6 +54,8 @@ public sealed class OtpService(
                 await transaction.CommitAsync(cancellationToken);
                 return OtpRequestResult.Accepted;
             }
+
+            preferredLanguage = invitation.PreferredLanguage;
 
             var latest = await db.OtpChallenges
                 .Where(challenge => challenge.InvitationId == invitation.Id)
@@ -83,7 +86,7 @@ public sealed class OtpService(
 
         try
         {
-            await emailSender.SendAsync(BuildMessage(email.Trim(), code!, expiresAt!.Value), cancellationToken);
+            await emailSender.SendAsync(BuildMessage(email.Trim(), code!, expiresAt!.Value, preferredLanguage), cancellationToken);
             await MarkSentAsync(challengeId!.Value, cancellationToken);
         }
         catch (OperationCanceledException)
@@ -175,7 +178,8 @@ public sealed class OtpService(
             Email = email.Trim(),
             DisplayName = displayName.Trim(),
             EmailConfirmed = true,
-            CreatedAtUtc = now
+            CreatedAtUtc = now,
+            PreferredLanguage = invitation.PreferredLanguage
         };
         var createResult = await userManager.CreateAsync(user, password);
         if (!createResult.Succeeded)
@@ -226,13 +230,15 @@ public sealed class OtpService(
             cancellationToken);
     }
 
-    private EmailMessage BuildMessage(string recipient, string code, DateTime expiresAtUtc)
+    private EmailMessage BuildMessage(string recipient, string code, DateTime expiresAtUtc, string? preferredLanguage)
     {
+        var language = SupportedLanguage.OrEnglish(preferredLanguage);
         var publicAppUrl = publicAppOptions.Value.PublicAppUrl;
-        var expiresText = expiresAtUtc.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'");
-        var text = $"Use verification code {code} at {publicAppUrl} to complete your Dictatia registration. The code expires at {expiresText}.";
-        var html = $"<p>Use verification code <strong>{WebUtility.HtmlEncode(code)}</strong> at <a href=\"{WebUtility.HtmlEncode(publicAppUrl)}\">Dictatia</a> to complete your registration.</p><p>The code expires at {WebUtility.HtmlEncode(expiresText)}.</p>";
-        return new EmailMessage(recipient, "Dictatia verification code", text, html);
+        var safeUrl = WebUtility.HtmlEncode(publicAppUrl);
+        var expiresText = IdentityEmailText.FormatUtcDateTime(expiresAtUtc, language);
+        var text = IdentityEmailText.Get("OtpText", language, code, publicAppUrl, expiresText);
+        var html = IdentityEmailText.Get("OtpHtml", language, WebUtility.HtmlEncode(code), safeUrl, WebUtility.HtmlEncode(expiresText));
+        return new EmailMessage(recipient, IdentityEmailText.Get("OtpSubject", language), text, html);
     }
 }
 

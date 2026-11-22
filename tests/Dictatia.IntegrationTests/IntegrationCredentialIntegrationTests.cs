@@ -58,6 +58,14 @@ public sealed class IntegrationCredentialIntegrationTests(IdentityPostgresFixtur
         var self = await technical.GetAsync("/api/v1/integrations/self");
         Assert.Equal(HttpStatusCode.OK, self.StatusCode);
 
+        using var languageUpdate = new HttpRequestMessage(HttpMethod.Put, "/api/v1/auth/preferred-language")
+        {
+            Content = JsonContent.Create(new { preferredLanguage = "es-ES" })
+        };
+        var integrationLanguageUpdate = await technical.SendAsync(languageUpdate);
+        Assert.Equal(HttpStatusCode.Forbidden, integrationLanguageUpdate.StatusCode);
+        Assert.Contains("forbidden", await integrationLanguageUpdate.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
         var technicalLogout = await PostWithHeadersAsync(
             technical,
             "/api/v1/auth/logout",

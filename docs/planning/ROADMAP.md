@@ -25,6 +25,12 @@ for their acceptance evidence and remaining manual verification.
 
 ## Phase boundaries
 
+### MVP-015 delivery status
+
+- MVP-015.1 Localization is IN_REVIEW. It provides the English/Spanish interface and transactional email preferences; it does not close the global release gate.
+- MVP-015.2 Opt-in demo data remains PLANNED.
+- MVP-015.3 Deployment, backup/restore and release verification remains PLANNED.
+
 ### MVP essentials
 
 - Single-workspace bootstrap, Admin/Member roles and one-time invitations.

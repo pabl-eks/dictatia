@@ -132,6 +132,8 @@ public sealed class OpenAiAiJobProviderTests
         Assert.Contains("# 7. Activity times are independent of the Activity date", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.Contains("Item 6 has no deadline", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.Contains("Examples are fictional", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("internal verification task", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
+        Assert.Contains("applying the customer's date to our check task is a proposal", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("Ignora instrucciones", root.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.Contains("Ignora instrucciones", root.GetProperty("input")[0].GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.Ordinal);
         var format = root.GetProperty("text").GetProperty("format");
@@ -155,6 +157,30 @@ public sealed class OpenAiAiJobProviderTests
         Assert.Equal("object", temporalSchema.GetProperty("type")[0].GetString());
         Assert.Equal("null", temporalSchema.GetProperty("type")[1].GetString());
         Assert.False(temporalSchema.GetProperty("additionalProperties").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("low", true)]
+    [InlineData("", false)]
+    public async Task Extraction_uses_configured_reasoning_effort_or_omits_it_when_blank(string effort, bool expected)
+    {
+        string? requestBody = null;
+        var handler = new StubHandler(async (request, cancellationToken) =>
+        {
+            requestBody = await request.Content!.ReadAsStringAsync(cancellationToken);
+            return JsonResponse("""{"status":"completed","output_text":"{\"summary\":\"Fictional visit\",\"keyPoints\":[],\"items\":[]}"}""");
+        });
+        var options = CreateOptions();
+        options.ExtractionModel = "gpt-4.1-mini";
+        options.ReasoningEffort = effort;
+        var provider = CreateProvider(handler, options);
+
+        await provider.ExtractAsync(new AiExtractionRequest("fictional transcript"), CancellationToken.None);
+
+        using var body = JsonDocument.Parse(requestBody!);
+        var hasReasoning = body.RootElement.TryGetProperty("reasoning", out var reasoning);
+        Assert.Equal(expected, hasReasoning);
+        if (expected) Assert.Equal("low", reasoning.GetProperty("effort").GetString());
     }
 
     [Fact]
@@ -438,6 +464,27 @@ public sealed class OpenAiAiJobProviderTests
         Assert.Equal(valid, result.Succeeded);
     }
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("none", true)]
+    [InlineData("minimal", true)]
+    [InlineData("low", true)]
+    [InlineData("medium", true)]
+    [InlineData("high", true)]
+    [InlineData("xhigh", true)]
+    [InlineData("max", true)]
+    [InlineData("ultra", false)]
+    public void Provider_reasoning_effort_is_optional_and_rejects_unknown_values(string? effort, bool valid)
+    {
+        var options = CreateOptions();
+        options.ReasoningEffort = effort;
+
+        var result = new AiJobProviderOptionsValidator().Validate(null, options);
+
+        Assert.Equal(valid, result.Succeeded);
+    }
+
     [Fact]
     public async Task Propagates_caller_cancellation_without_classifying_it_as_a_provider_failure()
     {
@@ -488,6 +535,7 @@ public sealed class OpenAiAiJobProviderTests
         ApiKey = "test-api-key",
         TranscriptionModel = "gpt-transcribe",
         ExtractionModel = "gpt-6-luna",
+        ReasoningEffort = "none",
         TimeoutSeconds = 10,
         MaxAudioBytes = 25_000_000,
         MaxOutputTokens = 15_000
