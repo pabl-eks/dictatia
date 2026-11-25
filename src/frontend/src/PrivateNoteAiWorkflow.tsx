@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ConfirmationDialog } from './ConfirmationDialog'
 import { SearchableSelect } from './SearchableSelect'
-import { Phrase, useLocalization } from './localization'
+import { localizedFailureMessage, Phrase, useLocalization } from './localization'
 
 type Clip = { id: string }
 type Note = { id: string; audioClips?: Clip[] }
@@ -40,9 +40,7 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     if (!body.token) throw new Error(t('error.csrfTokenUnavailable'))
     return body.token
   }
-  const failureMessage = (reason: unknown) => reason instanceof Error && !(reason instanceof TypeError) && !(typeof DOMException !== 'undefined' && reason instanceof DOMException)
-    ? reason.message
-    : t('error.requestFailed')
+  const failureMessage = (reason: unknown) => localizedFailureMessage(reason, t)
   const [open, setOpen] = useState(false)
   const [jobs, setJobs] = useState<AiJob[]>([])
   const [proposalRows, setProposalRows] = useState<ProposalList['items']>([])

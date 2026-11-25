@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PrivateNotesPage } from './PrivateNotes'
+import { LocalizationProvider } from './localization'
 import { cacheContextKey, queryKey, serverStateCache } from './serverStateCache'
 import { enqueueOfflineAudio } from './offlineAudioQueue'
 import { MemoryIndexedDbFactory } from './offlineAudioQueue.testSupport'
@@ -49,17 +50,49 @@ function renderNotes(currentUserId = userId) {
   )
 }
 
+function renderSpanishNotes(currentUserId = userId) {
+  window.localStorage.setItem('dictatia.preferredLanguage', 'es-ES')
+  return render(
+    <LocalizationProvider>
+      <PrivateNotesPage
+        currentUserId={currentUserId}
+        readProblem={async response => `Request failed (${response.status}).`}
+        onEditingChange={vi.fn()}
+        onOperationPendingChange={vi.fn()}
+        onCreationLockChange={vi.fn()}
+      />
+    </LocalizationProvider>,
+  )
+}
+
 beforeEach(() => vi.stubGlobal('indexedDB', new MemoryIndexedDbFactory()))
 
 afterEach(() => {
   cleanup()
   serverStateCache.clear()
+  window.localStorage.removeItem('dictatia.preferredLanguage')
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
 describe('PrivateNotesPage', () => {
+  it('localizes the private note save action in Spanish', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.startsWith('/api/v1/private-notes?')) return Response.json({ items: [], page: 1, pageSize: 25, total: 0 })
+      if (path.startsWith('/api/v1/customers?')) return Response.json({ items: [], page: 1, pageSize: 25, total: 0 })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    renderSpanishNotes()
+    await screen.findByText('No se encontraron notas privadas.')
+    fireEvent.click(screen.getByRole('button', { name: 'Nueva nota privada' }))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Nueva nota privada' })
+    expect(within(dialog).getByRole('button', { name: 'Guardar nota' })).toBeInTheDocument()
+  })
+
   it('keeps an offline microphone recording across reconnect, account switches and an ambiguous retry', async () => {
     const ownerB = '00000000-0000-0000-0000-000000000999'
     const originalMediaDevices = navigator.mediaDevices
@@ -917,7 +950,7 @@ describe('PrivateNotesPage', () => {
       fireEvent.click(screen.getByRole('button', { name: 'New private note' }))
       fireEvent.click(screen.getByRole('button', { name: 'Start recording' }))
       await act(async () => { await Promise.resolve(); await Promise.resolve() })
-      expect(screen.getByRole('status', { name: /Recording, 0 seconds elapsed/ })).toBeInTheDocument()
+      expect(screen.getByRole('status', { name: /Recording: 0 s elapsed/ })).toBeInTheDocument()
       const bars = Array.from(document.querySelectorAll<HTMLElement>('.recording-level-bar'))
       expect(bars).toHaveLength(12)
       frames.shift()?.(0)
@@ -927,7 +960,7 @@ describe('PrivateNotesPage', () => {
       const loudHeight = (bars[0] as HTMLElement).style.height
       expect(Number.parseInt(loudHeight)).toBeGreaterThan(Number.parseInt(quietHeight))
       await act(async () => { vi.advanceTimersByTime(1000) })
-      expect(screen.getByRole('status', { name: /Recording, 1 seconds elapsed/ })).toBeInTheDocument()
+      expect(screen.getByRole('status', { name: /Recording: 1 s elapsed/ })).toBeInTheDocument()
       expect(screen.getByLabelText('Upload private note audio')).toBeDisabled()
       fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }))
       await act(async () => { await Promise.resolve() })

@@ -329,10 +329,10 @@ export function CommitmentsWorkspace({
       if (query.trim()) params.set('q', query.trim())
       if (cursor) params.set('cursor', cursor)
       const response = await fetch(`/api/v1/activities?${params.toString()}`, { credentials: 'include', cache: 'no-store', signal: requestSignal })
-      if (!response.ok) throw new ServerQueryError(response.status, 'Activities could not be loaded.')
+      if (!response.ok) throw new ServerQueryError(response.status, t('error.referenceOptionsUnavailable'))
       return await response.json() as ActivityListResponse
     }, { staleTimeMs: 15_000, signal })
-  }, [cacheContext])
+  }, [cacheContext, t])
 
   const searchActivities = useCallback((query: string, customerIdOverride?: string) => {
     const request = ++activitySearchGeneration.current
@@ -356,9 +356,9 @@ export function CommitmentsWorkspace({
         upcoming: results[0].status === 'fulfilled' ? results[0].value?.nextCursor ?? null : null,
         history: results[1].status === 'fulfilled' ? results[1].value?.nextCursor ?? null : null,
       }
-      setActivityError(results.some(result => result.status === 'rejected') && values.length === 0 ? 'Activities could not be loaded.' : null)
+      setActivityError(results.some(result => result.status === 'rejected') && values.length === 0 ? t('error.referenceOptionsUnavailable') : null)
     }).finally(() => { if (request === activitySearchGeneration.current) setActivityLoading(false) })
-  }, [customerContext?.id, draft.customerId, fetchActivityPage])
+  }, [customerContext?.id, draft.customerId, fetchActivityPage, t])
 
   const loadMoreActivities = useCallback(() => {
     if (activityLoading) return
@@ -401,7 +401,7 @@ export function CommitmentsWorkspace({
     if (cached?.customer) setCustomers(current => current.some(item => item.id === cached.customer.id) ? current : [...current, cached.customer])
     void serverStateCache.ensure(key, async signal => {
       const response = await fetch(`/api/v1/customers/${draft.customerId}`, { credentials: 'include', cache: 'no-store', signal })
-      if (!response.ok) throw new ServerQueryError(response.status, 'Customer could not be loaded.')
+      if (!response.ok) throw new ServerQueryError(response.status, t('error.referenceOptionsUnavailable'))
       return { customer: await response.json() as CustomerOption, etag: response.headers.get('ETag') }
     }, { staleTimeMs: 30_000 })
       .then(value => value?.customer ?? null)
@@ -409,7 +409,7 @@ export function CommitmentsWorkspace({
       .catch(reason => { if (isAccessFailure(reason)) setCustomers([]) })
       .finally(() => { if (!cancelled) setCustomerReferenceLoading(false) })
     return () => { cancelled = true }
-  }, [cacheContext, customers, draft.customerId, formOpen])
+  }, [cacheContext, customers, draft.customerId, formOpen, t])
 
   useEffect(() => {
     if (!formOpen || !draft.activityId || activities.some(item => item.id === draft.activityId) || !draft.customerId) { setActivityReferenceLoading(false); return }
@@ -424,7 +424,7 @@ export function CommitmentsWorkspace({
     }
     void serverStateCache.ensure(key, async signal => {
       const response = await fetch(`/api/v1/customers/${draft.customerId}/activities/${draft.activityId}`, { credentials: 'include', cache: 'no-store', signal })
-      if (!response.ok) throw new ServerQueryError(response.status, 'Activity could not be loaded.')
+      if (!response.ok) throw new ServerQueryError(response.status, t('error.referenceOptionsUnavailable'))
       return await response.json() as { id?: string; title?: string; customerId?: string }
     }, { staleTimeMs: 30_000 })
       .then(value => {
@@ -433,7 +433,7 @@ export function CommitmentsWorkspace({
       .catch(reason => { if (isAccessFailure(reason)) setActivities([]) })
       .finally(() => { if (!cancelled) setActivityReferenceLoading(false) })
     return () => { cancelled = true }
-  }, [activities, cacheContext, draft.activityId, draft.customerId, formOpen])
+  }, [activities, cacheContext, draft.activityId, draft.customerId, formOpen, t])
 
   useEffect(() => {
     let cancelled = false
@@ -442,13 +442,13 @@ export function CommitmentsWorkspace({
     if (cached) setUsers(cached.items ?? [])
     void serverStateCache.ensure(key, async signal => {
       const response = await fetch('/api/v1/users/active?page=1&pageSize=25', { credentials: 'include', cache: 'no-store', signal })
-      if (!response.ok) throw new ServerQueryError(response.status, 'Users could not be loaded.')
+      if (!response.ok) throw new ServerQueryError(response.status, t('error.referenceOptionsUnavailable'))
       return await response.json() as { items?: ActiveUser[] }
     }, { staleTimeMs: 30_000 })
       .then(value => { if (!cancelled && value) setUsers(value.items ?? []) })
       .catch(reason => { if (isAccessFailure(reason)) setUsers([]) })
     return () => { cancelled = true }
-  }, [cacheContext])
+  }, [cacheContext, t])
 
   useEffect(() => {
     const requestId = ++labelsRequest.current
@@ -469,7 +469,7 @@ export function CommitmentsWorkspace({
       const key = buildCacheKey(cacheContext, 'customer:detail', { id })
       void serverStateCache.ensure(key, async signal => {
         const response = await fetch(`/api/v1/customers/${id}`, { credentials: 'include', cache: 'no-store', signal })
-        if (!response.ok) throw new ServerQueryError(response.status, 'Customer could not be loaded.')
+        if (!response.ok) throw new ServerQueryError(response.status, t('error.referenceOptionsUnavailable'))
         const customer = await response.json() as CustomerOption
         return { customer, etag: response.headers.get('ETag') }
       }, { staleTimeMs: 30_000 })
@@ -483,7 +483,7 @@ export function CommitmentsWorkspace({
       const key = buildCacheKey(cacheContext, 'activity:detail', { id, customerId })
       void serverStateCache.ensure(key, async signal => {
         const response = await fetch(`/api/v1/customers/${customerId}/activities/${id}`, { credentials: 'include', cache: 'no-store', signal })
-        if (!response.ok) throw new ServerQueryError(response.status, 'Activity could not be loaded.')
+        if (!response.ok) throw new ServerQueryError(response.status, t('error.referenceOptionsUnavailable'))
         return await response.json() as { id?: string; title?: string; customerId?: string }
       }, { staleTimeMs: 30_000 })
         .then(result => result?.title)
@@ -491,7 +491,7 @@ export function CommitmentsWorkspace({
         .then(value => applyLabel(id, 'activity', value))
     })
     return () => { cancelled = true }
-  }, [cacheContext, items])
+  }, [cacheContext, items, t])
 
   const searchCustomers = useCallback((query: string) => {
     const request = ++searchGeneration.current

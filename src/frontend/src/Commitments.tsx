@@ -3,7 +3,7 @@ import { ConfirmationDialog } from './ConfirmationDialog'
 import { EntityFormDialog } from './EntityFormDialog'
 import { ReferenceLabel } from './ReferenceLabel'
 import { SearchableSelect } from './SearchableSelect'
-import { PageCount, Phrase, useLocalization } from './localization'
+import { localizedFailureMessage, PageCount, Phrase, useLocalization } from './localization'
 
 export type Commitment = {
   id: string
@@ -47,15 +47,6 @@ function categoryLabel(category: Commitment['category']) {
   return categoryOptions.find(option => option.value === category)?.label ?? category
 }
 
-function commitmentError(response: Response, fallback: string) {
-  if (response.status === 412) return 'This commitment changed on the server. Reload it before saving.'
-  if (response.status === 428) return 'A current commitment version is required before saving.'
-  if (response.status === 401) return 'Your session has expired. Sign in again to continue.'
-  if (response.status === 403) return 'You are not authorized to modify this commitment.'
-  if (response.status === 404) return 'The commitment or its activity is no longer available.'
-  return fallback
-}
-
 export function CommitmentsSection({
   activityId,
   activityTitle,
@@ -84,8 +75,7 @@ export function CommitmentsSection({
   onOperationPendingChange?: (pending: boolean) => void
 }) {
   const { t, phrase, formatDate } = useLocalization()
-  const failureMessage = (reason: unknown) => reason instanceof Error && !(reason instanceof TypeError) && !(typeof DOMException !== 'undefined' && reason instanceof DOMException)
-    ? reason.message : t('error.requestFailed')
+  const failureMessage = (reason: unknown) => localizedFailureMessage(reason, t)
   const statusLabel = (status: Commitment['status']) => t(status === 'COMPLETED' ? 'commitment.status.completed' : status === 'CANCELLED' ? 'commitment.status.cancelled' : 'commitment.status.open')
   const categoryLabel = (category: Commitment['category']) => t(category === 'FOLLOW_UP' ? 'commitment.category.followUp' : category === 'DELIVERABLE' ? 'commitment.category.deliverable' : category === 'OTHER' ? 'commitment.category.other' : 'commitment.category.task')
   const translatedCategoryOptions = categoryOptions.map(option => ({ ...option, label: categoryLabel(option.value as Commitment['category']) }))

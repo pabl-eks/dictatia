@@ -13,7 +13,7 @@ import { EntityFormDialog } from './EntityFormDialog'
 import { SearchableSelect } from './SearchableSelect'
 import { cacheContextKey, isAccessFailure, queryKey, serverStateCache, ServerQueryError } from './serverStateCache'
 import type { CoordinatePair } from './CoordinateEditor'
-import { PageCount, Phrase, LanguageSelector, LocalizationProvider, isSupportedLanguage, useLocalization, type Locale } from './localization'
+import { localizedFailureMessage, PageCount, Phrase, LanguageSelector, LocalizationProvider, isSupportedLanguage, useLocalization, type Locale } from './localization'
 
 const CalendarPage = lazy(() => import('./Calendar/CalendarPage').then(module => ({ default: module.CalendarPage })))
 const MapWorkspace = lazy(() => import('./MapWorkspace').then(module => ({ default: module.MapWorkspace })))
@@ -199,6 +199,7 @@ function DictatiaApplication() {
   const [pendingNavigation, setPendingNavigation] = useState<{ path: string; replace: boolean; returnFocus: HTMLElement | null } | null>(null)
   const [navigationWarning, setNavigationWarning] = useState<string | null>(null)
   const [loginRetryUntil, setLoginRetryUntil] = useState<number | null>(null)
+  const [loginRateLimitError, setLoginRateLimitError] = useState(false)
   const [loginRetryNow, setLoginRetryNow] = useState(() => Date.now())
   const adminLoadStarted = useRef(false)
   const demoDataIdempotencyKey = useRef<string | null>(null)
@@ -481,9 +482,12 @@ function DictatiaApplication() {
   useEffect(() => {
     if (loginRetryUntil !== null && loginRetryAfterSeconds <= 0) {
       setLoginRetryUntil(null)
-      setError(current => current?.startsWith('Too many login attempts.') ? null : current)
+      if (loginRateLimitError) {
+        setError(null)
+        setLoginRateLimitError(false)
+      }
     }
-  }, [loginRetryAfterSeconds, loginRetryUntil])
+  }, [loginRateLimitError, loginRetryAfterSeconds, loginRetryUntil])
 
   const runEmailAction = async (label: string, action: () => Promise<Response>) => {
     setEmailSendingMessage(label)
@@ -637,10 +641,12 @@ function DictatiaApplication() {
     const preferenceRevision = getSelectionRevision()
     const form = new FormData(event.currentTarget)
     setError(null)
+    setLoginRateLimitError(false)
     try {
       const response = await postWithCsrf('/api/v1/auth/login', { email: form.get('email'), password: form.get('password') })
       if (!response.ok) {
         if (response.status === 429) {
+          setLoginRateLimitError(true)
           const retryAfter = parseRetryAfterSeconds(response.headers.get('Retry-After'))
           if (retryAfter === null) {
             setLoginRetryUntil(null)
@@ -713,7 +719,7 @@ function DictatiaApplication() {
       setInvitationEmail(email)
       setMessage(t('auth.otpRequested'))
       setScreen('invite-accept')
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const submitInvitation = async (event: FormEvent<HTMLFormElement>) => {
@@ -747,7 +753,7 @@ function DictatiaApplication() {
       setRecoveryEmail(email)
       setMessage(t('auth.passwordRecoveryRequested'))
       setScreen('password-recovery-confirm')
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const submitPasswordRecoveryConfirmation = async (event: FormEvent<HTMLFormElement>) => {
@@ -761,9 +767,9 @@ function DictatiaApplication() {
       if (!response.ok) { setError(await readProblem(response)); return }
       serverStateCache.clear(); sessionCacheContext.current = null; setUser(null)
       navigate('/', true)
-      setMessage('Your password was changed. Sign in with your new password.')
+      setMessage(t('auth.passwordRecoveryCompleted'))
       setScreen('login')
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const submitPasswordChange = async (event: FormEvent<HTMLFormElement>) => {
@@ -784,9 +790,9 @@ function DictatiaApplication() {
       }
        serverStateCache.clear(); sessionCacheContext.current = null; setUser(null)
        navigate('/', true)
-      setMessage('Your password was changed. Sign in again.')
+       setMessage(t('auth.passwordChangeCompleted'))
       setScreen('login')
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const logout = async () => {
@@ -795,7 +801,7 @@ function DictatiaApplication() {
       const response = await postWithCsrf('/api/v1/auth/logout')
       if (!response.ok) { setError(await readProblem(response)); return }
       serverStateCache.clear(); sessionCacheContext.current = null; setUser(null); adminLoadStarted.current = false; navigate('/', true); setScreen('login')
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const loadIntegrationCredentials = async (integration: Integration, page = credentialPages[integration.id] ?? 1) => {
@@ -859,10 +865,10 @@ function DictatiaApplication() {
       if (!response.ok) { setError(await readProblem(response)); return }
       const result = await response.json() as IntegrationSecretResponse
       if (result.secret) setSecretResponse(result)
-      setMessage(result.replayed ? 'The integration already exists. Its secret cannot be shown again.' : 'The integration was created. Copy the secret now; it cannot be recovered later.')
+      setMessage(t(result.replayed ? 'admin.integrationReplayed' : 'admin.integrationCreated'))
       formElement.reset()
       await loadIntegrations()
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const createIntegrationCredential = async (integration: Integration, event: FormEvent<HTMLFormElement>) => {
@@ -879,10 +885,10 @@ function DictatiaApplication() {
       if (!response.ok) { setError(await readProblem(response)); return }
       const result = await response.json() as IntegrationSecretResponse
       if (result.secret) setSecretResponse(result)
-      setMessage(result.replayed ? 'The credential already exists. Its secret cannot be shown again.' : 'The credential was created. Copy the secret now; it cannot be recovered later.')
+      setMessage(t(result.replayed ? 'admin.credentialReplayed' : 'admin.credentialCreated'))
       formElement.reset()
       await loadIntegrationCredentials(integration, credentialPages[integration.id] ?? 1)
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const revokeIntegrationCredential = async (integration: Integration, credential: IntegrationCredential) => {
@@ -891,7 +897,7 @@ function DictatiaApplication() {
       const response = await postWithCsrf(`/api/v1/admin/integrations/${integration.id}/credentials/${credential.id}/revoke`)
       if (!response.ok) { setError(await readProblem(response)); return }
       await loadIntegrationCredentials(integration)
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const deactivateIntegration = async (integration: Integration) => {
@@ -900,7 +906,7 @@ function DictatiaApplication() {
       const response = await postWithCsrf(`/api/v1/admin/integrations/${integration.id}/deactivate`)
       if (!response.ok) { setError(await readProblem(response)); return }
       await loadIntegrations()
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const createInvitation = async (event: FormEvent<HTMLFormElement>) => {
@@ -927,7 +933,7 @@ function DictatiaApplication() {
       const response = await postWithCsrf(`/api/v1/admin/invitations/${invitation.id}/revoke`)
       if (!response.ok) { setError(await readProblem(response)); return }
       await loadAdministration()
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const resendInvitation = async (invitation: Invitation) => {
@@ -951,7 +957,7 @@ function DictatiaApplication() {
       const response = await patchWithCsrf(`/api/v1/admin/users/${member.id}`, { isActive: !member.isActive })
       if (!response.ok) { setError(await readProblem(response)); return }
       await loadAdministration()
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const renderContent = () => {
@@ -1101,7 +1107,7 @@ function LegacyCustomerArea({ readProblem }: { readProblem: (response: Response)
       if (!response.ok) { setError(await readProblem(response)); return }
       const result = await response.json() as { items: CustomerListItem[]; total: number }
       setItems(result.items); setTotal(result.total)
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
     finally { setLoading(false) }
   }
 
@@ -1122,7 +1128,7 @@ function LegacyCustomerArea({ readProblem }: { readProblem: (response: Response)
       const response = await fetch(`/api/v1/customers/${id}`, { credentials: 'include', cache: 'no-store' })
       if (!response.ok) { setError(await readProblem(response)); return }
       setSelected(await response.json() as Customer); setEtag(response.headers.get('ETag'))
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const confirmPossibleDuplicate = async (legalName: string, tradeName: string | null, excludeCustomerId?: string, returnFocus?: HTMLElement | null) => {
@@ -1146,7 +1152,7 @@ function LegacyCustomerArea({ readProblem }: { readProblem: (response: Response)
       const response = await fetch('/api/v1/customers', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await csrf(), 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ legalName, taxIdentifier: form.get('taxIdentifier') || null, taxCountryCode: form.get('taxCountryCode') || 'ES', addresses: addressLine1 ? [{ addressLine1, countryCode: form.get('addressCountryCode') || 'ES', isPrimary: true }] : [] }) })
       if (!response.ok) { setError(await readProblem(response)); return }
       const created = await response.json() as Customer; setSelected(created); setEtag(response.headers.get('ETag')); setShowCreate(false); setPage(1); await load(query, 1)
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const updateCustomer = async (event: FormEvent<HTMLFormElement>) => {
@@ -1159,7 +1165,7 @@ function LegacyCustomerArea({ readProblem }: { readProblem: (response: Response)
       const response = await fetch(`/api/v1/customers/${selected.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag }, body: JSON.stringify({ legalName: form.get('legalName'), tradeName: form.get('tradeName') || null, email: form.get('email') || null, phone: form.get('phone') || null, notes: form.get('notes') || null }) })
       if (!response.ok) { setError(await readProblem(response)); return }
       setSelected(await response.json() as Customer); setEtag(response.headers.get('ETag')); await load()
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const addAddress = async (event: FormEvent<HTMLFormElement>) => {
@@ -1169,7 +1175,7 @@ function LegacyCustomerArea({ readProblem }: { readProblem: (response: Response)
       const response = await fetch(`/api/v1/customers/${selected.id}/addresses`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag, 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ label: form.get('label') || null, addressLine1: form.get('addressLine1') || null, locality: form.get('locality') || null, countryCode: form.get('countryCode') || 'ES', isPrimary: form.get('isPrimary') === 'on' }) })
       if (!response.ok) { setError(await readProblem(response)); return }
       await openCustomer(selected.id); event.currentTarget.reset()
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const updateAddress = async (address: CustomerAddress, event: FormEvent<HTMLFormElement>) => {
@@ -1179,7 +1185,7 @@ function LegacyCustomerArea({ readProblem }: { readProblem: (response: Response)
       const response = await fetch(`/api/v1/customers/${selected.id}/addresses/${address.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag }, body: JSON.stringify({ addressLine1: form.get('addressLine1'), isPrimary: form.get('isPrimary') === 'on' }) })
       if (!response.ok) { setError(await readProblem(response)); return }
       await openCustomer(selected.id)
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const deleteAddress = async (address: CustomerAddress) => {
@@ -1189,7 +1195,7 @@ function LegacyCustomerArea({ readProblem }: { readProblem: (response: Response)
       const response = await fetch(`/api/v1/customers/${selected.id}/addresses/${address.id}`, { method: 'DELETE', credentials: 'include', headers: { 'X-CSRF-TOKEN': await csrf(), 'If-Match': etag } })
       if (!response.ok) { setError(await readProblem(response)); return }
       await openCustomer(selected.id)
-    } catch (reason) { setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
   }
 
   const pageCount = Math.max(1, Math.ceil(total / 25))
@@ -1774,7 +1780,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
         if (groupCatalogRequestId.current !== requestId) return
         if (isAccessFailure(reason)) { setCommercialGroups([]); setCommercialGroupFilterOptions([]) }
         setCommercialGroupsLoading(false)
-        setCommercialGroupsError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed'))
+        setCommercialGroupsError(localizedFailureMessage(reason, t))
       }
     }
 
@@ -1827,7 +1833,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     } catch (reason) {
       if (requestId !== customerListRequestId.current || !isList) return
       if (isAccessFailure(reason)) { setItems([]); setTotal(0) }
-      setLoading(false); setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed'))
+      setLoading(false); setError(localizedFailureMessage(reason, t))
     }
   }
 
@@ -1851,7 +1857,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     } catch (reason) {
       if (isCurrentCustomerLoad(id, requestId)) {
         if (isAccessFailure(reason)) setCurrentCustomer(null, null)
-        setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed'))
+        setError(localizedFailureMessage(reason, t))
       }
     } finally {
       if (isCurrentCustomerLoad(id, requestId)) setLoading(false)
@@ -1887,7 +1893,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     } catch (reason) {
       if (contactsRequestId.current === requestId && customerIdFromPath(locationPathRef.current) === id) {
         if (isAccessFailure(reason)) { setContacts([]); setContactsTotal(0); setContactsPage(1) }
-        setContactsError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed'))
+        setContactsError(localizedFailureMessage(reason, t))
       }
     } finally {
       if (contactsRequestId.current === requestId && customerIdFromPath(locationPathRef.current) === id) setContactsLoading(false)
@@ -1986,7 +1992,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       const response = await fetch(`/api/v1/customers/duplicate-check?${params.toString()}`, { credentials: 'include', cache: 'no-store' })
       if (!response.ok) return true
       const candidates = await response.json() as { legalName: string }[]
-      return candidates.length === 0 || requestConfirmation({ title: `Possible duplicate customer: ${candidates[0].legalName}. Continue?`, description: 'A matching customer was found. Review the existing customer before continuing.', confirmLabel: 'Continue', returnFocus })
+      return candidates.length === 0 || requestConfirmation({ title: t('customer.duplicateWarningTitle', { customer: candidates[0].legalName }), description: t('customer.duplicateWarningDescription'), confirmLabel: t('common.continue'), returnFocus })
     } catch { return true }
   }
 
@@ -2019,7 +2025,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
         if (commercialGroupFilterRequestId.current !== requestId || (reason instanceof DOMException && reason.name === 'AbortError')) return
         if (isAccessFailure(reason)) setCommercialGroupFilterOptions([])
         setCommercialGroupFilterLoading(false)
-        setCommercialGroupFilterError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed'))
+        setCommercialGroupFilterError(localizedFailureMessage(reason, t))
       })
   }, [cacheContext, readProblem])
 
@@ -2066,7 +2072,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       serverStateCache.invalidate(queryKey(cacheContext, 'customers:list'))
       serverStateCache.invalidate(queryKey(cacheContext, 'customers:catalog'))
       setCurrentCustomer(created, createdEtag); onCreationLockChange(false); forceNavigate(`/customers/${created.id}`)
-    } catch (reason) { if (locationPathRef.current === requestRoute) setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { if (locationPathRef.current === requestRoute) setError(localizedFailureMessage(reason, t)) }
     finally { customerCreateInFlight.current = false; setCustomerSubmitting(false) }
   }
 
@@ -2109,7 +2115,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     } catch (reason) {
       if (locationPathRef.current === requestRoute && currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) {
         setGeneralFormDirtyState(true)
-        setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed'))
+        setError(localizedFailureMessage(reason, t))
       }
     }
     finally { customerUpdateInFlight.current = false; setCustomerSubmitting(false) }
@@ -2140,7 +2146,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       onCreationLockChange(false)
       setAddAddressOpen(false)
       window.setTimeout(() => addAddressButtonRef.current?.focus(), 0)
-    } catch (reason) { if (currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { if (currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) setError(localizedFailureMessage(reason, t)) }
     finally { addressCreateInFlight.current = false; setAddressSubmitting(false) }
   }
 
@@ -2178,14 +2184,14 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       if (currentDetail()?.customer.id !== target.customer.id || currentDetail()?.etag !== target.etag) return
       serverStateCache.invalidate(queryKey(cacheContext, 'customer:detail', { id: target.customer.id }))
       await loadCustomer(target.customer.id)
-    } catch (reason) { if (currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { if (currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) setError(localizedFailureMessage(reason, t)) }
     finally { addressUpdateInFlight.current = false; setAddressUpdatingId(null) }
   }
 
   const deleteAddress = async (address: CustomerAddress, returnFocus?: HTMLButtonElement) => {
     const target = currentDetail()
     if (!target || !target.customer.addresses.some(item => item.id === address.id)) return
-    if (!await requestConfirmation({ title: 'Delete this address?', description: 'This action cannot be undone.', confirmLabel: 'Delete', confirmClassName: 'danger-action', returnFocus })) return
+    if (!await requestConfirmation({ title: t('delete.thisAddress'), description: t('delete.irreversibleDescription'), confirmLabel: t('delete.confirm'), confirmClassName: 'danger-action', returnFocus })) return
     if (currentDetail()?.customer.id !== target.customer.id || currentDetail()?.etag !== target.etag) return
     setError(null)
     try {
@@ -2196,7 +2202,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       if (currentDetail()?.customer.id !== target.customer.id || currentDetail()?.etag !== target.etag) return
       serverStateCache.invalidate(queryKey(cacheContext, 'customer:detail', { id: target.customer.id }))
       await loadCustomer(target.customer.id)
-    } catch (reason) { if (currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { if (currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) setError(localizedFailureMessage(reason, t)) }
   }
 
   const beginContactEdit = (contact: Contact) => {
@@ -2242,7 +2248,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       serverStateCache.invalidate(queryKey(cacheContext, 'contacts:catalog', { customerId: target.customer.id }))
       await loadContacts(target.customer.id, 1, contactsAppliedQuery)
     } catch (reason) {
-      if (locationPathRef.current === requestRoute) setContactsError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed'))
+      if (locationPathRef.current === requestRoute) setContactsError(localizedFailureMessage(reason, t))
     } finally {
       setContactSubmitting(false)
       if (locationPathRef.current === requestRoute) onGeneralEditingChange(contactFormDirtyRef.current)
@@ -2279,7 +2285,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       setEditingContact(null)
       resetContactForm()
     } catch (reason) {
-      if (locationPathRef.current === requestRoute) setContactsError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed'))
+      if (locationPathRef.current === requestRoute) setContactsError(localizedFailureMessage(reason, t))
     } finally {
       setContactSubmitting(false)
       if (locationPathRef.current === requestRoute) onGeneralEditingChange(contactFormDirtyRef.current)
@@ -2289,7 +2295,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
   const deleteContact = async (contact: Contact, returnFocus?: HTMLButtonElement) => {
     const target = currentDetail()
     if (!target || contactDeleteSubmitting) return
-    if (!await requestConfirmation({ title: 'Delete this contact?', description: 'This action cannot be undone.', confirmLabel: 'Delete', confirmClassName: 'danger-action', returnFocus })) return
+    if (!await requestConfirmation({ title: t('delete.thisContact'), description: t('delete.irreversibleDescription'), confirmLabel: t('delete.confirm'), confirmClassName: 'danger-action', returnFocus })) return
     if (currentDetail()?.customer.id !== target.customer.id) return
     setContactDeleteSubmitting(true)
     setContactsError(null)
@@ -2309,7 +2315,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       if (editingContact?.id === contact.id) void cancelContactForm()
       await loadContacts(target.customer.id, contactsPage, contactsAppliedQuery)
     } catch (reason) {
-      if (locationPathRef.current === requestRoute) setContactsError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed'))
+      if (locationPathRef.current === requestRoute) setContactsError(localizedFailureMessage(reason, t))
     } finally { setContactDeleteSubmitting(false) }
   }
 
@@ -2327,7 +2333,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
       serverStateCache.invalidate(queryKey(cacheContext, 'customers:list'))
       serverStateCache.invalidate(queryKey(cacheContext, 'customers:catalog'))
       setDeleteDialogOpen(false); setCurrentCustomer(null, null); navigate('/customers')
-    } catch (reason) { if (currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')) }
+    } catch (reason) { if (currentDetail()?.customer.id === target.customer.id && currentDetail()?.etag === target.etag) setError(localizedFailureMessage(reason, t)) }
     finally { setDeleteSubmitting(false) }
   }
 
@@ -2358,7 +2364,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
      {commercialGroupsError && <p role="alert" className="feedback error-feedback">{commercialGroupsError} <button type="button" className="link-button inline-action" onClick={retryCommercialGroups}><Phrase source={"Retry loading groups"} /></button></p>}
      {loading && <p role="status"><Phrase source={"Loading customers…"} /></p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{!loading && items.length === 0 && <p role="status" className="empty-state"><Phrase source={"No customers found."} /></p>}
     {items.length > 0 && <><div className="customer-table-wrap"><table className="customer-table"><caption className="visually-hidden"><Phrase source={"Customer list"} /></caption><thead><tr><th scope="col"><Phrase source={"Customer"} /></th><th scope="col"><Phrase source={"Tax identifier"} /></th><th scope="col"><Phrase source={"Contact"} /></th><th scope="col"><Phrase source={"Status"} /></th></tr></thead><tbody>{items.map(item => <tr key={item.id}><td><button type="button" className="customer-link" onClick={() => navigate(`/customers/${item.id}`)}><strong>{item.legalName}</strong>{item.tradeName && <small>{item.tradeName}</small>}</button></td><td>{item.taxIdentifier ?? '—'}</td><td>{item.email ?? item.phone ?? '—'}</td><td><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{t(item.isActive ? 'common.active' : 'common.inactive')}</span></td></tr>)}</tbody></table></div><div className="customer-cards" aria-label={t('customer.customerCards')}>{items.map(item => <a href={`/customers/${item.id}`} className="customer-card" key={item.id} onClick={event => { event.preventDefault(); navigate(`/customers/${item.id}`) }}><span><strong>{item.legalName}</strong><small>{item.tradeName ?? item.taxIdentifier ?? t('customer.noAdditionalIdentification')}</small></span><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{t(item.isActive ? 'common.active' : 'common.inactive')}</span></a>)}</div></>}
-     <div className="list-footer"><span>{t(total === 1 ? 'customer.customerCount.one' : 'customer.customerCount.many', { count: formatNumber(total) })}</span>{pageCount > 1 && <Pagination ariaLabel="Customer pagination" page={page} pageCount={pageCount} onPageChange={nextPage => updateListQuery('page', String(nextPage), nextPage)} />}</div>
+     <div className="list-footer"><span>{t(total === 1 ? 'customer.customerCount.one' : 'customer.customerCount.many', { count: formatNumber(total) })}</span>{pageCount > 1 && <Pagination ariaLabel={phrase('Customer pagination')} page={page} pageCount={pageCount} onPageChange={nextPage => updateListQuery('page', String(nextPage), nextPage)} />}</div>
   </section>
   if (isCreate) return <section className="page-section customer-page" aria-labelledby="customer-create-context-title">
     <div className="page-header"><div><p className="eyebrow"><Phrase source={"Customers"} /></p><h2 id="customer-create-context-title"><Phrase source={"Customers"} /></h2><p className="page-description"><Phrase source={"Create a shared customer record without leaving this workspace context."} /></p></div></div>
@@ -2392,7 +2398,7 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     {deleteDialogOpen && <div className="customer-delete-overlay"><div className="customer-delete-dialog" role="dialog" aria-modal="true" aria-labelledby="customer-delete-title" aria-describedby="customer-delete-description"><h2 id="customer-delete-title"><Phrase source={"Delete customer?"} /></h2><p id="customer-delete-description"><Phrase source={"This will permanently delete "} /><strong>{selected.legalName}</strong> <Phrase source={"and its addresses. This action cannot be undone."} /></p>{error && <p role="alert" className="feedback error-feedback">{error}</p>}<div className="customer-delete-actions"><button type="button" className="secondary-button" onClick={() => setDeleteDialogOpen(false)} disabled={deleteSubmitting}><Phrase source={"Cancel"} /></button><button type="button" className="danger-action" onClick={() => void deleteCustomer()} disabled={deleteSubmitting}>{deleteSubmitting ? t('activity.deleting') : phrase('Delete')}</button></div></div></div>}
     {confirmationDialog && <ConfirmationDialog {...confirmationDialog} onCancel={() => settleConfirmation(false)} onConfirm={() => settleConfirmation(true)} />}
   </section>
-  if (isDetail && !selected) return <section className="page-section customer-page"><p role={loading ? 'status' : 'alert'}>{loading ? 'Loading customer…' : error ?? 'Customer could not be loaded.'}</p><button type="button" className="secondary-button" onClick={() => navigate('/customers')}><Phrase source={"Back to customers"} /></button></section>
+  if (isDetail && !selected) return <section className="page-section customer-page"><p role={loading ? 'status' : 'alert'}>{loading ? t('customer.loading') : error ?? t('error.notFound')}</p><button type="button" className="secondary-button" onClick={() => navigate('/customers')}><Phrase source={"Back to customers"} /></button></section>
   if (isDetail && selected) return <section className="page-section customer-page" aria-labelledby="customer-detail-title"><div className="page-header customer-detail-header"><div><p className="eyebrow"><Phrase source={"Customers / Detail"} /></p><h2 id="customer-detail-title"><Phrase source={"Customer detail"} /></h2><div className="customer-identity"><strong>{selected.legalName}</strong>{selected.tradeName && <span>{selected.tradeName}</span>}<span className={`status-pill ${selected.isActive ? 'status-active' : 'status-inactive'}`}>{t(selected.isActive ? 'common.active' : 'common.inactive') }</span></div></div><div className="customer-detail-actions">{role === 'ADMIN' && <button type="button" className="danger-action" onClick={() => setDeleteDialogOpen(true)}><Phrase source={"Delete customer"} /></button>}<button type="button" className="secondary-button" onClick={() => navigate('/customers')}><Phrase source={"Back to customers"} /></button></div></div><div className="detail-tabs" role="tablist" aria-label={phrase("Customer sections")}><button type="button" role="tab" aria-selected={detailTab === 'general'} className={detailTab === 'general' ? 'active' : ''} onClick={() => { setDetailTab('general'); navigate(`/customers/${selected.id}?tab=general`) }}><Phrase source={"General"} /></button><button type="button" role="tab" aria-selected={detailTab === 'addresses'} className={detailTab === 'addresses' ? 'active' : ''} onClick={() => { setDetailTab('addresses'); navigate(`/customers/${selected.id}?tab=addresses`) }}><Phrase source={"Addresses"} /> <span className="tab-count">{selected.addresses.length}</span></button></div>{error && <p role="alert" className="feedback error-feedback">{error}</p>}{detailTab === 'general' ? <form className="customer-form" onSubmit={updateCustomer}><fieldset><legend><Phrase source={"General information"} /></legend><div className="form-grid"><label><Phrase source={"Legal name"} /><input name="legalName" required maxLength={100} defaultValue={selected.legalName} /></label><label><Phrase source={"Trade name"} /><input name="tradeName" maxLength={100} defaultValue={selected.tradeName ?? ''} /></label><label><Phrase source={"Email"} /><input name="email" type="email" defaultValue={selected.email ?? ''} /></label><label><Phrase source={"Phone"} /><input name="phone" defaultValue={selected.phone ?? ''} /></label><label><Phrase source={"Website"} /><input name="website" type="url" defaultValue={selected.website ?? ''} /></label><label><Phrase source={"Notes"} /><textarea name="notes" defaultValue={selected.notes ?? ''} maxLength={4000} /></label></div></fieldset><p className="concurrency-note"><Phrase source={"Changes use the current customer ETag and preserve the draft when the server reports a conflict."} /></p><button type="submit"><Phrase source={"Save customer"} /></button></form> : <section className="address-section" aria-labelledby="addresses-title"><div className="section-heading"><div><h3 id="addresses-title"><Phrase source={"Addresses"} /></h3><p className="page-description"><Phrase source={"Address changes update the customer ETag."} /></p></div></div><ul className="record-list">{selected.addresses.map(address => <li className="record-card" key={address.id}><form className="address-edit-form" onSubmit={event => void updateAddress(address, event)}><label><Phrase source={"Address line"} /><input name="addressLine1" maxLength={50} defaultValue={address.addressLine1 ?? ''} /></label><label><Phrase source={"Locality"} /><input name="locality" maxLength={50} defaultValue={address.locality ?? ''} /></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" defaultChecked={address.isPrimary} /> <Phrase source={"Primary"} /></label><div className="record-actions"><button type="submit"><Phrase source={"Save address"} /></button><button type="button" className="danger-action" onClick={() => void deleteAddress(address)}><Phrase source={"Delete address"} /></button></div></form></li>)}</ul><form className="customer-form address-create-form" onSubmit={addAddress}><fieldset><legend><Phrase source={"Add address"} /></legend><div className="form-grid"><label><Phrase source={"Label"} /><input name="label" maxLength={50} /></label><label><Phrase source={"Address line"} /><input name="addressLine1" maxLength={50} /></label><label><Phrase source={"Locality"} /><input name="locality" maxLength={50} /></label><label><Phrase source={"Country"} /><select name="countryCode" defaultValue="ES">{countries.map(country => <option key={country.code} value={country.code}>{formatCountryName(country.code, country.name)} ({country.code})</option>)}</select></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" /> <Phrase source={"Primary"} /></label></div></fieldset><button type="submit"><Phrase source={"Add address"} /></button></form></section>}<>{deleteDialogOpen && <div className="customer-delete-overlay"><div className="customer-delete-dialog" role="dialog" aria-modal="true" aria-labelledby="customer-delete-title" aria-describedby="customer-delete-description"><h2 id="customer-delete-title"><Phrase source={"Delete customer?"} /></h2><p id="customer-delete-description"><Phrase source={"This will permanently delete "} /><strong>{selected.legalName}</strong> <Phrase source={"and its addresses. This action cannot be undone."} /></p>{error && <p role="alert" className="feedback error-feedback">{error}</p>}<div className="customer-delete-actions"><button type="button" className="secondary-button" onClick={() => setDeleteDialogOpen(false)} disabled={deleteSubmitting}><Phrase source={"Cancel"} /></button><button type="button" className="danger-action" onClick={() => void deleteCustomer()} disabled={deleteSubmitting}>{deleteSubmitting ? t('activity.deleting') : phrase('Delete')}</button></div></div></div>}</></section>
   return <section className="page-section customer-page" aria-labelledby="customers-title"><div className="page-header"><div><p className="eyebrow"><Phrase source={"Workspace"} /></p><h2 id="customers-title"><Phrase source={"Customers"} /></h2><p className="page-description"><Phrase source={"Shared customer records for your workspace."} /></p></div><button type="button" onClick={() => navigate('/customers/new')}><Phrase source={"New customer"} /></button></div><div className="customer-filters"><label><Phrase source={"Search customers"} /><input aria-label={phrase("Search customers")} value={query} maxLength={100} onChange={event => updateListQuery('q', event.target.value)} /></label><label><Phrase source={"Locality"} /><input aria-label={phrase("Filter by locality")} value={locality} maxLength={50} onChange={event => updateListQuery('locality', event.target.value)} /></label><label><Phrase source={"Status"} /><select aria-label={phrase("Filter by status")} value={activeFilter} onChange={event => updateListQuery('isActive', event.target.value)}><option value=""><Phrase source={"All statuses"} /></option><option value="true"><Phrase source={"Active"} /></option><option value="false"><Phrase source={"Inactive"} /></option></select></label><label><Phrase source={"Country"} /><select aria-label={phrase("Filter by country")} value={countryCode} onChange={event => updateListQuery('countryCode', event.target.value)}><option value=""><Phrase source={"All countries"} /></option>{countries.map(country => <option key={country.code} value={country.code}>{formatCountryName(country.code, country.name)} ({country.code})</option>)}</select></label><label><Phrase source={"Sort"} /><select aria-label={phrase("Sort customers")} value={sort} onChange={event => updateListQuery('sort', event.target.value)}><option value="legalName"><Phrase source={"Name"} /></option><option value="updatedAt"><Phrase source={"Recently updated"} /></option></select></label></div>{loading && <p role="status"><Phrase source={"Loading customers…"} /></p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{!loading && items.length === 0 && <p role="status" className="empty-state"><Phrase source={"No customers found."} /></p>}{items.length > 0 && <><div className="customer-table-wrap"><table className="customer-table"><caption className="visually-hidden"><Phrase source={"Customer list"} /></caption><thead><tr><th scope="col"><Phrase source={"Customer"} /></th><th scope="col"><Phrase source={"Tax identifier"} /></th><th scope="col"><Phrase source={"Contact"} /></th><th scope="col"><Phrase source={"Status"} /></th></tr></thead><tbody>{items.map(item => <tr key={item.id}><td><button type="button" className="customer-link" onClick={() => navigate(`/customers/${item.id}`)}><strong>{item.legalName}</strong>{item.tradeName && <small>{item.tradeName}</small>}</button></td><td>{item.taxIdentifier ?? '—'}</td><td>{item.email ?? item.phone ?? '—'}</td><td><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{t(item.isActive ? 'common.active' : 'common.inactive')}</span></td></tr>)}</tbody></table></div><div className="customer-cards" aria-label={t('customer.customerCards')}>{items.map(item => <a href={`/customers/${item.id}`} className="customer-card" key={item.id} onClick={event => { event.preventDefault(); navigate(`/customers/${item.id}`) }}><span><strong>{item.legalName}</strong><small>{item.tradeName ?? item.taxIdentifier ?? t('customer.noAdditionalIdentification')}</small></span><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{t(item.isActive ? 'common.active' : 'common.inactive')}</span></a>)}</div></>}<div className="list-footer"><span>{t(total === 1 ? 'customer.customerCount.one' : 'customer.customerCount.many', { count: formatNumber(total) })}</span><nav aria-label={phrase("Customer pagination")} className="customer-pagination"><button type="button" disabled={page <= 1} onClick={() => updateListQuery('page', String(Math.max(1, page - 1)), Math.max(1, page - 1))}><Phrase source={"Previous"} /></button><span><PageCount page={page} total={pageCount} /></span><button type="button" disabled={page >= pageCount} onClick={() => updateListQuery('page', String(Math.min(pageCount, page + 1)), Math.min(pageCount, page + 1))}><Phrase source={"Next"} /></button></nav></div></section>
 }
@@ -2488,7 +2494,7 @@ function CommercialGroupsPage({ currentUserId, role, readProblem, onEditingChang
       setPage(result.page)
       setTotal(result.total)
     } catch (reason) {
-      if (requestId === listRequestId.current) setListError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed'))
+      if (requestId === listRequestId.current) setListError(localizedFailureMessage(reason, t))
     } finally {
       if (requestId === listRequestId.current) setLoading(false)
     }
@@ -2559,7 +2565,7 @@ function CommercialGroupsPage({ currentUserId, role, readProblem, onEditingChang
       }
     } catch (reason) {
       if (requestId === detailRequestId.current) {
-        const message = reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed')
+        const message = localizedFailureMessage(reason, t)
         if (!cached.data || isAccessFailure(reason)) {
           setFormMode(null)
           setFormError(message)
@@ -2634,7 +2640,7 @@ function CommercialGroupsPage({ currentUserId, role, readProblem, onEditingChang
       serverStateCache.invalidate(queryKey(cacheContext, 'commercial-groups:catalog'))
       await loadGroups(nextPage, query)
     } catch (reason) {
-      setFormError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed'))
+      setFormError(localizedFailureMessage(reason, t))
     } finally { setMutation(null) }
   }
 
@@ -2659,7 +2665,7 @@ function CommercialGroupsPage({ currentUserId, role, readProblem, onEditingChang
       serverStateCache.invalidate(queryKey(cacheContext, 'commercial-groups:catalog'))
       await loadGroups(page, query)
     } catch (reason) {
-      setDeleteError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : t('error.requestFailed'))
+      setDeleteError(localizedFailureMessage(reason, t))
     } finally { setMutation(null) }
   }
 

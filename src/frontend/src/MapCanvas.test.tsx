@@ -2,6 +2,7 @@ import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MapCanvas } from './MapCanvas'
 import type { MapMarker } from './MapWorkspace'
+import { LocalizationProvider } from './localization'
 
 const leaflet = vi.hoisted(() => {
   const markerInstances: Array<{
@@ -17,6 +18,9 @@ const leaflet = vi.hoisted(() => {
     on: vi.fn(),
     remove: vi.fn(),
   }
+  const zoomControl = { addTo: vi.fn(), getContainer: vi.fn() }
+  zoomControl.addTo.mockReturnValue(zoomControl)
+  const zoom = vi.fn(() => zoomControl)
   map.setView.mockReturnValue(map)
   const layer = { addTo: vi.fn(), removeLayer: vi.fn(), clearLayers: vi.fn() }
   layer.addTo.mockReturnValue(layer)
@@ -31,12 +35,13 @@ const leaflet = vi.hoisted(() => {
     markerInstances.push(marker)
     return marker
   })
-  return { map, layer, circleMarker, markerInstances }
+  return { map, layer, circleMarker, markerInstances, zoomControl, zoom }
 })
 
 vi.mock('leaflet', () => ({
   default: {
     map: vi.fn(() => leaflet.map),
+    control: { zoom: leaflet.zoom },
     layerGroup: vi.fn(() => leaflet.layer),
     circleMarker: leaflet.circleMarker,
     latLngBounds: vi.fn((southWest, northEast) => ({ southWest, northEast })),
@@ -50,6 +55,10 @@ describe('MapCanvas', () => {
     leaflet.circleMarker.mockClear()
     leaflet.layer.clearLayers.mockClear()
     leaflet.layer.removeLayer.mockClear()
+    leaflet.zoom.mockClear()
+    leaflet.zoomControl.addTo.mockClear()
+    leaflet.zoomControl.getContainer.mockReset()
+    window.localStorage.clear()
   })
 
   it('reconciles changed map data without clearing and rebuilding unchanged markers', () => {
@@ -123,5 +132,25 @@ describe('MapCanvas', () => {
     render(<MapCanvas tileLayerUrl={null} tileAttribution={null} markers={[]} customerExtent={extent} customerFitVersion={1}
       onBoundsChange={vi.fn()} onOpenActivity={vi.fn()} onOpenCustomer={vi.fn()} />)
     expect(leaflet.map.setView).toHaveBeenLastCalledWith([40.4, -3.7], 13)
+  })
+
+  it('localizes map zoom labels when the selected interface language is Spanish', () => {
+    window.localStorage.setItem('dictatia.preferredLanguage', 'es-ES')
+    const controls = document.createElement('div')
+    const zoomIn = document.createElement('a')
+    zoomIn.className = 'leaflet-control-zoom-in'
+    const zoomOut = document.createElement('a')
+    zoomOut.className = 'leaflet-control-zoom-out'
+    controls.append(zoomIn, zoomOut)
+    leaflet.zoomControl.getContainer.mockReturnValue(controls)
+
+    render(<LocalizationProvider><MapCanvas tileLayerUrl={null} tileAttribution={null} markers={[]} customerExtent={null} customerFitVersion={0}
+      onBoundsChange={vi.fn()} onOpenActivity={vi.fn()} onOpenCustomer={vi.fn()} /></LocalizationProvider>)
+
+    expect(leaflet.zoom).toHaveBeenCalledWith({ zoomInTitle: 'Acercar', zoomOutTitle: 'Alejar' })
+    expect(zoomIn).toHaveAttribute('aria-label', 'Acercar')
+    expect(zoomIn).toHaveAttribute('title', 'Acercar')
+    expect(zoomOut).toHaveAttribute('aria-label', 'Alejar')
+    expect(zoomOut).toHaveAttribute('title', 'Alejar')
   })
 })
