@@ -107,6 +107,57 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Admin_can_create_more_than_five_invitations_without_triggering_the_normal_action_quota()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+
+        for (var attempt = 0; attempt < 6; attempt++)
+        {
+            var response = await PostWithHeadersAsync(
+                admin,
+                "/api/v1/admin/invitations",
+                await GetCsrfAsync(admin),
+                new CreateInvitationRequest($"member-{attempt}@example.com"),
+                ("Idempotency-Key", $"invite-action-limit-{attempt:D2}"));
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Unknown_email_otp_requests_allow_normal_retries_then_enforce_the_per_email_abuse_limit()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var publicClient = factory.CreateClient();
+        var csrf = await GetCsrfAsync(publicClient);
+
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            using var response = await PostAsync(
+                publicClient,
+                "/api/v1/auth/invitations/otp/request",
+                csrf,
+                new InvitationOtpRequest("unknown@example.com"));
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        }
+
+        using var limited = await PostAsync(
+            publicClient,
+            "/api/v1/auth/invitations/otp/request",
+            csrf,
+            new InvitationOtpRequest("unknown@example.com"));
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+        Assert.True(limited.Headers.TryGetValues("Retry-After", out var retryAfter));
+        Assert.True(int.TryParse(retryAfter.Single(), out var seconds) && seconds > 0);
+        var body = await limited.Content.ReadAsStringAsync();
+        Assert.Contains("rate_limited", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("unknown@example.com", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task New_invitation_sends_safe_notification_and_records_sent_state()
     {
         await postgres.ResetAsync();
@@ -334,14 +385,14 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
         var sender = factory.Services.GetRequiredService<FakeEmailSender>();
         sender.FailDelivery = true;
 
-        for (var index = 0; index < 5; index++)
+        for (var index = 0; index < 30; index++)
         {
             var response = await PostWithHeadersAsync(admin, "/api/v1/admin/invitations", await GetCsrfAsync(admin), new CreateInvitationRequest($"member{index}@example.com"), ("Idempotency-Key", $"invite-key-limit-{index:0000}"));
             Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         }
 
-        var sixthCreate = await PostWithHeadersAsync(admin, "/api/v1/admin/invitations", await GetCsrfAsync(admin), new CreateInvitationRequest("member6@example.com"), ("Idempotency-Key", "invite-key-limit-0006"));
-        Assert.Equal(HttpStatusCode.TooManyRequests, sixthCreate.StatusCode);
+        var thirtyFirstCreate = await PostWithHeadersAsync(admin, "/api/v1/admin/invitations", await GetCsrfAsync(admin), new CreateInvitationRequest("member31@example.com"), ("Idempotency-Key", "invite-key-limit-0031"));
+        Assert.Equal(HttpStatusCode.TooManyRequests, thirtyFirstCreate.StatusCode);
 
         List<Guid> invitationIds;
         using (var scope = factory.Services.CreateScope())
@@ -354,8 +405,8 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         }
 
-        var sixthResend = await PostWithHeadersAsync(admin, $"/api/v1/admin/invitations/{invitationIds[0]}/resend", await GetCsrfAsync(admin), new { }, ("Idempotency-Key", "resend-key-limit-sixth"));
-        Assert.Equal(HttpStatusCode.TooManyRequests, sixthResend.StatusCode);
+        var thirtyFirstResend = await PostWithHeadersAsync(admin, $"/api/v1/admin/invitations/{invitationIds[0]}/resend", await GetCsrfAsync(admin), new { }, ("Idempotency-Key", "resend-key-limit-thirty-first"));
+        Assert.Equal(HttpStatusCode.TooManyRequests, thirtyFirstResend.StatusCode);
     }
 
     [Fact]

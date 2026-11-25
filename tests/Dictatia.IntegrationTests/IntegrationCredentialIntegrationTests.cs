@@ -640,7 +640,7 @@ public sealed class IntegrationCredentialIntegrationTests(IdentityPostgresFixtur
         Assert.Equal(HttpStatusCode.Created, create.StatusCode);
 
         HttpResponseMessage? limited = null;
-        for (var attempt = 0; attempt < 5; attempt++)
+        for (var attempt = 0; attempt < 60; attempt++)
         {
             limited = await admin.GetAsync("/api/v1/admin/integrations");
         }
@@ -676,7 +676,7 @@ public sealed class IntegrationCredentialIntegrationTests(IdentityPostgresFixtur
         Assert.Equal(HttpStatusCode.Created, create.StatusCode);
 
         HttpResponseMessage? limited = null;
-        for (var attempt = 0; attempt < 5; attempt++)
+        for (var attempt = 0; attempt < 60; attempt++)
         {
             limited = await admin.GetAsync($"/api/v1/admin/integrations/{created!.Integration.Id:D}/credentials");
         }

@@ -35,8 +35,8 @@ public sealed class AuthRateLimiter(IMemoryCache cache)
             remoteIp,
             administratorIdentity,
             AdministrativeWindow,
-            ipLimit: 20,
-            identityLimit: 5);
+            ipLimit: 200,
+            identityLimit: 60);
 
     /// <summary>
     /// Consume the bounded source-IP bucket before looking up a technical

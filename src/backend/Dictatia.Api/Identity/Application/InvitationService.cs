@@ -45,8 +45,8 @@ public sealed class InvitationService(
             "invitation-create",
             remoteIp,
             adminUserId.ToString("N"),
-            ipLimit: 20,
-            identityLimit: 5);
+            ipLimit: 100,
+            identityLimit: 30);
         if (!rate.Allowed)
         {
             return InvitationCommandResult.RateLimited(rate.RetryAfterSeconds);

@@ -284,6 +284,8 @@ paths:
         configured limits the endpoint always returns the same 202 response;
         an exhausted IP/email quota or request interval returns the same 429
         response with a bounded Retry-After regardless of account state.
+        Requests allow 20 per normalized email and 60 per source IP in each
+        fifteen-minute window, with a separate 60-second per-email interval.
         SMTP failures remain generic and do not disclose delivery state.
       security: []
       parameters:
@@ -423,7 +425,7 @@ paths:
         password, invitation secret or secret-bearing URL is returned or sent.
         The latest invitation-email delivery metadata is optional and nullable;
         null means that no notification attempt has been recorded. Creation is
-        limited to five operations per Admin and twenty per IP in each
+        limited to thirty operations per Admin and one hundred per IP in each
         fifteen-minute window.
       security:
         - cookieAuth: []
@@ -499,8 +501,8 @@ paths:
         invitation, or change OTP state. Only the latest resend key and result
         are retained; this is not an indefinite idempotency guarantee. A
         PENDING attempt older than 60 seconds may be manually recovered and
-        can produce a duplicate email. Resend is limited to five operations per
-        Admin and twenty per IP in each fifteen-minute window, and the initial
+        can produce a duplicate email. Resend is limited to thirty operations
+        per Admin and one hundred per IP in each fifteen-minute window, and the initial
         SMTP timeout is 15 seconds.
       security:
         - cookieAuth: []
@@ -893,7 +895,11 @@ paths:
       operationId: requestInvitationOtp
       tags: [Invitations, Authentication]
       summary: Request an email verification code
-      description: The response is intentionally generic and does not reveal whether the email has an invitation. A valid request is subject to a 60-second per-email interval and bounded IP/email rate limits.
+      description: >-
+        The response is intentionally generic and does not reveal whether the
+        email has an invitation. Requests allow 20 per normalized email and 60
+        per source IP in each fifteen-minute window, with a 60-second per-email
+        interval.
       security: []
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
