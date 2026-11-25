@@ -22,6 +22,8 @@ public sealed class AiJobMigrationModelTests
     private const string AiJobResultWarningsMigrationId = "20261113160000_AiJobResultWarnings";
     private const string MapCoordinatesMigrationId = "20261118095537_Mvp014LocationCoordinates";
     private const string LanguagePreferencesMigrationId = "20261121160000_Mvp0151LanguagePreferences";
+    private const string DemoDataMigrationId = "20261122120000_Mvp0152DemoData";
+    private const string DemoRelationshipsMigrationId = "20261123120000_Mvp0152DemoRelationships";
 
     [Fact]
     public void Migration_is_discovered_and_its_target_matches_the_snapshot_and_current_model()
@@ -45,9 +47,11 @@ public sealed class AiJobMigrationModelTests
         Assert.Contains(AiJobResultWarningsMigrationId, db.Database.GetMigrations());
         Assert.Contains(MapCoordinatesMigrationId, db.Database.GetMigrations());
         Assert.Contains(LanguagePreferencesMigrationId, db.Database.GetMigrations());
+        Assert.Contains(DemoDataMigrationId, db.Database.GetMigrations());
+        Assert.Contains(DemoRelationshipsMigrationId, db.Database.GetMigrations());
 
         var migrationsAssembly = db.GetService<IMigrationsAssembly>();
-        var migrationType = migrationsAssembly.Migrations[LanguagePreferencesMigrationId];
+        var migrationType = migrationsAssembly.Migrations[DemoRelationshipsMigrationId];
         var migration = (Migration)Activator.CreateInstance(migrationType)!;
         var initializer = db.GetService<IModelRuntimeInitializer>();
         var snapshotModel = initializer.Initialize(migrationsAssembly.ModelSnapshot!.Model, designTime: true).GetRelationalModel();
@@ -68,6 +72,38 @@ public sealed class AiJobMigrationModelTests
             column => column.Name == "PreferredLanguage");
         Assert.Contains(migrationTargetModel.Tables.Single(table => table.Name == "Invitations" && table.Schema == "dictatia").Columns,
             column => column.Name == "PreferredLanguage");
+        Assert.Contains(migrationTargetModel.Tables.Single(table => table.Name == "Customers" && table.Schema == "dictatia").Columns,
+            column => column.Name == "CreationOrigin");
+        Assert.Contains(migrationTargetModel.Tables, table => table.Name == "DemoDataSeedRecords" && table.Schema == "dictatia");
+        Assert.Contains(migrationTargetModel.Tables.Single(table => table.Name == "DemoDataSeedRecords" && table.Schema == "dictatia").Columns,
+            column => column.Name == "GroupCount");
+        Assert.Contains(migrationTargetModel.Tables.Single(table => table.Name == "DemoDataSeedRecords" && table.Schema == "dictatia").Columns,
+            column => column.Name == "ContactCount");
+        Assert.Contains(migrationTargetModel.Tables.Single(table => table.Name == "DemoDataSeedRecords" && table.Schema == "dictatia").Columns,
+            column => column.Name == "CommitmentCount");
+    }
+
+    [Fact]
+    public void Demo_relationships_migration_adds_counts_and_preserves_existing_seed_markers()
+    {
+        var options = new DbContextOptionsBuilder<DictatiaDbContext>()
+            .UseNpgsql("Host=localhost;Database=none;Username=x;Password=x")
+            .Options;
+        using var db = new DictatiaDbContext(options);
+        var migration = (Migration)Activator.CreateInstance(
+            db.GetService<IMigrationsAssembly>().Migrations[DemoRelationshipsMigrationId])!;
+
+        Assert.Equal(6, migration.UpOperations.Count);
+        Assert.Single(migration.UpOperations.OfType<DropCheckConstraintOperation>(), operation =>
+            operation.Name == "CK_DemoDataSeedRecords_Version" && operation.Table == "DemoDataSeedRecords");
+        Assert.Single(migration.UpOperations.OfType<AddCheckConstraintOperation>(), operation =>
+            operation.Name == "CK_DemoDataSeedRecords_Version" && operation.Sql.Contains("demo-v1", StringComparison.Ordinal) && operation.Sql.Contains("demo-v2", StringComparison.Ordinal));
+        Assert.Equal(new[] { "GroupCount", "ContactCount", "CommitmentCount" },
+            migration.UpOperations.OfType<AddColumnOperation>().Select(operation => operation.Name).ToArray());
+        Assert.Single(migration.UpOperations.OfType<AddCheckConstraintOperation>(), operation =>
+            operation.Name == "CK_DemoDataSeedRecords_Counts" && operation.Sql.Contains(">= 0", StringComparison.Ordinal));
+        Assert.Contains(migration.DownOperations.OfType<SqlOperation>(), operation =>
+            operation.Sql.Contains("Cannot roll back demo-v2 metadata", StringComparison.Ordinal));
     }
 
     [Fact]

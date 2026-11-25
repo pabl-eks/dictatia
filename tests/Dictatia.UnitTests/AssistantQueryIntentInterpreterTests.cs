@@ -42,12 +42,14 @@ public sealed class AssistantQueryIntentInterpreterTests
         Assert.Equal("assistant_query_intent", format.GetProperty("name").GetString());
         Assert.True(format.GetProperty("strict").GetBoolean());
         AssertStrictSchema(format.GetProperty("schema"));
+        Assert.Contains("UPCOMING_ACTIVITIES", format.GetProperty("schema").GetProperty("properties").GetProperty("intent").GetProperty("enum").EnumerateArray().Select(item => item.GetString()));
+        Assert.Contains("what commitments do I have this week", root.GetProperty("instructions").GetString(), StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("customerId", requestBody, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
     [InlineData("{\"intent\":\"RUN_SQL\",\"scope\":\"TEAM\",\"lookbackDays\":null,\"customerName\":null,\"overdueOnly\":false}")]
-    [InlineData("{\"intent\":\"PENDING_COMMITMENTS\",\"scope\":\"TEAM\",\"lookbackDays\":999,\"customerName\":null,\"overdueOnly\":false}")]
+    [InlineData("{\"intent\":\"PENDING_COMMITMENTS\",\"scope\":\"TEAM\",\"lookbackDays\":9999,\"customerName\":null,\"overdueOnly\":false}")]
     public async Task Invalid_or_out_of_bounds_model_intents_are_rejected(string modelPayload)
     {
         var provider = CreateProvider(new StubHandler(_ => Task.FromResult(Response(JsonSerializer.Serialize(new
@@ -66,6 +68,8 @@ public sealed class AssistantQueryIntentInterpreterTests
 
         var personal = await interpreter.InterpretAsync("What are my overdue commitments?", CancellationToken.None);
         var gaps = await interpreter.InterpretAsync("Which customers have no activity in 60 days?", CancellationToken.None);
+        var thisWeek = await interpreter.InterpretAsync("qué compromisos tengo para esta semana", CancellationToken.None);
+        var upcoming = await interpreter.InterpretAsync("qué visitas tengo programadas para la semana que viene", CancellationToken.None);
         var ambiguous = await interpreter.InterpretAsync("Tell me something useful", CancellationToken.None);
 
         Assert.Equal(AssistantQueryIntent.PENDING_COMMITMENTS, personal.Intent);
@@ -73,6 +77,10 @@ public sealed class AssistantQueryIntentInterpreterTests
         Assert.True(personal.OverdueOnly);
         Assert.Equal(AssistantQueryIntent.CUSTOMER_ACTIVITY_GAPS, gaps.Intent);
         Assert.Equal(60, gaps.LookbackDays);
+        Assert.Equal(AssistantQueryIntent.PENDING_COMMITMENTS, thisWeek.Intent);
+        Assert.Equal(AssistantQueryScope.PERSONAL, thisWeek.Scope);
+        Assert.Equal(AssistantQueryIntent.UPCOMING_ACTIVITIES, upcoming.Intent);
+        Assert.Equal(AssistantQueryScope.PERSONAL, upcoming.Scope);
         Assert.Equal(AssistantQueryIntent.AMBIGUOUS, ambiguous.Intent);
     }
 

@@ -31,6 +31,9 @@ type Problem = { code?: string }
 const MAX_RECORDING_MILLISECONDS = 60_000
 const MAX_AUDIO_UPLOAD_BYTES = 25_000_000
 const AUDIO_MIME_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']
+const SILENCE_DETECTION_INTERVAL_MILLISECONDS = 100
+const SILENCE_STOP_AFTER_MILLISECONDS = 1_500
+const VOICE_ACTIVITY_RMS_THRESHOLD = 0.018
 
 function getTimeZoneId() {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined } catch { return undefined }
@@ -47,7 +50,64 @@ export function AssistantQueryPanel() {
   const recordingStream = useRef<MediaStream | null>(null)
   const audioChunks = useRef<Blob[]>([])
   const recordingTimer = useRef<number | null>(null)
+  const silenceDetectionTimer = useRef<number | null>(null)
+  const audioContext = useRef<AudioContext | null>(null)
+  const speechDetected = useRef(false)
+  const lastVoiceActivityAt = useRef(0)
   const discardRecordingOnStop = useRef(false)
+
+  const assistantAnswerText = (value: AssistantQueryResponse) => {
+    if (value.status === 'PROPOSAL_REQUIRED' || value.clarificationCode === 'RECORD_REVIEW_REQUIRED')
+      return t('assistant.answer.proposalRequired')
+    if (value.status === 'CLARIFICATION') {
+      switch (value.clarificationCode) {
+        case 'AMBIGUOUS_CUSTOMER': return t('assistant.answer.ambiguousCustomer')
+        case 'TEMPORAL_REFERENCE_UNRESOLVED': return t('assistant.answer.temporalUnresolved')
+        case 'AMBIGUOUS_INTENT': return t('assistant.answer.ambiguousIntent')
+        case 'UNSUPPORTED_INTENT':
+        case 'INVALID_INTENT_RESPONSE': return t('assistant.answer.unsupported')
+        default: return t('assistant.answer.ambiguousIntent')
+      }
+    }
+
+    switch (value.intent) {
+      case 'PENDING_COMMITMENTS':
+        if (value.total === 0) return t('assistant.answer.noCommitments')
+        return t(value.scope === 'PERSONAL' ? 'assistant.answer.commitmentsPersonal' : 'assistant.answer.commitmentsTeam', { count: value.total })
+      case 'RECENT_VISITS':
+        return value.total === 0 ? t('assistant.answer.noRecentVisits') : t('assistant.answer.recentVisits', { count: value.total })
+      case 'UPCOMING_ACTIVITIES':
+        return value.total === 0 ? t('assistant.answer.noUpcomingActivities') : t('assistant.answer.upcomingActivities', { count: value.total })
+      case 'CUSTOMER_LAST_VISIT': {
+        const visit = value.items.find(item => item.recordType === 'ACTIVITY' && item.startsAtUtc)
+        return visit?.startsAtUtc
+          ? t('assistant.answer.customerLastVisit', { date: formatDate(visit.startsAtUtc, { dateStyle: 'medium', timeStyle: 'short' }) })
+          : t('assistant.answer.noCustomerLastVisit')
+      }
+      case 'CUSTOMER_ACTIVITY_GAPS':
+        return value.total === 0 ? t('assistant.answer.noCustomerGaps') : t('assistant.answer.customerGaps', { count: value.total })
+      default:
+        return t('assistant.answer.generic', { count: value.total })
+    }
+  }
+
+  const assistantItemMeta = (item: AssistantQueryItem) => {
+    if (item.recordType === 'COMMITMENT') {
+      const statusKey = item.status === 'COMPLETED' ? 'commitment.status.completed' : item.status === 'CANCELLED' ? 'commitment.status.cancelled' : 'commitment.status.open'
+      const status = t(statusKey)
+      return item.dueDate
+        ? t('assistant.item.commitmentMeta', { status, date: formatDate(new Date(`${item.dueDate}T12:00:00Z`), { dateStyle: 'medium', timeZone: 'UTC' }) })
+        : t('assistant.item.commitmentNoDue', { status })
+    }
+    if (item.recordType === 'ACTIVITY') {
+      const statusKey = item.status === 'COMPLETED' ? 'activityStatus.completed' : item.status === 'CANCELLED' ? 'activityStatus.cancelled' : 'activityStatus.planned'
+      const status = t(statusKey)
+      const date = item.startsAtUtc ? formatDate(item.startsAtUtc, { dateStyle: 'medium', timeStyle: 'short' }) : '—'
+      return t('assistant.item.activityMeta', { status, date })
+    }
+    if (item.status) return t('assistant.item.customerMeta', { status: t(item.status === 'ACTIVE' ? 'common.active' : 'common.inactive') })
+    return null
+  }
 
   const getCsrfToken = useCallback(async () => {
     const response = await fetch('/api/v1/auth/csrf', { credentials: 'include', cache: 'no-store' })
@@ -122,11 +182,58 @@ export function AssistantQueryPanel() {
     }
   }, [getCsrfToken, readFailure, t])
 
+  const stopSilenceDetection = useCallback(() => {
+    if (silenceDetectionTimer.current !== null) window.clearInterval(silenceDetectionTimer.current)
+    silenceDetectionTimer.current = null
+    const context = audioContext.current
+    audioContext.current = null
+    if (context && context.state !== 'closed') void context.close().catch(() => undefined)
+    speechDetected.current = false
+    lastVoiceActivityAt.current = 0
+  }, [])
+
   const stopRecording = useCallback(() => {
     if (recordingTimer.current !== null) window.clearTimeout(recordingTimer.current)
     recordingTimer.current = null
+    stopSilenceDetection()
     if (mediaRecorder.current?.state === 'recording') mediaRecorder.current.stop()
-  }, [])
+  }, [stopSilenceDetection])
+
+  const startSilenceDetection = useCallback((stream: MediaStream) => {
+    const AudioContextConstructor = window.AudioContext
+    if (!AudioContextConstructor) return
+
+    try {
+      const context = new AudioContextConstructor()
+      audioContext.current = context
+      const analyser = context.createAnalyser()
+      analyser.fftSize = 1024
+      context.createMediaStreamSource(stream).connect(analyser)
+      const samples = new Uint8Array(analyser.fftSize)
+      speechDetected.current = false
+      lastVoiceActivityAt.current = 0
+      silenceDetectionTimer.current = window.setInterval(() => {
+        if (mediaRecorder.current?.state !== 'recording') return
+        analyser.getByteTimeDomainData(samples)
+        let sumOfSquares = 0
+        for (const sample of samples) {
+          const normalized = (sample - 128) / 128
+          sumOfSquares += normalized * normalized
+        }
+        const rms = Math.sqrt(sumOfSquares / samples.length)
+        const now = Date.now()
+        if (rms >= VOICE_ACTIVITY_RMS_THRESHOLD) {
+          speechDetected.current = true
+          lastVoiceActivityAt.current = now
+        } else if (speechDetected.current && now - lastVoiceActivityAt.current >= SILENCE_STOP_AFTER_MILLISECONDS) {
+          stopRecording()
+        }
+      }, SILENCE_DETECTION_INTERVAL_MILLISECONDS)
+      if (context.state === 'suspended') void context.resume().catch(() => stopSilenceDetection())
+    } catch {
+      stopSilenceDetection()
+    }
+  }, [stopRecording, stopSilenceDetection])
 
   const startRecording = useCallback(async () => {
     setError(null)
@@ -147,6 +254,7 @@ export function AssistantQueryPanel() {
         if (data.size > 0) audioChunks.current.push(data)
       })
       recorder.addEventListener('stop', () => {
+        stopSilenceDetection()
         const discard = discardRecordingOnStop.current
         discardRecordingOnStop.current = false
         const audio = new Blob(audioChunks.current, { type: recorder.mimeType || 'audio/webm' })
@@ -162,22 +270,25 @@ export function AssistantQueryPanel() {
       }, { once: true })
       recorder.start()
       setRecording(true)
+      startSilenceDetection(stream)
       recordingTimer.current = window.setTimeout(stopRecording, MAX_RECORDING_MILLISECONDS)
     } catch {
+      stopSilenceDetection()
       recordingStream.current?.getTracks().forEach(track => track.stop())
       recordingStream.current = null
       setError(t('error.assistantMicrophoneUnavailable'))
     }
-  }, [stopRecording, submitVoice, t])
+  }, [startSilenceDetection, stopRecording, stopSilenceDetection, submitVoice, t])
 
   useEffect(() => () => {
     if (recordingTimer.current !== null) window.clearTimeout(recordingTimer.current)
+    stopSilenceDetection()
     if (mediaRecorder.current?.state === 'recording') {
       discardRecordingOnStop.current = true
       mediaRecorder.current.stop()
     }
     recordingStream.current?.getTracks().forEach(track => track.stop())
-  }, [])
+  }, [stopSilenceDetection])
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -191,13 +302,20 @@ export function AssistantQueryPanel() {
       <div className="assistant-query-heading">
         <div>
           <h2 id="assistant-query-title"><Phrase source={"Ask the CRM"} /></h2>
-          <p><Phrase source={"Ask about pending commitments, recent visits, or customers without recent activity."} /></p>
+          <p>{t('assistant.suggestions')}</p>
         </div>
       </div>
       <form className="assistant-query-form" onSubmit={handleSubmit}>
         <label htmlFor="assistant-query-text"><Phrase source={"Your question"} /></label>
         <textarea id="assistant-query-text" value={queryText} maxLength={2000} rows={3}
-          onChange={event => setQueryText(event.currentTarget.value)} placeholder={t('assistant.exampleQuestion')} disabled={pending || recording} />
+          onChange={event => setQueryText(event.currentTarget.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault()
+              event.currentTarget.form?.requestSubmit()
+            }
+          }}
+          placeholder={t('assistant.exampleQuestion')} disabled={pending || recording} />
         <div className="assistant-query-actions">
           <button type="submit" disabled={pending || recording || !queryText.trim()}>{pending ? t('assistant.processing') : t('assistant.ask')}</button>
           {recording
@@ -209,14 +327,12 @@ export function AssistantQueryPanel() {
       {pending && <p role="status" className="assistant-query-pending"><Phrase source={"Processing your question…"} /></p>}
       {error && <p role="alert" className="assistant-query-error">{error}</p>}
       {answer && <div className="assistant-query-answer" aria-live="polite">
-        <p className="assistant-query-answer-text">{answer.answerText}</p>
+        <p className="assistant-query-answer-text">{assistantAnswerText(answer)}</p>
         {answer.transcribedQueryText && <p className="assistant-query-transcript"><span><Phrase source={"Recognized question:"} /></span> {answer.transcribedQueryText}</p>}
         {answer.items.length > 0 && <ul className="assistant-query-results">
           {answer.items.map(item => <li key={`${item.recordType}:${item.recordId}`}>
             <a href={item.href}>{item.title}</a>
-            {item.detail && <p>{item.detail}</p>}
-            {item.dueDate && <p>{t('calendar.due')} {formatDate(new Date(`${item.dueDate}T12:00:00Z`), { dateStyle: 'medium', timeZone: 'UTC' })}</p>}
-            {item.startsAtUtc && <p>{formatDate(item.startsAtUtc, { dateStyle: 'medium', timeStyle: 'short' })}</p>}
+            <p>{assistantItemMeta(item)}</p>
           </li>)}
         </ul>}
         {answer.hasMore && <p className="assistant-query-more"><Phrase source={"There are more results. Narrow the question to see a smaller set."} /></p>}

@@ -101,6 +101,27 @@ public sealed class CommercialGroupService(DictatiaDbContext db)
         }
     }
 
+    internal Task<CommercialGroupCreateResult> CreateForDemoDataInTransactionAsync(
+        string? name, string? description, Guid administratorUserId, DateTime nowUtc,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Demo CommercialGroup creation requires the seed transaction.");
+        if (administratorUserId == Guid.Empty)
+            return Task.FromResult(CommercialGroupCreateResult.Conflict("commercial_group_reference_not_found"));
+
+        var errors = Validate(name, description, out var normalizedName, out var normalizedDescription);
+        if (errors.Count > 0) return Task.FromResult(CommercialGroupCreateResult.Validation(errors));
+        var normalizedComparison = CommercialGroupNameNormalization.NormalizeComparison(normalizedName);
+        if (db.CommercialGroups.Local.Any(group => group.NormalizedName == normalizedComparison))
+            return Task.FromResult(CommercialGroupCreateResult.Conflict("commercial_group_name_conflict"));
+
+        var group = new CommercialGroup(normalizedName, normalizedDescription, nowUtc, administratorUserId, null);
+        db.CommercialGroups.Add(group);
+        return Task.FromResult(CommercialGroupCreateResult.Created(group, replayed: false));
+    }
+
     public async Task<CommercialGroupListResult> ListAsync(CommercialGroupListQuery request, CancellationToken cancellationToken)
     {
         var query = db.CommercialGroups.AsNoTracking().AsQueryable();

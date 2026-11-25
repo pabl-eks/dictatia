@@ -12,6 +12,8 @@ using Dictatia.Api.AIProcessing.Application;
 using Dictatia.Api.Calendar.Api;
 using Dictatia.Api.Maps.Api;
 using Dictatia.Api.Maps.Infrastructure;
+using Dictatia.Api.DemoData.Api;
+using Dictatia.Api.DemoData.Infrastructure;
 using Microsoft.OpenApi;
 using Microsoft.AspNetCore.HttpOverrides;
 using System.Globalization;
@@ -250,6 +252,16 @@ builder.Services.AddOpenApi("v1", options =>
             AddResponseHeader(operation, "200", "Location", "uri-reference");
             AddResponseHeader(operation, "201", "Location", "uri-reference");
             AddEtag(operation, "200", "201");
+        }
+
+        if (FindOperation(document, "seedDemoData") is { } seedDemoDataOperation)
+        {
+            AddParameter(seedDemoDataOperation, "X-CSRF-TOKEN", ParameterLocation.Header, false,
+                JsonSchemaType.String, minLength: 1);
+            AddParameter(seedDemoDataOperation, "Idempotency-Key", ParameterLocation.Header, true,
+                JsonSchemaType.String, minLength: 16, maxLength: 128);
+            AddNoStoreHeader(seedDemoDataOperation, "200");
+            AddResponseHeader(seedDemoDataOperation, "429", "Retry-After", type: JsonSchemaType.Integer, minimum: 1);
         }
 
         foreach (var operationId in new[] { "createPrivateNote", "uploadPrivateNoteAudio" })
@@ -634,7 +646,7 @@ builder.Services.AddOpenApi("v1", options =>
                 proposalSchemas["CreationOrigin"] = originSchema;
             }
             SetProposalEnum(originSchema, "STANDARD", "HUMAN_CONFIRMED_AI_PROPOSAL");
-            foreach (var schemaName in new[] { "Activity", "Commitment" })
+            foreach (var schemaName in new[] { "Activity", "Commitment", "CustomerResponse", "CustomerListItem" })
             {
                 if (!proposalSchemas.TryGetValue(schemaName, out var component) || component is not OpenApiSchema schema || schema.Properties is null) continue;
                 if (schema.Properties.ContainsKey("creationOrigin"))
@@ -645,6 +657,8 @@ builder.Services.AddOpenApi("v1", options =>
                         Description = "Server-assigned provenance marker; it is never writable by API clients."
                     };
             }
+            // Customer uses a module-owned enum in the domain; the public API reuses the stable shared enum schema.
+            proposalSchemas.Remove("CustomerCreationOrigin");
             var enumShapes = new Dictionary<string, (string Property, string[] Values)[]>(StringComparer.Ordinal)
             {
                 ["AiProposalResponse"] = [("state", ["DRAFT", "DISCARDED", "CONFIRMED"])],
@@ -1422,6 +1436,7 @@ builder.Services.AddHealthChecks()
 builder.Services.AddDictatiaIdentity(builder.Configuration, builder.Environment);
 builder.Services.AddCalendarModule();
 builder.Services.AddMapsModule();
+builder.Services.AddDemoDataModule();
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     // Forwarded headers are ignored by default. They become effective only
@@ -1541,6 +1556,7 @@ app.MapAiProposalEndpoints();
 app.MapAssistantQueryEndpoints();
 app.MapCalendarEndpoints();
 app.MapMapEndpoints();
+app.MapDemoDataEndpoints();
 
 if (app.Environment.IsEnvironment("Testing"))
 {

@@ -5,6 +5,7 @@ export type ConfirmationDialogConfig = {
   title: string
   description: ReactNode
   confirmLabel: string
+  cancelLabel?: string
   confirmDisabled?: boolean
   confirmClassName?: string
   busyLabel?: string
@@ -15,6 +16,7 @@ export function ConfirmationDialog({
   title,
   description,
   confirmLabel,
+  cancelLabel,
   confirmDisabled = false,
   confirmClassName,
   busyLabel,
@@ -78,7 +80,7 @@ export function ConfirmationDialog({
       <div id={descriptionId} className="confirmation-dialog-description">{description}</div>
       {error && <p role="alert" className="feedback error-feedback">{error}</p>}
       <div className="confirmation-dialog-actions">
-        <button ref={cancelButtonRef} type="button" className="secondary-button" disabled={isSubmitting} onClick={onCancel}>{t('common.cancel')}</button>
+        <button ref={cancelButtonRef} type="button" className="secondary-button" disabled={isSubmitting} onClick={onCancel}>{cancelLabel ?? t('common.cancel')}</button>
         <button type="button" className={confirmClassName} disabled={isSubmitting || confirmDisabled} onClick={onConfirm}>{isSubmitting ? busyLabel ?? t('common.working') : confirmLabel}</button>
       </div>
     </div>

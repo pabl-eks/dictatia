@@ -511,7 +511,7 @@ public sealed class ActivityPersistenceIntegrationTests(IdentityPostgresFixture 
         var now = DateTime.UtcNow;
         var customer = new Customer("Activity customer", null, null, "ES", null, null, null, null, null, null, now, userId, null);
         var contact = new Contact(customer.Id, "Activity contact", null, null, null, now, userId, null);
-        db.Customers.Add(customer);
+        await LegacyUserSeed.InsertCustomerAsync(db, customer);
         db.Contacts.Add(contact);
         await db.SaveChangesAsync();
         return (userId, customer, contact);

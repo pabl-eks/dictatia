@@ -1,9 +1,17 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Dictatia.Api.Shared.Domain;
 
 namespace Dictatia.Api.Customers.Domain;
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum CustomerCreationOrigin
+{
+    STANDARD,
+    HUMAN_CONFIRMED_AI_PROPOSAL
+}
 
 public sealed class Customer
 {
@@ -11,7 +19,8 @@ public sealed class Customer
 
     public Customer(string legalName, string? tradeName, string? taxIdentifier, string taxCountryCode,
         string? normalizedTaxIdentifier, string? email, string? phone, string? website, string? notes,
-        Guid? commercialGroupId, DateTime nowUtc, Guid? userId, Guid? integrationId, Guid? id = null)
+        Guid? commercialGroupId, DateTime nowUtc, Guid? userId, Guid? integrationId, Guid? id = null,
+        CustomerCreationOrigin creationOrigin = CustomerCreationOrigin.STANDARD)
     {
         Id = id ?? Guid.NewGuid();
         LegalName = legalName;
@@ -28,6 +37,7 @@ public sealed class Customer
         Notes = notes;
         CommercialGroupId = commercialGroupId;
         IsActive = true;
+        CreationOrigin = RequireCreationOrigin(creationOrigin);
         CreatedAtUtc = UpdatedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         CreatedByUserId = UpdatedByUserId = userId;
         CreatedByIntegrationId = UpdatedByIntegrationId = integrationId;
@@ -49,6 +59,7 @@ public sealed class Customer
     public string? Notes { get; private set; }
     public Guid? CommercialGroupId { get; private set; }
     public bool IsActive { get; private set; }
+    public CustomerCreationOrigin CreationOrigin { get; private set; } = CustomerCreationOrigin.STANDARD;
     public DateTime CreatedAtUtc { get; private set; }
     public DateTime UpdatedAtUtc { get; private set; }
     public Guid? CreatedByUserId { get; private set; }
@@ -101,6 +112,9 @@ public sealed class Customer
         }
         return Regex.Replace(builder.ToString().Normalize(NormalizationForm.FormC), "\\s+", " ", RegexOptions.CultureInvariant);
     }
+
+    private static CustomerCreationOrigin RequireCreationOrigin(CustomerCreationOrigin value) =>
+        Enum.IsDefined(value) ? value : throw new ArgumentOutOfRangeException(nameof(value));
 }
 
 public sealed class CustomerAddress

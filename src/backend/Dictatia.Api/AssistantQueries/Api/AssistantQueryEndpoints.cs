@@ -376,9 +376,9 @@ public static class AssistantQueryEndpoints
 public sealed record AssistantQueryRequest([property: Required, StringLength(2_000, MinimumLength = 1)] string? QueryText, [property: StringLength(64, MinimumLength = 1)] string? TimeZoneId);
 public sealed record AssistantQueryVoiceRequest([property: Required] Microsoft.AspNetCore.Http.IFormFile Audio, [property: StringLength(64, MinimumLength = 1)] string? TimeZoneId);
 public enum AssistantQueryResponseStatus { ANSWER, CLARIFICATION, PROPOSAL_REQUIRED }
-public enum AssistantQueryResponseIntent { PENDING_COMMITMENTS, RECENT_VISITS, CUSTOMER_LAST_VISIT, CUSTOMER_ACTIVITY_GAPS, RECORD_INSTRUCTION, UNSUPPORTED }
+public enum AssistantQueryResponseIntent { PENDING_COMMITMENTS, RECENT_VISITS, UPCOMING_ACTIVITIES, CUSTOMER_LAST_VISIT, CUSTOMER_ACTIVITY_GAPS, RECORD_INSTRUCTION, UNSUPPORTED }
 public enum AssistantQueryRecordType { COMMITMENT, ACTIVITY, CUSTOMER }
-public enum AssistantQueryClarificationCode { AMBIGUOUS_INTENT, AMBIGUOUS_CUSTOMER, UNSUPPORTED_INTENT, RECORD_REVIEW_REQUIRED, INVALID_INTENT_RESPONSE }
+public enum AssistantQueryClarificationCode { AMBIGUOUS_INTENT, AMBIGUOUS_CUSTOMER, TEMPORAL_REFERENCE_UNRESOLVED, UNSUPPORTED_INTENT, RECORD_REVIEW_REQUIRED, INVALID_INTENT_RESPONSE }
 public sealed record AssistantQueryResponse(AssistantQueryResponseStatus Status, AssistantQueryResponseIntent Intent,
     AssistantQueryScope? Scope, [property: Required, StringLength(1_000, MinimumLength = 1)] string AnswerText, DateTime AsOfUtc, IReadOnlyList<AssistantQueryItemResponse> Items,
     int Total, bool HasMore, AssistantQueryClarificationCode? ClarificationCode, [property: StringLength(2_000)] string? TranscribedQueryText);

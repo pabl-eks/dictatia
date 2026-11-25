@@ -1,12 +1,27 @@
 using System.Text.Json;
 using Dictatia.Api.Customers.Application;
 using Dictatia.Api.Customers.Api;
+using Dictatia.Api.Customers.Domain;
 using Xunit;
 
 namespace Dictatia.UnitTests;
 
 public sealed class CustomerFoundationTests
 {
+    [Fact]
+    public void Customer_creation_origin_defaults_to_standard_and_supports_human_confirmed_ai_proposals()
+    {
+        var now = DateTime.SpecifyKind(new DateTime(2026, 11, 22), DateTimeKind.Utc);
+        var standard = new Customer("Demo standard", null, null, "ES", null, null, null, null, null,
+            null, now, Guid.NewGuid(), null);
+        var confirmed = new Customer("Demo confirmed", null, null, "ES", null, null, null, null, null,
+            null, now, Guid.NewGuid(), null,
+            creationOrigin: CustomerCreationOrigin.HUMAN_CONFIRMED_AI_PROPOSAL);
+
+        Assert.Equal(CustomerCreationOrigin.STANDARD, standard.CreationOrigin);
+        Assert.Equal(CustomerCreationOrigin.HUMAN_CONFIRMED_AI_PROPOSAL, confirmed.CreationOrigin);
+    }
+
     [Fact]
     public void Legal_name_normalization_collapses_whitespace_without_removing_accents()
     {

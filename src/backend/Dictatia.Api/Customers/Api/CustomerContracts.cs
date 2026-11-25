@@ -1,4 +1,5 @@
 using Dictatia.Api.Customers.Application;
+using Dictatia.Api.Customers.Domain;
 
 namespace Dictatia.Api.Customers.Api;
 
@@ -49,6 +50,7 @@ public sealed record AddressSuggestionResponse(
 public sealed record CustomerResponse(
     Guid Id, string LegalName, string? TradeName, string? TaxIdentifier, string TaxCountryCode,
     string? Email, string? Phone, string? Website, string? Notes, bool IsActive,
+    CustomerCreationOrigin CreationOrigin,
     Guid? CommercialGroupId,
     DateTime CreatedAtUtc, DateTime UpdatedAtUtc, Guid? CreatedByUserId, Guid? CreatedByIntegrationId,
     Guid? UpdatedByUserId, Guid? UpdatedByIntegrationId, string? CreatedByUserDisplayName,

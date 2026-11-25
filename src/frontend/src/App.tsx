@@ -35,7 +35,7 @@ type Customer = { id: string; legalName: string; tradeName: string | null; taxId
 type CustomerAddress = { id: string; customerId: string; label: string | null; addressLine1: string | null; addressLine2: string | null; addressLine3: string | null; postalCode: string | null; locality: string | null; province: string | null; countryCode: string; isPrimary: boolean; coordinates?: CoordinatePair | null }
 type Contact = { id: string; customerId: string; name: string; role: string | null; email: string | null; phone: string | null; createdAtUtc: string; updatedAtUtc: string; createdByUserId: string | null; createdByIntegrationId: string | null; updatedByUserId: string | null; updatedByIntegrationId: string | null }
 type CustomerListItem = Pick<Customer, 'id' | 'legalName' | 'tradeName' | 'taxIdentifier' | 'taxCountryCode' | 'commercialGroupId' | 'email' | 'phone' | 'isActive'> & { updatedAtUtc: string }
-type AdminSection = 'users' | 'invitations' | 'integrations'
+type AdminSection = 'users' | 'invitations' | 'integrations' | 'demo-data'
 type CustomerTab = 'general' | 'addresses' | 'contacts' | 'activities' | 'commitments'
 const ADDRESS_EDITING_REASON = 'Finish editing the address to continue.'
 const ADDRESS_EDITING_HELP_ID = 'address-editing-help'
@@ -70,7 +70,7 @@ function customerIdFromPath(path: string) {
 }
 
 function adminSectionFromPath(path: string): AdminSection | null {
-  const section = getPathWithoutQuery(path).match(/^\/admin\/(users|invitations|integrations)$/)?.[1]
+  const section = getPathWithoutQuery(path).match(/^\/admin\/(users|invitations|integrations|demo-data)$/)?.[1]
   return section ? section as AdminSection : null
 }
 
@@ -176,6 +176,9 @@ function DictatiaApplication() {
   const [credentialPages, setCredentialPages] = useState<Record<string, number>>({})
   const [credentialTotals, setCredentialTotals] = useState<Record<string, number>>({})
   const [secretResponse, setSecretResponse] = useState<IntegrationSecretResponse | null>(null)
+  const [showDemoDataPrompt, setShowDemoDataPrompt] = useState(false)
+  const [demoDataSeedPending, setDemoDataSeedPending] = useState(false)
+  const [demoDataError, setDemoDataError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [emailSendingMessage, setEmailSendingMessage] = useState<string | null>(null)
@@ -198,6 +201,7 @@ function DictatiaApplication() {
   const [loginRetryUntil, setLoginRetryUntil] = useState<number | null>(null)
   const [loginRetryNow, setLoginRetryNow] = useState(() => Date.now())
   const adminLoadStarted = useRef(false)
+  const demoDataIdempotencyKey = useRef<string | null>(null)
   const locationPathRef = useRef(locationPath)
   const addressEditingRef = useRef(addressEditing)
   const generalEditingRef = useRef(generalEditing)
@@ -583,6 +587,9 @@ function DictatiaApplication() {
     if (problem.code === 'audio_duration_unknown') return t('error.audioDurationUnknown')
     if (problem.code === 'invalid_audio') return t('error.invalidAudio')
     if (problem.code === 'customer_has_contacts') return t('error.customerDeletionBlocked')
+    if (problem.code === 'demo_data_workspace_not_empty') return t('admin.demoDataWorkspaceNotEmpty')
+    if (problem.code === 'demo_data_already_seeded') return t('admin.demoDataAlreadySeeded')
+    if (problem.code === 'demo_data_concurrent_change') return t('admin.demoDataConcurrentChange')
     if (problem.code === 'contact_not_found') return t('error.contactNotFound')
     if (problem.code === 'address_not_found') return t('error.addressNotFound')
     if (problem.code === 'authentication_failed') return t('auth.authenticationFailed')
@@ -666,7 +673,33 @@ function DictatiaApplication() {
       if (!response.ok) { setError(await readProblem(response)); return }
       const nextUser = created ? await response.json() as User : await (await fetch('/api/v1/auth/me', { credentials: 'include' })).json() as User
       enterAuthenticatedSession(nextUser, true, preferenceRevision)
+      if (created && nextUser.role === 'ADMIN') setShowDemoDataPrompt(true)
     } catch { setError(t('error.requestFailed')) }
+  }
+
+  const seedDemoData = async () => {
+    if (demoDataSeedPending) return
+    setError(null); setMessage(null); setDemoDataSeedPending(true)
+    setDemoDataError(null)
+    const key = demoDataIdempotencyKey.current ?? crypto.randomUUID()
+    demoDataIdempotencyKey.current = key
+    try {
+      const response = await postWithCsrf('/api/v1/admin/demo-data/seed', undefined, { 'Idempotency-Key': key })
+      if (!response.ok) {
+        const problem = await readProblem(response)
+        setError(problem); setDemoDataError(problem)
+        return
+      }
+      const result = await response.json() as { groupCount: number; customerCount: number; contactCount: number; activityCount: number; commitmentCount: number; replayed: boolean }
+      setMessage(t('admin.demoDataLoaded', {
+        groups: formatNumber(result.groupCount),
+        customers: formatNumber(result.customerCount),
+        contacts: formatNumber(result.contactCount),
+        activities: formatNumber(result.activityCount),
+        commitments: formatNumber(result.commitmentCount),
+      }))
+      setShowDemoDataPrompt(false)
+    } catch { setError(t('error.requestFailed')); setDemoDataError(t('error.requestFailed')) } finally { setDemoDataSeedPending(false) }
   }
 
   const submitOtpRequest = async (event: FormEvent<HTMLFormElement>) => {
@@ -953,12 +986,12 @@ function DictatiaApplication() {
       {isCommitmentsPath(locationPath) && <CommitmentsWorkspace currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setCommitmentEditing} onOperationPendingChange={setCommitmentOperationPending} navigate={guardedNavigate} />}
       {isCommercialGroupsPath(locationPath) && <CommercialGroupsPage currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setCommercialGroupEditing} onOperationPendingChange={setCommercialGroupOperationPending} navigate={guardedNavigate} onCreationLockChange={setCreationLockImmediate} />}
       {isPrivateNotesPath(locationPath) && <PrivateNotesPage currentUserId={user!.id} readProblem={readProblem} onEditingChange={setPrivateNoteEditing} onOperationPendingChange={setPrivateNoteOperationPending} onCreationLockChange={setCreationLockImmediate} />}
-      {user?.role === 'ADMIN' && adminSectionFromPath(locationPath) !== null && <AdminPanel section={adminSection} invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} />}
+      {user?.role === 'ADMIN' && adminSectionFromPath(locationPath) !== null && <AdminPanel section={adminSection} invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} onSeedDemoData={seedDemoData} demoDataSeedPending={demoDataSeedPending} demoDataError={demoDataError} />}
       {!isHomePath(locationPath) && !isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCalendarPath(locationPath) && !isMapsPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && !isPrivateNotesPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>{t('workspace.chooseArea')}</h2><p className="page-description">{t('workspace.chooseAreaDescription', { adminSuffix: user?.role === 'ADMIN' ? t('workspace.administrationSuffix') : '' })}</p></section>}
     </ApplicationShell>
   }
 
-  return <>{renderContent()}{pendingNavigation && <ConfirmationDialog title={privateNoteEditing ? t('navigation.privateNoteDiscardTitle') : commitmentEditing ? t('navigation.commitmentDiscardTitle') : activityEditing ? t('navigation.activityDiscardTitle') : commercialGroupEditing ? t('navigation.groupDiscardTitle') : t('navigation.customerDiscardTitle')} description={privateNoteEditing ? t('navigation.privateNoteDiscardDescription') : commitmentEditing ? t('navigation.commitmentDiscardDescription') : activityEditing ? t('navigation.activityDiscardDescription') : commercialGroupEditing ? t('navigation.groupDiscardDescription') : t('navigation.customerDiscardDescription')} confirmLabel={t('common.discardChanges')} returnFocus={pendingNavigation.returnFocus} onCancel={() => { pendingNavigationRef.current = null; setPendingNavigation(null) }} onConfirm={confirmPendingNavigation} />}{emailSendingMessage && <EmailSendingOverlay message={emailSendingMessage} />}{secretResponse && <IntegrationSecretModal result={secretResponse} onClose={() => setSecretResponse(null)} />}</>
+  return <>{renderContent()}{pendingNavigation && <ConfirmationDialog title={privateNoteEditing ? t('navigation.privateNoteDiscardTitle') : commitmentEditing ? t('navigation.commitmentDiscardTitle') : activityEditing ? t('navigation.activityDiscardTitle') : commercialGroupEditing ? t('navigation.groupDiscardTitle') : t('navigation.customerDiscardTitle')} description={privateNoteEditing ? t('navigation.privateNoteDiscardDescription') : commitmentEditing ? t('navigation.commitmentDiscardDescription') : activityEditing ? t('navigation.activityDiscardDescription') : commercialGroupEditing ? t('navigation.groupDiscardDescription') : t('navigation.customerDiscardDescription')} confirmLabel={t('common.discardChanges')} returnFocus={pendingNavigation.returnFocus} onCancel={() => { pendingNavigationRef.current = null; setPendingNavigation(null) }} onConfirm={confirmPendingNavigation} />}{showDemoDataPrompt && user?.role === 'ADMIN' && <DemoDataWelcomeDialog error={demoDataError} isSubmitting={demoDataSeedPending} onLoad={() => void seedDemoData()} onSkip={() => setShowDemoDataPrompt(false)} />}{emailSendingMessage && <EmailSendingOverlay message={emailSendingMessage} />}{secretResponse && <IntegrationSecretModal result={secretResponse} onClose={() => setSecretResponse(null)} />}</>
 }
 
 function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked, navigationBlockedReason, onToggleMobile, onToggleCollapsed, onNavigate, onLanguageChange, onChangePassword, onLogout, children }: {
@@ -1014,6 +1047,7 @@ function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked
           {navButton(t('nav.users'), '/admin/users', adminSection === 'users', 'user-cog')}
           {navButton(t('nav.invitations'), '/admin/invitations', adminSection === 'invitations', 'mail')}
           {navButton(t('nav.integrations'), '/admin/integrations', adminSection === 'integrations', 'plug')}
+        {navButton(t('nav.demoData'), '/admin/demo-data', adminSection === 'demo-data', 'database')}
         </>}
       </nav>
       <div className="sidebar-footer session-actions">
@@ -2711,12 +2745,25 @@ type AdminPanelProps = {
   onDeactivateIntegration: (integration: Integration) => void
   onLoadIntegrations: (page: number) => void
   onLoadCredentials: (integration: Integration, page: number) => void
+  onSeedDemoData: () => void
+  demoDataSeedPending: boolean
+  demoDataError: string | null
 }
 
 function AdminPanel({ section, ...props }: AdminPanelProps) {
   const { t } = useLocalization()
-  const titles: Record<AdminSection, string> = { users: t('nav.users'), invitations: t('nav.invitations'), integrations: t('nav.integrations') }
-  return <section className="page-section admin-page" aria-labelledby="admin-page-title"><div className="page-header"><div><p className="eyebrow">{t('nav.administration')}</p><h2 id="admin-page-title">{titles[section]}</h2><p className="page-description">{t('admin.administrativeActionsRestricted')}</p></div></div>{section === 'invitations' && <InvitationAdminPanel invitations={props.invitations} now={Date.now()} onCreate={props.onCreate} onRevoke={props.onRevokeInvitation} onResend={props.onResendInvitation} />}{section === 'users' && <UserAdminPanel users={props.users} onToggle={props.onToggleUser} />}{section === 'integrations' && <IntegrationAdminPanel integrations={props.integrations} integrationsLoaded={props.integrationsLoaded} integrationPage={props.integrationPage} integrationTotalCount={props.integrationTotalCount} credentialsByIntegration={props.credentialsByIntegration} credentialPages={props.credentialPages} credentialTotals={props.credentialTotals} onCreate={props.onCreateIntegration} onCreateCredential={props.onCreateCredential} onRevokeCredential={props.onRevokeCredential} onDeactivate={props.onDeactivateIntegration} onLoadIntegrations={props.onLoadIntegrations} onLoadCredentials={props.onLoadCredentials} />}</section>
+  const titles: Record<AdminSection, string> = { users: t('nav.users'), invitations: t('nav.invitations'), integrations: t('nav.integrations'), 'demo-data': t('nav.demoData') }
+  return <section className="page-section admin-page" aria-labelledby="admin-page-title"><div className="page-header"><div><p className="eyebrow">{t('nav.administration')}</p><h2 id="admin-page-title">{titles[section]}</h2><p className="page-description">{t('admin.administrativeActionsRestricted')}</p></div></div>{section === 'invitations' && <InvitationAdminPanel invitations={props.invitations} now={Date.now()} onCreate={props.onCreate} onRevoke={props.onRevokeInvitation} onResend={props.onResendInvitation} />}{section === 'users' && <UserAdminPanel users={props.users} onToggle={props.onToggleUser} />}{section === 'integrations' && <IntegrationAdminPanel integrations={props.integrations} integrationsLoaded={props.integrationsLoaded} integrationPage={props.integrationPage} integrationTotalCount={props.integrationTotalCount} credentialsByIntegration={props.credentialsByIntegration} credentialPages={props.credentialPages} credentialTotals={props.credentialTotals} onCreate={props.onCreateIntegration} onCreateCredential={props.onCreateCredential} onRevokeCredential={props.onRevokeCredential} onDeactivate={props.onDeactivateIntegration} onLoadIntegrations={props.onLoadIntegrations} onLoadCredentials={props.onLoadCredentials} />}{section === 'demo-data' && <DemoDataAdminPanel error={props.demoDataError} isSubmitting={props.demoDataSeedPending} onSeed={props.onSeedDemoData} />}</section>
+}
+
+function DemoDataAdminPanel({ error, isSubmitting, onSeed }: { error: string | null; isSubmitting: boolean; onSeed: () => void }) {
+  const { t } = useLocalization()
+  return <div className="admin-content"><p>{t('admin.demoDataDescription')}</p><ul><li>{t('admin.demoDataGroupCount')}</li><li>{t('admin.demoDataCustomerCount')}</li><li>{t('admin.demoDataContactCount')}</li><li>{t('admin.demoDataActivityCount')}</li><li>{t('admin.demoDataCommitmentCount')}</li></ul><p className="page-description">{t('admin.demoDataOneTimeWarning')}</p>{error && <p role="alert" className="feedback error-feedback">{error}</p>}<button type="button" disabled={isSubmitting} onClick={onSeed}>{isSubmitting ? t('admin.demoDataLoading') : t('admin.demoDataLoad')}</button></div>
+}
+
+function DemoDataWelcomeDialog({ error, isSubmitting, onLoad, onSkip }: { error: string | null; isSubmitting: boolean; onLoad: () => void; onSkip: () => void }) {
+  const { t } = useLocalization()
+  return <ConfirmationDialog title={t('admin.demoDataWelcomeTitle')} description={<><p>{t('admin.demoDataDescription')}</p><ul><li>{t('admin.demoDataGroupCount')}</li><li>{t('admin.demoDataCustomerCount')}</li><li>{t('admin.demoDataContactCount')}</li><li>{t('admin.demoDataActivityCount')}</li><li>{t('admin.demoDataCommitmentCount')}</li></ul><p>{t('admin.demoDataOneTimeWarning')}</p></>} confirmLabel={t('admin.demoDataLoad')} busyLabel={t('admin.demoDataLoading')} cancelLabel={t('admin.demoDataSkip')} error={error} isSubmitting={isSubmitting} onCancel={onSkip} onConfirm={onLoad} />
 }
 
 function InvitationAdminPanel({ invitations, now, onCreate, onRevoke, onResend }: { invitations: Invitation[]; now: number; onCreate: (event: FormEvent<HTMLFormElement>) => void; onRevoke: (invitation: Invitation) => void; onResend: (invitation: Invitation) => void }) {

@@ -1,6 +1,6 @@
 # MVP-015 — Bilingual Application, Demo Data and Release Readiness
 
-**Status:** IN_PROGRESS — MVP-015.1 is IN_REVIEW; MVP-015.2 and MVP-015.3 remain PLANNED.
+**Status:** IN_PROGRESS — MVP-015.1 is DONE; MVP-015.2 is IN_REVIEW pending human approval; MVP-015.3 remains PLANNED.
 **Phase:** MVP
 **Purpose:** Close the global MVP release gate through three ordered slices: MVP-015.1 localization, MVP-015.2 opt-in demo data, and MVP-015.3 release readiness. Demo data and release operations follow localization; the global MVP-015 gate remains open until all required slices are accepted.
 
@@ -47,29 +47,33 @@
 
 ### Dataset
 
-- Version a compact fictional dataset in the repository, for example `demo-v1.json`; do not embed real people, companies, recordings, transcripts, provider responses or secrets.
+- Keep a compact fictional dataset in the repository as a versioned fixture (`demo-v2.json` is current; `demo-v1.json` remains historical); do not embed real people, companies, recordings, transcripts, provider responses or secrets.
+- Seed **two CommercialGroups** with three Customers each. The other four Customers remain ungrouped.
 - Seed **10 Customers**, each with one primary fictional address and explicit coordinates so the Customer map can show the demo records. Use clearly labeled fictional names and sample text.
-- For each Customer, seed **two Activities of each current Activity type** (`VISIT`, `CALL`, `EMAIL`, `MEETING`, `MESSAGE`): one historical `COMPLETED` Activity and one `PLANNED` Activity whose start is in the past and therefore overdue. This is 10 Activities per Customer, **100 Activities total**, including 20 `VISIT` records.
+- Seed **two fictional Contacts per Customer** (20 total), using generic demo names and no personal email addresses or phone numbers.
+- For each Customer, seed **two Activities of each current Activity type** (`VISIT`, `CALL`, `EMAIL`, `MEETING`, `MESSAGE`): one historical `COMPLETED` Activity and one `PLANNED` Activity. This is 10 Activities per Customer, **100 Activities total**, including 20 `VISIT` records. Completed visits span several past months; planned examples span past-due and future dates over several months, with each type having five of each across the ten Customers. Schedule all Activities Monday-Friday.
+- Seed **two actionable Commitments per Customer** (20 total), assigned to the bootstrapping Admin, associated with that Customer and one of its demo visit Activities, and using distinct Monday-Friday past/future due dates spread over several months around the injected seed time.
 - Visits are represented by the existing `VISIT` Activity type; do not introduce a separate Visit entity or duplicate visit records.
-- Compute historical and overdue instants from an injected `TimeProvider` at seed time, rather than fixed dates that eventually stop being past. Give VISIT examples coordinate snapshots consistent with their fictional primary address.
-- Attribute all seeded CRM records to the bootstrapping Owner/Admin and use `creationOrigin: STANDARD`. Do not create Contacts, Commitments, AI Jobs, proposals or audio in this package; these were not requested.
+- Compute activity instants and Commitment due dates relative to the injected `TimeProvider` at seed time. Use a deterministic date-seeded random sequence so each load is varied across several months around the current day but reproducible for tests and retries on that day. Keep completed Activities in the past and include both overdue and upcoming planned Activities and Commitments with little same-day concentration. Move weekend dates to the preceding Friday for past records and the following Monday for future records. Give VISIT examples coordinate snapshots consistent with their fictional primary address.
+- Attribute all seeded records to the bootstrapping Owner/Admin. Customers, Activities and Commitments use the read-only `creationOrigin: STANDARD` field; Contacts and CommercialGroups use their existing attribution fields. Normal Customer/Activity/Commitment creation defaults to `STANDARD`, and human-confirmed AI Customer creation uses `HUMAN_CONFIRMED_AI_PROPOSAL`. Do not create AI Jobs, proposals or audio in this package.
 
 ### Recommended one-time flow
 
 - After first-user bootstrap, show an Admin-only, explicitly confirmed **Load demo data** action with a count preview and a clear statement that the operation creates shared CRM records. Offer an explicit Skip action.
 - Implement it through the documented API, proposed as `POST /api/v1/admin/demo-data/seed`. Require an active Admin cookie session, CSRF protection and `Idempotency-Key`; do not permit Bearer integrations to seed data.
 - Permit seeding only while the workspace contains no business records. Refuse a non-empty workspace with a stable `409` Problem Details code rather than mixing fixtures into real CRM data.
-- Create the Customers, Activities and a versioned one-time seed marker in one PostgreSQL transaction, using existing owning-module business rules/operations. A failure rolls back the whole package. A unique seed version protects concurrent/repeated attempts; same-key retries return the stored result without duplicates.
+- Create CommercialGroups, Customers, Contacts, Activities, Commitments and the versioned one-time seed marker in one PostgreSQL transaction, using existing owning-module business rules/operations. A failure rolls back the whole package. A unique seed version protects concurrent/repeated attempts; same-key retries return the stored result without duplicates. Existing `demo-v1` markers remain valid and prevent a second seed; do not rewrite an already loaded dataset.
 - Add only a narrow marker model/migration for the completed seed version, timestamp and initiating user. Do not add generic audit/workflow infrastructure or a destructive “reset demo data” operation.
 - The operation is optional and must never run during startup, migrations, normal application restart or production deployment without the Admin's explicit action.
+- The API returns a minimal seed result (version, counts for Groups, Customers, Contacts, Activities and Commitments, timestamp and replay flag). It does not return seeded CRM identifiers. Customer `creationOrigin` is response-only and does not appear in Customer create/update request schemas.
 
 ### Acceptance and tests
 
-- A fresh, initialized workspace may opt in and receives exactly 10 Customers and 100 Activities with the distribution and statuses above; map, calendar, Customer timelines and Activity lists can display the results.
+- A fresh, initialized workspace may opt in and receives exactly two groups with three Customers each, four ungrouped Customers, 20 Contacts, 100 Activities with the distribution and statuses above, and 20 Commitments. Map, calendar, Customer timelines, Contact lists, Commitment views and Activity lists can display the results.
 - The Spanish/English selector is usable on the post-bootstrap demo-data choice and its confirmation/error messages follow the selected locale.
 - Skip leaves the workspace empty. A non-empty workspace is rejected with no writes. A second user cannot trigger the operation; inactive, anonymous and integration callers are denied.
 - Concurrent requests and retries produce one seed marker and no duplicate records. Injected failures at multiple creation points roll back all seed rows. Application restart does not seed again.
-- Database migration tests preserve existing Customers and Activities. Tests assert exact Customer/activity counts, Activity types/statuses, past/overdue time relationships using a fixed `TimeProvider`, attribution, primary addresses and map coordinates.
+- Database migration tests preserve existing Customers, Contacts, Activities and Commitments. Tests assert group assignment, exact record counts, distinct customer-specific VISIT/MEETING and Commitment content, Activity type/status and multi-month past/future date distribution, weekday-only scheduling, Commitment relationships/owners/due dates, date-seeded variation using a fixed `TimeProvider`, attribution, primary addresses and map coordinates.
 - Tests use only fictional package data and mock boundaries. They make no real AI, geocoding, email-provider or map-provider calls.
 
 ## 4. Work package C — existing deployment and release operations
@@ -91,7 +95,7 @@ Only after A and B pass their checks, complete the currently planned MVP-015 wor
 2. Implement and verify MVP-015.1 localization.
 3. Implement the versioned fictional dataset, Admin confirmation flow, one-time marker/migration, atomic seed operation and PostgreSQL/API/security/concurrency tests in MVP-015.2.
 4. Complete deployment, restore, credential, end-to-end, mobile and accessibility checks in MVP-015.3.
-5. Update acceptance evidence and leave each delivered slice IN_REVIEW for human approval. Do not merge or mark the global MVP-015 gate DONE automatically.
+5. Update acceptance evidence, leave each delivered slice IN_REVIEW until human approval, and mark only that slice DONE after acceptance. Do not mark the global MVP-015 gate DONE automatically.
 
 ## 7. Ratified implementation decisions
 
@@ -103,7 +107,7 @@ Only after A and B pass their checks, complete the currently planned MVP-015 wor
 
 ## 8. MVP-015.1 implementation record
 
-**Status: IN_REVIEW.** The approved localization slice is implemented on `feat/mvp-015.1-localization`. MVP-015.2 demo data and MVP-015.3 release readiness remain PLANNED and are not included.
+**Status: DONE.** Human approval was recorded on 2026-11-22 and the implementation was merged through [PR #25](https://github.com/pabl-eks/dictatia/pull/25). MVP-015.2 is tracked below; MVP-015.3 release readiness remains PLANNED.
 
 ### Delivered
 
@@ -115,13 +119,48 @@ Only after A and B pass their checks, complete the currently planned MVP-015 wor
 
 ### Verification results
 
-- `dotnet build Dictatia.slnx --no-restore --configuration Release`: passed with zero warnings/errors.
+- `dotnet build Dictatia.slnx --no-restore --configuration Release`: passed with no errors. The local environment emitted NU1900 warnings because NuGet vulnerability metadata was unreachable.
 - Backend unit tests: 270 passed.
 - Backend integration tests: 251 passed, including PostgreSQL migration compatibility and identity/email locale flows.
 - OpenAPI contract tests: 23 passed.
 - `dotnet format --verify-no-changes Dictatia.slnx --no-restore`: passed.
 - Frontend lint: passed.
-- Frontend tests: 255 passed.
+- Frontend tests: 262 passed.
 - Frontend production build: passed. Vite reports the main JavaScript chunk is above its 500 kB advisory threshold.
+- GitHub PR #25 backend, frontend and Compose CI checks passed after the follow-up fixes to runtime OpenAPI metadata, Activity expansion and localized CSRF errors.
 
-The dedicated `dotnet ef migrations has-pending-model-changes` command could not run because dotnet-ef is not installed in the environment. The migration model test and historical-schema integration tests passed. No provider calls, CRM data changes, secrets, commits, pushes or pull requests were made.
+The dedicated `dotnet ef migrations has-pending-model-changes` command could not run because dotnet-ef is not installed in the environment. The migration model test and historical-schema integration tests passed. No provider calls, CRM data changes or secrets were used.
+
+## 9. MVP-015.2 implementation record
+
+**Status: IN_REVIEW.** Implementation is complete; human acceptance is pending. The focused PostgreSQL integration suite for `demo-v2` could not be executed because Docker access was denied, so this verification remains open. The global MVP-015 release gate remains IN_PROGRESS, and MVP-015.3 has not started.
+
+### Delivered
+
+- Added the API-first Admin-only `POST /api/v1/admin/demo-data/seed` contract and runtime endpoint. It requires the cookie session, active Admin membership, CSRF and `Idempotency-Key`; Bearer security is excluded. It refuses non-empty workspaces, replays the stored response for the same key, and reports stable conflicts for a different key or concurrent workspace change.
+- Added the embedded `demo-v2` fictional fixture with two CommercialGroups, three assigned Customers per group, four ungrouped Customers, one primary address and map coordinates per Customer, two generic Contacts per Customer, and two Commitments per Customer. It creates 100 Activities with two of every Activity type per Customer, one historical `COMPLETED` and one `PLANNED` item for each type. VISIT and MEETING titles and summaries use distinct customer-specific fictional commercial scenarios rather than repeating a single template. Completed Activities are dated across several past months; planned Activities are date-seeded across past and future, with five upcoming and five overdue examples per type. Activities and due dates fall Monday-Friday. VISIT coordinate snapshots match their primary fictional address. The `demo-v1` fixture and existing seed markers remain compatible and are never rewritten.
+- The API creates Groups, Customers, Contacts, Activities and Commitments through owning-module validation/operations in one PostgreSQL transaction. Each Commitment is assigned to the bootstrapping Admin and linked to the same Customer's demo VISIT Activity; each Customer gets one past-due and one future-due Commitment with distinct descriptions and due dates spread over several months. A pseudo-random sequence seeded from the current UTC calendar day changes the sample schedule each day while remaining reproducible for tests and retries on that day. A serialized seed lock, serializable transaction and one-time version marker protect concurrency and atomicity. No startup seeding, reset endpoint, provider call, AI data or external-service call was added.
+- Added `creationOrigin` to Customer persistence and read responses only. Existing rows migrate to `STANDARD`; ordinary creates and demo data use `STANDARD`; human-confirmed AI Customer creation uses `HUMAN_CONFIRMED_AI_PROPOSAL`. Customer create/update requests cannot write this field.
+- Added an English/Spanish post-bootstrap confirmation and later Admin page listing exact group/customer/contact/activity/commitment counts, plus an explicit Skip action. The API result persists and returns the same counts without record identifiers. Skipping does not seed, and login does not show the prompt again.
+- Updated Calendar to start weeks on Monday. Desktop card hover animates a slight card enlargement and the expanded event-details preview; keyboard focus and mobile long-press previews remain available.
+- Added failure-path, PostgreSQL transaction rollback/retry, exact relationship/cardinality, per-Customer VISIT/MEETING title and summary variation, same-key replay, concurrent request, non-empty workspace, Admin-versus-Member, legacy `demo-v1` marker, Customer provenance, migration and frontend coverage. Updated historical migration test fixtures to insert against their intended old schema.
+
+### Verification results
+
+The initial `demo-v1` implementation checks on 2026-11-22 passed 283 unit, 259 PostgreSQL integration, 24 OpenAPI contract and 264 frontend tests. The `demo-v2` extension checks on 2026-11-23 and content refinements on 2026-11-24 are:
+
+- Release solution build: passed with 0 errors. NU1900 warnings remain because NuGet vulnerability metadata was unreachable.
+- Backend unit tests: **284 passed**, including migration snapshot/target-model consistency and the relationship migration operation checks.
+- OpenAPI contract tests: **24 passed**, including the `demo-v2` response version and all five count fields.
+- PostgreSQL/Testcontainers integration tests: **not verified**. The sandbox denied access to `npipe://./pipe/docker_engine`; an elevated retry was blocked by Windows process creation (`Access denied`). The exact fixture relationship/cardinality, rollback, legacy-marker, concurrency and endpoint tests are present but have not run in this environment.
+- Frontend tests: **264 passed**; TypeScript lint passed; production build passed. Vite reports the existing main JavaScript chunk above its 500 kB advisory threshold.
+- `dotnet format Dictatia.slnx --verify-no-changes --no-restore`: passed.
+- Redocly OpenAPI lint: valid with two existing warnings in `CommitmentMergePatch` `allOf` schemas.
+- No `.env` changes or real AI, Geoapify, email or map-provider calls were made. Review of the changed fixture and configuration found only fictional sample data and no credentials.
+- 2026-11-24 demo/calendar refinement: Release build passed; 284 unit tests, 24 contract tests and 8 focused CalendarPage tests passed; frontend lint/build and `dotnet format --verify-no-changes` passed. Fixture checks assert customer-specific descriptions, month-spanning past/future dates and weekday-only scheduling. Compose images rebuilt with the corporate CA override; API returned Healthy, frontend returned 200, PostgreSQL was healthy, and aggregate business-record counts were zero. Integration tests assert these relationships/date constraints but remain unverified because Testcontainers cannot access Docker's named pipe in the agent sandbox.
+
+### Remaining review risks
+
+- Demo addresses and coordinates are entirely synthetic and suitable only for product demonstration; the points are approximate and must not be treated as real navigation data.
+- Seeding is intentionally irreversible through the product API. An Admin must choose carefully; a workspace with any business records is rejected.
+- MVP-015.3 deployment and restore verification remains outstanding. This MVP-015.2 review does not close the global release gate.

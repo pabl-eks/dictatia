@@ -60,6 +60,58 @@ public sealed class OpenApiContractTests
     }
 
     [Fact]
+    public void Mvp0152_demo_seed_is_admin_cookie_only_idempotent_and_customer_origin_is_read_only()
+    {
+        var document = LoadContract();
+        var paths = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("paths")]);
+        var components = Assert.IsType<YamlMappingNode>(document[new YamlScalarNode("components")]);
+        var schemas = Assert.IsType<YamlMappingNode>(components[new YamlScalarNode("schemas")]);
+        var parameters = Assert.IsType<YamlMappingNode>(components[new YamlScalarNode("parameters")]);
+        var seed = Mapping(Mapping(paths, "/api/v1/admin/demo-data/seed"), "post");
+
+        Assert.Equal("seedDemoData", Scalar(seed, "operationId"));
+        var securityNames = Sequence(seed, "security").Children
+            .SelectMany(item => Assert.IsType<YamlMappingNode>(item).Children.Keys.Select(key => key.ToString()))
+            .ToArray();
+        Assert.Contains("cookieAuth", securityNames);
+        Assert.DoesNotContain("bearerAuth", securityNames);
+        var parameterReferences = Sequence(seed, "parameters").Children
+            .Select(parameter => Scalar(Assert.IsType<YamlMappingNode>(parameter), "$ref"))
+            .ToArray();
+        Assert.Contains("#/components/parameters/CsrfHeader", parameterReferences);
+        Assert.Contains("#/components/parameters/DemoDataIdempotencyKey", parameterReferences);
+        var keySchema = Mapping(Mapping(parameters, "DemoDataIdempotencyKey"), "schema");
+        Assert.Equal("16", Scalar(keySchema, "minLength"));
+        Assert.Equal("128", Scalar(keySchema, "maxLength"));
+        Assert.Equal("#/components/responses/DemoDataConflict", Scalar(Mapping(Mapping(seed, "responses"), "409"), "$ref"));
+
+        var demoResponse = Mapping(Mapping(schemas, "DemoDataSeedResponse"), "properties");
+        Assert.Equal("demo-v2", Sequence(Mapping(demoResponse, "version"), "enum").Children.Single().ToString());
+        foreach (var count in new[] { "groupCount", "customerCount", "contactCount", "activityCount", "commitmentCount" })
+        {
+            Assert.Equal("integer", Scalar(Mapping(demoResponse, count), "type"));
+            Assert.Equal("0", Scalar(Mapping(demoResponse, count), "minimum"));
+        }
+        var requiredDemoFields = Sequence(Mapping(schemas, "DemoDataSeedResponse"), "required")
+            .Children.Select(value => value.ToString()).ToArray();
+        Assert.Contains("groupCount", requiredDemoFields);
+        Assert.Contains("contactCount", requiredDemoFields);
+        Assert.Contains("commitmentCount", requiredDemoFields);
+
+        foreach (var schemaName in new[] { "Customer", "CustomerListItem" })
+        {
+            var origin = Mapping(Mapping(Mapping(schemas, schemaName), "properties"), "creationOrigin");
+            Assert.Equal("#/components/schemas/CreationOrigin", Scalar(origin, "$ref"));
+            Assert.Equal("true", Scalar(origin, "readOnly"));
+        }
+
+        var customerRequestProperties = Mapping(Mapping(schemas, "CreateCustomerRequest"), "properties");
+        Assert.DoesNotContain(customerRequestProperties.Children.Keys, key => key.ToString() == "creationOrigin");
+        Assert.Equal(new[] { "STANDARD", "HUMAN_CONFIRMED_AI_PROPOSAL" },
+            Sequence(Mapping(schemas, "CreationOrigin"), "enum").Children.Select(value => value.ToString()).ToArray());
+    }
+
+    [Fact]
     public void Geoapify_suggestions_and_primary_customer_map_extent_are_documented()
     {
         var document = LoadContract();
@@ -960,6 +1012,8 @@ public sealed class OpenApiContractTests
         var queryRequest = Mapping(schemas, "AssistantQueryRequest");
         Assert.Equal("2000", Scalar(Mapping(Mapping(queryRequest, "properties"), "queryText"), "maxLength"));
         var response = Mapping(schemas, "AssistantQueryResponse");
+        Assert.Contains("UPCOMING_ACTIVITIES", Sequence(Mapping(Mapping(response, "properties"), "intent"), "enum").Children.Select(node => node.ToString()));
+        Assert.Contains("TEMPORAL_REFERENCE_UNRESOLVED", Sequence(Mapping(Mapping(response, "properties"), "clarificationCode"), "enum").Children.Select(node => node.ToString()));
         Assert.Contains("CUSTOMER_LAST_VISIT", Sequence(Mapping(Mapping(response, "properties"), "intent"), "enum").Children.Select(node => node.ToString()));
         Assert.Contains("CUSTOMER_ACTIVITY_GAPS", Sequence(Mapping(Mapping(response, "properties"), "intent"), "enum").Children.Select(node => node.ToString()));
         var item = Mapping(schemas, "AssistantQueryItem");

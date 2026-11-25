@@ -485,6 +485,13 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("CreationOrigin")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasDefaultValue("STANDARD");
+
                     b.Property<Guid?>("CreatedByIntegrationId")
                         .HasColumnType("uuid");
 
@@ -586,7 +593,61 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         {
                             t.HasCheckConstraint("CK_Customers_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
 
+                            t.HasCheckConstraint("CK_Customers_CreationOrigin", "\"CreationOrigin\" IN ('STANDARD', 'HUMAN_CONFIRMED_AI_PROPOSAL')");
+
                             t.HasCheckConstraint("CK_Customers_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
+                        });
+                });
+
+            modelBuilder.Entity("Dictatia.Api.DemoData.Domain.DemoDataSeedRecord", b =>
+                {
+                    b.Property<string>("Version")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<int>("ActivityCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("GroupCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ActivityTypeCountsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<int>("CustomerCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ContactCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CommitmentCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("IdempotencyKey")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("RequestFingerprint")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<Guid>("SeededByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("SeededAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Version");
+
+                    b.HasIndex("SeededByUserId");
+
+                    b.ToTable("DemoDataSeedRecords", "dictatia", t =>
+                        {
+                            t.HasCheckConstraint("CK_DemoDataSeedRecords_Version", "\"Version\" IN ('demo-v1', 'demo-v2')");
+                            t.HasCheckConstraint("CK_DemoDataSeedRecords_Counts", "\"GroupCount\" >= 0 AND \"CustomerCount\" >= 0 AND \"ContactCount\" >= 0 AND \"ActivityCount\" >= 0 AND \"CommitmentCount\" >= 0");
                         });
                 });
 
@@ -1819,6 +1880,15 @@ namespace Dictatia.Api.Identity.Infrastructure.Migrations
                         .WithMany()
                         .HasForeignKey("UpdatedByUserId")
                         .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("Dictatia.Api.DemoData.Domain.DemoDataSeedRecord", b =>
+                {
+                    b.HasOne("Dictatia.Api.Identity.Domain.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("SeededByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Dictatia.Api.Customers.Domain.CustomerAddress", b =>

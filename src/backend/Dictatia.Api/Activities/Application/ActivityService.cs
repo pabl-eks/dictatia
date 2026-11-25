@@ -163,13 +163,29 @@ public sealed class ActivityService(
         Guid confirmingUserId,
         CancellationToken cancellationToken)
     {
+        return await CreateInTransactionAsync(customerId, request, confirmingUserId, DateTime.UtcNow,
+            ActivityCreationOrigin.HUMAN_CONFIRMED_AI_PROPOSAL, saveChanges: true, cancellationToken);
+    }
+
+    internal Task<ActivityCreateResult> CreateForDemoDataInTransactionAsync(
+        Guid customerId, CreateActivityCommand request, Guid administratorUserId, DateTime nowUtc,
+        CancellationToken cancellationToken) =>
+        CreateInTransactionAsync(customerId, request, administratorUserId, nowUtc,
+            ActivityCreationOrigin.STANDARD, saveChanges: false, cancellationToken);
+
+    private async Task<ActivityCreateResult> CreateInTransactionAsync(
+        Guid customerId, CreateActivityCommand request, Guid actorUserId, DateTime nowUtc,
+        ActivityCreationOrigin creationOrigin, bool saveChanges, CancellationToken cancellationToken)
+    {
         if (db.Database.CurrentTransaction is null)
-            throw new InvalidOperationException("AI proposal Activity creation requires the caller's transaction.");
-        if (confirmingUserId == Guid.Empty)
+            throw new InvalidOperationException("Activity creation requires the caller's transaction.");
+        if (actorUserId == Guid.Empty)
             return ActivityCreateResult.Conflict("activity_reference_conflict");
 
         var errors = ValidateValues(request.Title, request.Type, request.Status, request.StartsAtUtc, request.EndsAtUtc,
             request.Notes, request.Summary, request.Location, request.ResponsibleUserId, request.ContactIds, out var contacts);
+        var coordinateErrors = ValidateCoordinates(request.Latitude, request.Longitude, out var coordinates);
+        foreach (var error in coordinateErrors) errors[error.Key] = error.Value;
         if (errors.Count > 0) return ActivityCreateResult.Validation(errors);
 
         if (await customers.LockCustomerForContactAsync(customerId, cancellationToken) is null)
@@ -185,16 +201,15 @@ public sealed class ActivityService(
                 ["responsibleUserId"] = ["The responsible user must be an active member."]
             });
 
-        var now = DateTime.UtcNow;
         var activity = new Activity(customerId, request.Title!, request.Type, request.Status, request.StartsAtUtc,
             request.EndsAtUtc, request.Notes, request.Summary, request.Location, request.ResponsibleUserId,
-            now, confirmingUserId, integrationId: null,
-            creationOrigin: ActivityCreationOrigin.HUMAN_CONFIRMED_AI_PROPOSAL);
+            nowUtc, actorUserId, integrationId: null, creationOrigin: creationOrigin,
+            coordinates: coordinates);
         db.Activities.Add(activity);
         foreach (var contactId in contacts)
             db.ActivityContacts.Add(ActivityContact.ForCustomer(activity.Id, contactId, customerId, customerId));
 
-        await db.SaveChangesAsync(cancellationToken);
+        if (saveChanges) await db.SaveChangesAsync(cancellationToken);
         return ActivityCreateResult.Success(activity, replayed: false);
     }
 

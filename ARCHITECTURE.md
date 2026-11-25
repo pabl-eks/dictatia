@@ -429,13 +429,18 @@ sequenceDiagram
 Structured questions use `POST /api/v1/assistant/queries` or the transient
 `/voice` operation. Only a bounded intent and parameters reach the application;
 validated parameters enter ordinary authorized CRM query services or narrow
-aggregate reads, and the API returns deterministic facts and typed links. Voice
-reuses the existing transcription adapter without creating a Private Note or
-AI Job. Responses are uncached and are not persisted. An ambiguous intent or
-Customer match asks for clarification. A record instruction opens the existing
-Private Notes review workflow and cannot write directly. MVP-012.2 does not
-depend on AI-assisted Customer creation. Calendar and map read the existing CRM
-modules and have no AI-processing dependency.
+aggregate reads, and the API returns deterministic facts and typed links. Date
+phrases resolve to bounded local calendar ranges before the corresponding
+Commitment due-date or Activity start-date query. An ambiguous or unsupported
+date reference asks for clarification rather than dropping the filter. First-
+party summaries and metadata use the selected typed UI locale; CRM titles and
+other stored/user-entered values retain their source language. Voice reuses the
+existing transcription adapter without creating a Private Note or AI Job.
+Responses are uncached and are not persisted. An ambiguous intent or Customer
+match asks for clarification. A record instruction opens the existing Private
+Notes review workflow and cannot write directly. MVP-012.2 does not depend on
+AI-assisted Customer creation. Calendar and map read the existing CRM modules
+and have no AI-processing dependency.
 
 ### AI boundaries
 
@@ -477,6 +482,7 @@ modules and have no AI-processing dependency.
 - Store files outside the web root with generated storage keys, strict access control and authenticated download endpoints. Keep audio metadata in PostgreSQL.
 - Preserve the existing stage/finalize/metadata-commit/reconcile protocol for file-versus-database inconsistencies; do not claim a distributed transaction. Retain owner-private source audio by default until manual deletion. Define behavior for source deletion during processing, private transcripts/jobs/proposals and confirmed CRM references without leaving dangling file references. Full retention/export/erasure controls remain later work.
 - Separate original transcription, AI-generated draft, user edits and confirmed business records; keep enough provenance for traceability without retaining unnecessary sensitive content.
+- Keep `creationOrigin` as a read-only, non-sensitive creation-path marker on Activities, Commitments and Customers. `STANDARD` is the default; `HUMAN_CONFIRMED_AI_PROPOSAL` is set only by a human-confirmed proposal transaction. Never expose private AI Job, proposal, note, recording or evidence identifiers through shared CRM records.
 - Implement the MVP's manual deletion and private-content lifecycle; advanced configurable retention/export/erasure workflows and embeddings are deferred. Disclose provider-side retention before MVP-011 real processing.
 - Introduce pgvector and embedding versioning only with V2 semantic-search requirements. Index authorization-relevant and retrieval filters.
 
