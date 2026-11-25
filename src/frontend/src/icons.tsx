@@ -1,4 +1,4 @@
-import { CalendarClock, CalendarDays, ClipboardCheck, FileText, House, KeyRound, LogOut, Mail, MapPin, MessageCircle, Network, Phone, Plug, UserCog, Users, Video } from 'lucide-react'
+import { CalendarClock, CalendarDays, ClipboardCheck, Database, FileText, House, KeyRound, LogOut, Mail, MapPin, MessageCircle, Network, Phone, Plug, UserCog, Users, Video } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
 export const navigationIcons = {
@@ -8,6 +8,7 @@ export const navigationIcons = {
   'user-cog': UserCog,
   mail: Mail,
   plug: Plug,
+  database: Database,
   'calendar-clock': CalendarClock,
   'calendar-days': CalendarDays,
   'map-pin': MapPin,

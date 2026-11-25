@@ -8,7 +8,8 @@ public sealed record CustomerListQuery(bool? IsActive, string? Locality, string?
     string? Query, string? TaxIdentifier, Guid? CommercialGroupId, bool WithoutGroup, string Sort, bool Descending, int Page, int PageSize);
 
 public sealed record CustomerListItem(Guid Id, string LegalName, string? TradeName, string? TaxIdentifier,
-    string TaxCountryCode, Guid? CommercialGroupId, string? Email, string? Phone, bool IsActive, DateTime UpdatedAtUtc);
+    string TaxCountryCode, Guid? CommercialGroupId, string? Email, string? Phone, bool IsActive,
+    CustomerCreationOrigin CreationOrigin, DateTime UpdatedAtUtc);
 
 public sealed record CustomerListResult(IReadOnlyList<CustomerListItem> Items, int Page, int PageSize, int Total);
 
@@ -81,7 +82,8 @@ public sealed class CustomerQueryService(DictatiaDbContext db)
         };
         var items = await ordered.Skip((request.Page - 1) * request.PageSize).Take(request.PageSize)
             .Select(customer => new CustomerListItem(customer.Id, customer.LegalName, customer.TradeName, customer.TaxIdentifier,
-                customer.TaxCountryCode, customer.CommercialGroupId, customer.Email, customer.Phone, customer.IsActive, customer.UpdatedAtUtc))
+                customer.TaxCountryCode, customer.CommercialGroupId, customer.Email, customer.Phone, customer.IsActive,
+                customer.CreationOrigin, customer.UpdatedAtUtc))
             .ToListAsync(cancellationToken);
         return new CustomerListResult(items, request.Page, request.PageSize, total);
     }

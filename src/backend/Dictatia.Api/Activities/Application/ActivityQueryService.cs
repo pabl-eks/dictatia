@@ -141,6 +141,20 @@ public sealed class ActivityQueryService(
         return query.CountAsync(cancellationToken);
     }
 
+    public Task<int> CountPlannedActivitiesInRangeAsync(
+        DateTime fromUtc,
+        DateTime toUtc,
+        Guid? responsibleUserId,
+        CancellationToken cancellationToken)
+    {
+        if (fromUtc > toUtc) return Task.FromResult(0);
+        var query = db.Activities.AsNoTracking()
+            .Where(activity => activity.Status == ActivityStatus.PLANNED &&
+                activity.StartsAtUtc >= fromUtc && activity.StartsAtUtc <= toUtc);
+        if (responsibleUserId is { } ownerId) query = query.Where(activity => activity.ResponsibleUserId == ownerId);
+        return query.CountAsync(cancellationToken);
+    }
+
     public async Task<HashSet<Guid>> FindCustomerIdsWithActivitySinceAsync(
         IReadOnlyCollection<Guid> customerIds,
         DateTime fromUtc,

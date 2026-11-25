@@ -1,0 +1,34 @@
+{
+  "version": "demo-v2",
+  "groups": [
+    { "key": "demo-group-a", "name": "Grupo Demo A", "description": "Fictional demo customer group A." },
+    { "key": "demo-group-b", "name": "Grupo Demo B", "description": "Fictional demo customer group B." }
+  ],
+  "customers": [
+    { "legalName": "Cliente Demo Centro 01, S.L.", "addressLine1": "Calle Ficticia 1", "postalCode": "28001", "locality": "Madrid", "province": "Madrid", "latitude": 40.4168, "longitude": -3.7038, "groupKey": "demo-group-a", "visitFocus": "consumo mensual de discos de corte y guantes", "meetingFocus": "niveles de stock para el taller de mecanizado", "followUpAction": "muestra de discos de corte" },
+    { "legalName": "Cliente Demo Este 02, S.L.", "addressLine1": "Avenida de Muestra 2", "postalCode": "08001", "locality": "Barcelona", "province": "Barcelona", "latitude": 41.3874, "longitude": 2.1686, "groupKey": "demo-group-a", "visitFocus": "flujo de preparación de pedidos y embalaje", "meetingFocus": "integración de lectores con el sistema de almacén", "followUpAction": "prueba de embalaje para expediciones" },
+    { "legalName": "Cliente Demo Levante 03, S.L.", "addressLine1": "Calle Inventada 3", "postalCode": "46001", "locality": "Valencia", "province": "Valencia", "latitude": 39.4699, "longitude": -0.3763, "groupKey": "demo-group-a", "visitFocus": "gafas antivaho y protección en zonas húmedas", "meetingFocus": "pruebas de ajuste del equipo de protección", "followUpAction": "tallas disponibles de las gafas" },
+    { "legalName": "Cliente Demo Sur 04, S.L.", "addressLine1": "Plaza de Ejemplo 4", "postalCode": "41001", "locality": "Sevilla", "province": "Sevilla", "latitude": 37.3891, "longitude": -5.9845, "groupKey": "demo-group-b", "visitFocus": "ventanas de entrega y recepción de mercancía", "meetingFocus": "planificación de rutas para pedidos urgentes", "followUpAction": "calendario de entregas" },
+    { "legalName": "Cliente Demo Ebro 05, S.L.", "addressLine1": "Paseo Ficticio 5", "postalCode": "50001", "locality": "Zaragoza", "province": "Zaragoza", "latitude": 41.6488, "longitude": -0.8891, "groupKey": "demo-group-b", "visitFocus": "lubricantes para el mantenimiento de maquinaria", "meetingFocus": "intervalos de mantenimiento preventivo", "followUpAction": "fichas de compatibilidad de lubricantes" },
+    { "legalName": "Cliente Demo Norte 06, S.L.", "addressLine1": "Calle de Muestra 6", "postalCode": "48001", "locality": "Bilbao", "province": "Bizkaia", "latitude": 43.2630, "longitude": -2.9350, "groupKey": "demo-group-b", "visitFocus": "disponibilidad de cableado y material eléctrico", "meetingFocus": "reposición de componentes de alta rotación", "followUpAction": "listado de referencias eléctricas" },
+    { "legalName": "Cliente Demo Costa 07, S.L.", "addressLine1": "Avenida Ficticia 7", "postalCode": "29001", "locality": "Malaga", "province": "Malaga", "latitude": 36.7213, "longitude": -4.4214, "visitFocus": "material de embalaje para la campaña de temporada", "meetingFocus": "previsión de consumo durante la campaña", "followUpAction": "muestras de embalaje alimentario" },
+    { "legalName": "Cliente Demo Duero 08, S.L.", "addressLine1": "Calle de Ejemplo 8", "postalCode": "47001", "locality": "Valladolid", "province": "Valladolid", "latitude": 41.6523, "longitude": -4.7245, "visitFocus": "repuestos para bombas de tratamiento de agua", "meetingFocus": "compatibilidad de juntas y caudales", "followUpAction": "revisión de referencias de repuesto" },
+    { "legalName": "Cliente Demo Atlantico 09, S.L.", "addressLine1": "Rua Ficticia 9", "postalCode": "15001", "locality": "A Coruna", "province": "A Coruna", "latitude": 43.3623, "longitude": -8.4115, "visitFocus": "equipos de refrigeración y mantenimiento preventivo", "meetingFocus": "programación de revisiones antes del verano", "followUpAction": "propuesta de mantenimiento" },
+    { "legalName": "Cliente Demo Segura 10, S.L.", "addressLine1": "Calle Inventada 10", "postalCode": "30001", "locality": "Murcia", "province": "Murcia", "latitude": 37.9922, "longitude": -1.1307, "visitFocus": "componentes de riego para cultivos de temporada", "meetingFocus": "planificación del suministro por fases", "followUpAction": "stock de válvulas y emisores" }
+  ],
+  "contacts": [
+    { "name": "Contacto Demo Compras", "role": "Compras" },
+    { "name": "Contacto Demo Operaciones", "role": "Operaciones" }
+  ],
+  "activities": [
+    { "type": "VISIT", "title": "Visita a {customer}", "summary": "Visita presencial ficticia para revisar {visitFocus}. Se validaron necesidades y disponibilidad." },
+    { "type": "CALL", "title": "Llamada sobre {visitFocus}", "summary": "Contacto telefónico ficticio para validar la necesidad de {visitFocus} y acordar próximos pasos." },
+    { "type": "EMAIL", "title": "Información sobre {visitFocus}", "summary": "Envío ficticio de fichas y condiciones comerciales relacionadas con {visitFocus}." },
+    { "type": "MEETING", "title": "Reunión sobre {meetingFocus}", "summary": "Sesión ficticia con el equipo del cliente para analizar {meetingFocus}, resolver preguntas y acordar un plan." },
+    { "type": "MESSAGE", "title": "Coordinación de {followUpAction}", "summary": "Mensaje ficticio para coordinar {followUpAction} y confirmar disponibilidad." }
+  ],
+  "commitments": [
+    { "description": "Preparar una propuesta para {customer} sobre {visitFocus}.", "category": "TASK", "dueOffsetDays": 7 },
+    { "description": "Confirmar con {customer} el siguiente paso: {followUpAction}.", "category": "FOLLOW_UP", "dueOffsetDays": -2 }
+  ]
+}

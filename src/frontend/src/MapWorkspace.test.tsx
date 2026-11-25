@@ -45,6 +45,25 @@ describe('MapWorkspace', () => {
     expect(String(mapRequest?.[0])).toContain('isActive=true')
   })
 
+  it('shows customer search results in the map filter overlay', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/v1/customers?q=')) return jsonResponse({ items: [{ id: 'customer-search', legalName: 'Demo Customer', tradeName: null }] })
+      if (url.includes('/api/v1/maps/customers?')) return jsonResponse({ items: [], nextCursor: null, hasMore: false })
+      if (url.includes('/api/v1/commercial-groups?')) return jsonResponse({ items: [] })
+      throw new Error(`Unexpected request ${url}`)
+    }))
+    render(<MapWorkspace tileLayerUrl={null} tileAttribution={null} onOpenCustomer={vi.fn()} onOpenActivity={vi.fn()} />)
+
+    const customerSearch = screen.getByRole('combobox', { name: 'Customer' })
+    fireEvent.focus(customerSearch)
+    fireEvent.change(customerSearch, { target: { value: 'demo' } })
+
+    const option = await screen.findByRole('option', { name: 'Demo Customer' })
+    expect(option.closest('.maps-filters')).toBeInTheDocument()
+    expect(screen.getByRole('listbox')).toBeVisible()
+  })
+
   it('refreshes map results when the viewport changes and can switch to visit dates', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)

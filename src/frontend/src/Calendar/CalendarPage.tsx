@@ -6,6 +6,7 @@ import listPlugin from '@fullcalendar/react/list'
 import timeGridPlugin from '@fullcalendar/react/timegrid'
 import '@fullcalendar/react/skeleton.css'
 import './CalendarPage.css'
+import { SearchableSelect, type SearchableSelectOption } from '../SearchableSelect'
 import { useLocalization, type Locale } from '../localization'
 
 type CalendarActivity = {
@@ -43,7 +44,6 @@ type CalendarCommitmentPageResponse = {
   hasMore: boolean
 }
 
-type CustomerOption = { id: string; legalName: string; tradeName: string | null }
 type ActiveUserOption = { id: string; displayName: string }
 type CalendarRange = { fromUtc: string; toUtc: string; fromDate: string; toDate: string }
 type CalendarQuery = {
@@ -159,6 +159,13 @@ export function toLocalTimeSeed(value: Date) {
   return `${hour}:${minute}`
 }
 
+export function formatCalendarDayNumber(date: Date, dayNumberText: string, locale: Locale) {
+  if (date.getDate() !== 1) return dayNumberText
+  const monthName = new Intl.DateTimeFormat(locale, { month: 'long' }).format(date)
+  const monthAbbreviation = Array.from(monthName.replace(/\./gu, '').trim()).slice(0, 3).join('')
+  return `${dayNumberText} ${monthAbbreviation}`
+}
+
 function formatLocalCalendarDate(value: string, locale: Locale) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
   if (!match) return value
@@ -259,17 +266,21 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
   const [moreCommitmentError, setMoreCommitmentError] = useState<string | null>(null)
   const [retryVersion, setRetryVersion] = useState(0)
   const [commitmentRetryVersion, setCommitmentRetryVersion] = useState(0)
-  const [customerSearch, setCustomerSearch] = useState('')
-  const [customerOptions, setCustomerOptions] = useState<CustomerOption[]>([])
-  const [customerOptionTotal, setCustomerOptionTotal] = useState(0)
+  const [customerOptions, setCustomerOptions] = useState<SearchableSelectOption[]>([])
+  const [customerSelectedOption, setCustomerSelectedOption] = useState<SearchableSelectOption | undefined>()
+  const [customerSearching, setCustomerSearching] = useState(false)
   const [customerFilter, setCustomerFilter] = useState('')
   const [customerLookupError, setCustomerLookupError] = useState<string | null>(null)
+  const customerSearchAbort = useRef<AbortController | null>(null)
+  const customerSearchGeneration = useRef(0)
   const [typeFilter, setTypeFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [responsibleFilter, setResponsibleFilter] = useState('')
   const [activeUsers, setActiveUsers] = useState<ActiveUserOption[]>([])
   const [activeUsersIncomplete, setActiveUsersIncomplete] = useState(false)
   const [activeUsersError, setActiveUsersError] = useState<string | null>(null)
+
+  useEffect(() => () => customerSearchAbort.current?.abort(), [])
 
   const query = useMemo<CalendarQuery | null>(() => range === null ? null : ({
     fromUtc: range.fromUtc,
@@ -342,44 +353,43 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
     return () => controller.abort()
   }, [range, includeCommitments, customerFilter, responsibleFilter, commitmentRetryVersion, t])
 
-  useEffect(() => {
-    let active = true
-    const timer = window.setTimeout(async () => {
-      const search = customerSearch.trim()
-      if (search.length < 2) {
-        setCustomerOptions([])
-        setCustomerOptionTotal(0)
-        setCustomerLookupError(null)
-        return
-      }
-      const controller = new AbortController()
-      try {
-        const parameters = new URLSearchParams({ q: search, page: '1', pageSize: '25', sort: 'relevance' })
-        const response = await fetch(`/api/v1/customers?${parameters}`, {
-          credentials: 'same-origin',
-          cache: 'no-store',
-          signal: controller.signal,
-        })
-        if (!response.ok) throw new Error(`Customer search failed (${response.status}).`)
-        const result = await response.json() as { items?: CustomerOption[]; total?: number }
-        if (active) {
-          setCustomerOptions(Array.isArray(result.items) ? result.items : [])
-          setCustomerOptionTotal(typeof result.total === 'number' ? result.total : 0)
-          setCustomerLookupError(null)
-        }
-      } catch (searchError) {
-        if (active && !controller.signal.aborted) {
-          setCustomerOptions([])
-          setCustomerOptionTotal(0)
-          setCustomerLookupError(t('calendar.customerSearchFailed'))
-        }
-      }
-    }, 250)
-    return () => {
-      active = false
-      window.clearTimeout(timer)
+  const searchCustomers = useCallback(async (search: string) => {
+    customerSearchAbort.current?.abort()
+    const request = ++customerSearchGeneration.current
+    const text = search.trim()
+    if (text.length < 2) {
+      setCustomerOptions([])
+      setCustomerLookupError(null)
+      setCustomerSearching(false)
+      return
     }
-  }, [customerSearch, t])
+
+    const controller = new AbortController()
+    customerSearchAbort.current = controller
+    setCustomerSearching(true)
+    try {
+      const parameters = new URLSearchParams({ q: text, page: '1', pageSize: '25', sort: 'relevance' })
+      const response = await fetch(`/api/v1/customers?${parameters}`, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (!response.ok) throw new Error(`Customer search failed (${response.status}).`)
+      const result = await response.json() as { items?: Array<{ id: string; legalName: string; tradeName: string | null }> }
+      if (customerSearchGeneration.current !== request) return
+      setCustomerOptions(Array.isArray(result.items) ? result.items.map(customer => ({
+        value: customer.id,
+        label: customer.tradeName ? `${customer.legalName} (${customer.tradeName})` : customer.legalName,
+      })) : [])
+      setCustomerLookupError(null)
+    } catch {
+      if (controller.signal.aborted || customerSearchGeneration.current !== request) return
+      setCustomerOptions([])
+      setCustomerLookupError(t('calendar.customerSearchFailed'))
+    } finally {
+      if (customerSearchGeneration.current === request) setCustomerSearching(false)
+    }
+  }, [t])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -577,46 +587,26 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
 
       <section className="calendar-filters" aria-label={phrase('Calendar filters')}>
         <div className="calendar-customer-filter">
-          <label htmlFor="calendar-customer-search">{phrase('Customer')}</label>
-          <input
-            id="calendar-customer-search"
-            type="search"
-            value={customerSearch}
-            onChange={event => {
-              setCustomerSearch(event.target.value)
-              setCustomerFilter('')
-            }}
+          <SearchableSelect
+            label={phrase('Customer')}
+            ariaLabel={phrase('Search by customer name')}
+            value={customerFilter}
+            selectedOption={customerSelectedOption}
+            options={customerOptions}
+            loading={customerSearching}
+            error={customerLookupError}
             placeholder={phrase('Search by customer name')}
-            autoComplete="off"
+            emptyLabel={phrase('No matching customers.')}
+            onQueryChange={searchCustomers}
+            onChange={value => {
+              setCustomerFilter(value)
+              setCustomerSelectedOption(value ? customerOptions.find(option => option.value === value) : undefined)
+            }}
           />
-          {customerOptions.length > 0 && (
-            <label className="calendar-search-results" htmlFor="calendar-customer-result">
-              <span className="sr-only">{t('calendar.customerSearchResults')}</span>
-              <select
-                id="calendar-customer-result"
-                value={customerFilter}
-                onChange={event => {
-                  const selected = customerOptions.find(option => option.id === event.target.value)
-                  setCustomerFilter(selected?.id ?? '')
-                  if (selected) setCustomerSearch(selected.tradeName ? `${selected.legalName} (${selected.tradeName})` : selected.legalName)
-                }}
-              >
-                <option value="">{phrase('Choose a customer')}</option>
-                {customerOptions.map(customer => (
-                  <option key={customer.id} value={customer.id}>
-                    {customer.tradeName ? `${customer.legalName} (${customer.tradeName})` : customer.legalName}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {customerOptionTotal > customerOptions.length && (
-            <span className="calendar-filter-help" role="status">
-              {t('calendar.refineSearch', { shown: customerOptions.length, total: customerOptionTotal })}
-            </span>
-          )}
-          {customerFilter && <button type="button" onClick={() => { setCustomerFilter(''); setCustomerSearch('') }}>{t('calendar.clearCustomer')}</button>}
-          {customerLookupError && <span className="calendar-filter-help" role="status">{customerLookupError}</span>}
+          {customerFilter && <button type="button" className="calendar-clear-customer" onClick={() => {
+            setCustomerFilter('')
+            setCustomerSelectedOption(undefined)
+          }}>{t('calendar.clearCustomer')}</button>}
         </div>
 
         <label>
@@ -673,7 +663,18 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
           plugins={[dayGridPlugin, timeGridPlugin, listPlugin, interactionPlugin]}
           initialView={initialView}
           locale={locale}
+          firstDay={1}
           timeZone="local"
+          dayCellClass={arg => [
+            arg.isOther ? 'calendar-day-outside-month' : '',
+            arg.isToday ? 'calendar-day-today' : '',
+          ].filter(Boolean).join(' ')}
+          dayCellTopContent={arg => formatCalendarDayNumber(arg.date, arg.dayNumberText, locale)}
+          dayCellTopInnerClass={arg => [
+            'calendar-day-number',
+            arg.isOther ? 'calendar-day-number-outside-month' : '',
+            arg.isToday ? 'calendar-day-number-today' : '',
+          ].filter(Boolean).join(' ')}
           headerToolbar={false}
           height="auto"
           events={events}
@@ -747,7 +748,7 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
       </div>
 
       {eventPreview && <aside
-        className="calendar-event-preview"
+        className="calendar-event-preview calendar-event-preview-expanded"
         role={eventPreview.pinned ? 'dialog' : 'tooltip'}
         aria-label={t('calendar.eventDetails', { kind: previewKindLabel(eventPreview.kind) })}
         style={{ left: eventPreview.left, top: eventPreview.top }}

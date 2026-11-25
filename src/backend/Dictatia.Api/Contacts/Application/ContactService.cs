@@ -113,6 +113,26 @@ public sealed class ContactService(DictatiaDbContext db, CustomerService custome
         }
     }
 
+    internal async Task<ContactCreateResult> CreateForDemoDataInTransactionAsync(
+        Guid customerId, string? name, string? role, string? email, string? phone,
+        Guid administratorUserId, DateTime nowUtc, CancellationToken cancellationToken)
+    {
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Demo Contact creation requires the seed transaction.");
+        if (administratorUserId == Guid.Empty)
+            return ContactCreateResult.Conflict("contact_reference_not_found");
+
+        var errors = Validate(name, role, email, phone, out var normalized);
+        if (errors.Count > 0) return ContactCreateResult.Validation(errors);
+        if (await customers.LockCustomerForContactAsync(customerId, cancellationToken) is null)
+            return ContactCreateResult.Conflict("not_found");
+
+        var contact = new Contact(customerId, normalized.Name!, normalized.Role, normalized.Email, normalized.Phone,
+            nowUtc, administratorUserId, integrationId: null);
+        db.Contacts.Add(contact);
+        return ContactCreateResult.Created(contact, replayed: false);
+    }
+
     public async Task<ContactListResult> ListAsync(Guid customerId, ContactListQuery request, CancellationToken cancellationToken)
     {
         if (!await customers.CustomerExistsAsync(customerId, cancellationToken))

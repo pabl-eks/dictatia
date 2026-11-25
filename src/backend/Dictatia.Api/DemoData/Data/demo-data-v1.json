@@ -1,0 +1,22 @@
+{
+  "version": "demo-v1",
+  "customers": [
+    { "legalName": "Cliente Demo Centro 01, S.L.", "addressLine1": "Calle Ficticia 1", "postalCode": "28001", "locality": "Madrid", "province": "Madrid", "latitude": 40.4168, "longitude": -3.7038 },
+    { "legalName": "Cliente Demo Este 02, S.L.", "addressLine1": "Avenida de Muestra 2", "postalCode": "08001", "locality": "Barcelona", "province": "Barcelona", "latitude": 41.3874, "longitude": 2.1686 },
+    { "legalName": "Cliente Demo Levante 03, S.L.", "addressLine1": "Calle Inventada 3", "postalCode": "46001", "locality": "Valencia", "province": "Valencia", "latitude": 39.4699, "longitude": -0.3763 },
+    { "legalName": "Cliente Demo Sur 04, S.L.", "addressLine1": "Plaza de Ejemplo 4", "postalCode": "41001", "locality": "Sevilla", "province": "Sevilla", "latitude": 37.3891, "longitude": -5.9845 },
+    { "legalName": "Cliente Demo Ebro 05, S.L.", "addressLine1": "Paseo Ficticio 5", "postalCode": "50001", "locality": "Zaragoza", "province": "Zaragoza", "latitude": 41.6488, "longitude": -0.8891 },
+    { "legalName": "Cliente Demo Norte 06, S.L.", "addressLine1": "Calle de Muestra 6", "postalCode": "48001", "locality": "Bilbao", "province": "Bizkaia", "latitude": 43.2630, "longitude": -2.9350 },
+    { "legalName": "Cliente Demo Costa 07, S.L.", "addressLine1": "Avenida Ficticia 7", "postalCode": "29001", "locality": "Málaga", "province": "Málaga", "latitude": 36.7213, "longitude": -4.4214 },
+    { "legalName": "Cliente Demo Duero 08, S.L.", "addressLine1": "Calle de Ejemplo 8", "postalCode": "47001", "locality": "Valladolid", "province": "Valladolid", "latitude": 41.6523, "longitude": -4.7245 },
+    { "legalName": "Cliente Demo Atlántico 09, S.L.", "addressLine1": "Rúa Ficticia 9", "postalCode": "15001", "locality": "A Coruña", "province": "A Coruña", "latitude": 43.3623, "longitude": -8.4115 },
+    { "legalName": "Cliente Demo Segura 10, S.L.", "addressLine1": "Calle Inventada 10", "postalCode": "30001", "locality": "Murcia", "province": "Murcia", "latitude": 37.9922, "longitude": -1.1307 }
+  ],
+  "activities": [
+    { "type": "VISIT", "title": "Visita comercial de demostración", "summary": "Revisión ficticia de necesidades, gama y próximos pasos comerciales." },
+    { "type": "CALL", "title": "Llamada de seguimiento de demostración", "summary": "Conversación ficticia de seguimiento sobre la propuesta y sus prioridades." },
+    { "type": "EMAIL", "title": "Correo comercial de demostración", "summary": "Intercambio ficticio de información comercial y documentación de producto." },
+    { "type": "MEETING", "title": "Reunión de planificación de demostración", "summary": "Reunión ficticia para revisar opciones de suministro y planificar acciones." },
+    { "type": "MESSAGE", "title": "Mensaje de coordinación de demostración", "summary": "Mensaje ficticio para coordinar el seguimiento comercial." }
+  ]
+}

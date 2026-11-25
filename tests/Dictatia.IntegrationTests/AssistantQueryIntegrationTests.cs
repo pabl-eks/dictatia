@@ -48,6 +48,81 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
     }
 
     [Fact]
+    public async Task Pending_commitments_filter_to_the_local_calendar_week()
+    {
+        await postgres.ResetAsync();
+        var fixedNow = DateTimeOffset.Parse("2026-11-25T12:00:00Z");
+        using var factory = CreateFactory(new FakeAssistantQueryIntentInterpreter(), new FixedTimeProvider(fixedNow));
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var userId = await GetUserIdAsync(client);
+        await SeedCommitmentAsync(factory, userId, "Previous week task", new DateOnly(2026, 11, 22), fixedNow.UtcDateTime);
+        await SeedCommitmentAsync(factory, userId, "This week Monday task", new DateOnly(2026, 11, 23), fixedNow.UtcDateTime);
+        await SeedCommitmentAsync(factory, userId, "This week Sunday task", new DateOnly(2026, 11, 29), fixedNow.UtcDateTime);
+        await SeedCommitmentAsync(factory, userId, "Next week task", new DateOnly(2026, 11, 30), fixedNow.UtcDateTime);
+
+        var response = await QueryAsync(client, "qué compromisos tengo para esta semana", csrf, "Europe/Madrid");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = (await response.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal("PENDING_COMMITMENTS", result.Intent);
+        Assert.Equal("PERSONAL", result.Scope);
+        Assert.Equal(2, result.Total);
+        Assert.Equal(["This week Monday task", "This week Sunday task"], result.Items.Select(item => item.Title).Order().ToArray());
+    }
+
+    [Fact]
+    public async Task Unresolved_temporal_phrases_ask_for_clarification_instead_of_returning_unfiltered_records()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory(new FakeAssistantQueryIntentInterpreter());
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var userId = await GetUserIdAsync(client);
+        await SeedCommitmentAsync(factory, userId, "Fictional pending task", new DateOnly(2026, 12, 4), DateTime.UtcNow);
+
+        var response = await QueryAsync(client, "mis compromisos para el próximo viernes", csrf, "Europe/Madrid");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = (await response.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal("CLARIFICATION", result.Status);
+        Assert.Equal("TEMPORAL_REFERENCE_UNRESOLVED", result.ClarificationCode);
+        Assert.Empty(result.Items);
+        Assert.Equal(0, result.Total);
+    }
+
+    [Fact]
+    public async Task Upcoming_activity_query_filters_dates_and_authenticated_responsibility()
+    {
+        await postgres.ResetAsync();
+        var fixedNow = DateTimeOffset.Parse("2026-11-25T12:00:00Z");
+        using var factory = CreateFactory(new FakeAssistantQueryIntentInterpreter(), new FixedTimeProvider(fixedNow));
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var userId = await GetUserIdAsync(client);
+        var otherUserId = await CreateMemberAsync(factory, "assistant-upcoming-member@example.com");
+        var customerId = await SeedCustomerAsync(factory, userId, "Fictional Upcoming Customer");
+        await SeedActivityAsync(factory, customerId, userId, userId, "This week scheduled visit",
+            DateTime.Parse("2026-11-27T10:00:00Z").ToUniversalTime(), fixedNow.UtcDateTime, ActivityStatus.PLANNED);
+        await SeedActivityAsync(factory, customerId, userId, userId, "Next week scheduled visit",
+            DateTime.Parse("2026-11-30T10:00:00Z").ToUniversalTime(), fixedNow.UtcDateTime, ActivityStatus.PLANNED);
+        await SeedActivityAsync(factory, customerId, otherUserId, userId, "Colleague scheduled visit",
+            DateTime.Parse("2026-11-28T10:00:00Z").ToUniversalTime(), fixedNow.UtcDateTime, ActivityStatus.PLANNED);
+
+        var response = await QueryAsync(client, "qué visitas tengo programadas esta semana", csrf, "Europe/Madrid");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = (await response.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal("UPCOMING_ACTIVITIES", result.Intent);
+        Assert.Equal("PERSONAL", result.Scope);
+        Assert.Equal(1, result.Total);
+        Assert.Equal("This week scheduled visit", Assert.Single(result.Items).Title);
+    }
+
+    [Fact]
     public async Task Recent_visit_query_filters_personal_activities_by_authenticated_responsible_user()
     {
         await postgres.ResetAsync();
@@ -156,6 +231,23 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
     }
 
     [Fact]
+    public async Task Upcoming_activity_query_requires_activities_read_scope()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory(new FixedInterpreter(
+            new AssistantQueryInterpretation(AssistantQueryIntent.UPCOMING_ACTIVITIES, AssistantQueryScope.TEAM)));
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+        var secret = await CreateIntegrationCredentialAsync(admin, "assistant-customer-only", "customers.read", "assistant-upcoming-scope-0001");
+        using var integration = factory.CreateClient();
+        integration.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+
+        var denied = await QueryAsync(integration, "Show scheduled activities this week", csrf: null, timeZoneId: "UTC");
+
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+    }
+
+    [Fact]
     public async Task Recent_visit_window_uses_local_calendar_dates_across_the_dst_fallback()
     {
         await postgres.ResetAsync();
@@ -168,9 +260,9 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
         var userId = await GetUserIdAsync(client);
         var customerId = await SeedCustomerAsync(factory, userId, "Fictional DST Customer");
         await SeedActivityAsync(factory, customerId, userId, userId, "Inside Madrid local-day window",
-            DateTimeOffset.Parse("2026-10-24T22:30:00Z").UtcDateTime, now.UtcDateTime);
+            DateTimeOffset.Parse("2026-10-25T23:30:00Z").UtcDateTime, now.UtcDateTime);
         await SeedActivityAsync(factory, customerId, userId, userId, "Before Madrid local-day window",
-            DateTimeOffset.Parse("2026-10-24T21:59:00Z").UtcDateTime, now.UtcDateTime);
+            DateTimeOffset.Parse("2026-10-25T21:59:00Z").UtcDateTime, now.UtcDateTime);
 
         var response = await QueryAsync(client, "Recent visits in the last 22 days", await GetCsrfAsync(client), "Europe/Madrid");
 
@@ -283,9 +375,10 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
     }
 
     private static async Task SeedActivityAsync(WebApplicationFactory<Program> factory, Guid customerId,
-        Guid responsibleUserId, Guid creatorUserId, string title, DateTime startsAtUtc, DateTime nowUtc)
+        Guid responsibleUserId, Guid creatorUserId, string title, DateTime startsAtUtc, DateTime nowUtc,
+        ActivityStatus status = ActivityStatus.COMPLETED)
     {
-        var activity = new Activity(customerId, title, ActivityType.VISIT, ActivityStatus.COMPLETED,
+        var activity = new Activity(customerId, title, ActivityType.VISIT, status,
             DateTime.SpecifyKind(startsAtUtc, DateTimeKind.Utc), null, null, null, null,
             responsibleUserId, DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc), creatorUserId, null);
         await using var scope = factory.Services.CreateAsyncScope();

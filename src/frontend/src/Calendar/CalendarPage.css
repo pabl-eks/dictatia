@@ -74,6 +74,28 @@
   width: 100%;
 }
 
+.calendar-filters input:not([type="checkbox"]):not([type="hidden"]),
+.calendar-filters select {
+  min-width: 0;
+  min-height: 2.65rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid #527085;
+  border-radius: 0.45rem;
+  color: #e8edf4;
+  background: #10202b;
+  font: inherit;
+}
+
+.calendar-filters input::placeholder {
+  color: #9db0bd;
+  opacity: 1;
+}
+
+.calendar-filters select option {
+  color: #e8edf4;
+  background: #10202b;
+}
+
 .calendar-filters .calendar-commitment-toggle {
   display: flex;
   flex: 0 1 auto;
@@ -95,23 +117,19 @@
 }
 
 .calendar-customer-filter {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
   position: relative;
 }
 
-.calendar-search-results {
-  position: absolute;
-  z-index: 5;
-  top: calc(100% + 0.25rem);
-  left: 0;
-  right: 0;
-  padding: 0.5rem;
-  background: var(--surface-color, #13232d);
-  border: 1px solid var(--border-color, #455665);
-  border-radius: 0.5rem;
+.calendar-customer-filter > .searchable-select {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
-.calendar-search-results select {
-  max-width: 100%;
+.calendar-clear-customer {
+  align-self: end;
 }
 
 .calendar-filter-help {
@@ -132,6 +150,33 @@
   overflow-x: auto;
 }
 
+.calendar-grid .calendar-day-outside-month {
+  background: color-mix(in srgb, var(--muted-text, #aebbc5) 4%, transparent);
+}
+
+.calendar-grid .calendar-day-number-outside-month {
+  color: var(--muted-text, #aebbc5);
+  opacity: 0.62;
+}
+
+.calendar-grid .calendar-day-today {
+  background: color-mix(in srgb, var(--accent-color, #69d5c4) 9%, transparent);
+  box-shadow: inset 0 0 0 2px var(--accent-color, #69d5c4);
+}
+
+.calendar-grid .calendar-day-number-today {
+  display: inline-flex;
+  min-width: 1.65rem;
+  min-height: 1.65rem;
+  align-items: center;
+  justify-content: center;
+  padding: 0.1rem 0.28rem;
+  border-radius: 999px;
+  background: var(--accent-color, #69d5c4);
+  color: #102329;
+  font-weight: 700;
+}
+
 .calendar-event-content {
   display: grid;
   overflow: hidden;
@@ -145,6 +190,7 @@
 }
 
 .calendar-mini-card {
+  position: relative;
   display: grid;
   min-width: 0;
   gap: 0.08rem;
@@ -164,6 +210,37 @@
 .calendar-mini-card:focus-visible {
   outline: 2px solid var(--accent-color, #69d5c4);
   outline-offset: 1px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .calendar-mini-card {
+    transform-origin: top left;
+    transition: transform 160ms ease, box-shadow 160ms ease;
+  }
+
+  .calendar-mini-card:hover {
+    z-index: 20;
+    transform: scale(1.04);
+    box-shadow: 0 0.35rem 0.9rem #0006;
+  }
+
+  .calendar-event-preview-expanded {
+    transform-origin: top left;
+    animation: calendar-preview-expand 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+}
+
+@keyframes calendar-preview-expand {
+  from { opacity: 0; transform: scale(0.92) translateY(-0.25rem); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .calendar-mini-card,
+  .calendar-event-preview-expanded {
+    animation: none;
+    transition: none;
+  }
 }
 
 .calendar-mini-card-kind,

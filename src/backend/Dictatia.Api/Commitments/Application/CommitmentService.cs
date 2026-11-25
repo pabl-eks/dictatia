@@ -180,9 +180,25 @@ public sealed class CommitmentService(
         Guid confirmingUserId,
         CancellationToken cancellationToken)
     {
+        return await CreateInTransactionAsync(request, customerId, activityId, confirmingUserId,
+            DateTime.UtcNow, CommitmentCreationOrigin.HUMAN_CONFIRMED_AI_PROPOSAL,
+            saveChanges: true, cancellationToken);
+    }
+
+    internal Task<CommitmentCreateResult> CreateForDemoDataInTransactionAsync(
+        CreateCommitmentCommand request, Guid customerId, Guid activityId, Guid administratorUserId,
+        DateTime nowUtc, CancellationToken cancellationToken) =>
+        CreateInTransactionAsync(request, customerId, activityId, administratorUserId,
+            nowUtc, CommitmentCreationOrigin.STANDARD, saveChanges: false, cancellationToken);
+
+    private async Task<CommitmentCreateResult> CreateInTransactionAsync(
+        CreateCommitmentCommand request, Guid customerId, Guid activityId, Guid actorUserId,
+        DateTime nowUtc, CommitmentCreationOrigin creationOrigin, bool saveChanges,
+        CancellationToken cancellationToken)
+    {
         if (db.Database.CurrentTransaction is null)
-            throw new InvalidOperationException("AI proposal Commitment creation requires the caller's transaction.");
-        if (confirmingUserId == Guid.Empty || customerId == Guid.Empty || activityId == Guid.Empty)
+            throw new InvalidOperationException("Commitment creation requires the caller's transaction.");
+        if (actorUserId == Guid.Empty || customerId == Guid.Empty || activityId == Guid.Empty)
             return CommitmentCreateResult.Conflict("commitment_reference_not_found");
 
         var errors = ValidateValues(request.Description, request.Category, request.AssignedUserId,
@@ -206,9 +222,9 @@ public sealed class CommitmentService(
         try
         {
             commitment = new Commitment(request.Description!, request.Category, request.AssignedUserId,
-                request.DueDate, activityId, customerId, DateTime.UtcNow, confirmingUserId,
+                request.DueDate, activityId, customerId, nowUtc, actorUserId,
                 integrationId: null,
-                creationOrigin: CommitmentCreationOrigin.HUMAN_CONFIRMED_AI_PROPOSAL);
+                creationOrigin: creationOrigin);
         }
         catch (ArgumentException exception)
         {
@@ -219,7 +235,7 @@ public sealed class CommitmentService(
         }
 
         db.Commitments.Add(commitment);
-        await db.SaveChangesAsync(cancellationToken);
+        if (saveChanges) await db.SaveChangesAsync(cancellationToken);
         return CommitmentCreateResult.Success(commitment, replayed: false);
     }
 

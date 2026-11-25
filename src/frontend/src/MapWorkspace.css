@@ -5,11 +5,12 @@
 .maps-layer-switch { display: flex; flex-wrap: wrap; gap: .5rem; }
 .maps-layer-switch button { margin: 0; border: 1px solid #527085; color: #d6e0e9; background: #13232d; }
 .maps-layer-switch button[aria-pressed="true"] { border-color: #78d5c5; color: #102019; background: #78d5c5; }
-.maps-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); align-items: end; gap: .75rem; padding: .85rem; border: 1px solid #294453; border-radius: .75rem; background: #13232d; }
+.maps-filters { position: relative; z-index: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); align-items: end; gap: .75rem; padding: .85rem; border: 1px solid #294453; border-radius: .75rem; background: #13232d; }
+.maps-filters:focus-within { z-index: 10; }
 .maps-filters > label { display: flex; flex-direction: column; gap: .4rem; color: #d6e0e9; font-size: .9rem; font-weight: 650; }
 .maps-filters input, .maps-filters select { width: 100%; min-height: 2.75rem; padding: .55rem .7rem; border: 1px solid #527085; border-radius: .45rem; color: #e8edf4; background: #10202b; font: inherit; }
 .maps-clear-filters { align-self: end; justify-self: start; }
-.map-canvas-section { min-width: 0; overflow: hidden; border: 1px solid #345164; border-radius: .75rem; background: #10202b; }
+.map-canvas-section { position: relative; z-index: 0; min-width: 0; overflow: hidden; border: 1px solid #345164; border-radius: .75rem; background: #10202b; }
 .map-canvas { width: 100%; height: min(58vh, 36rem); min-height: 18rem; background-color: #182a34; background-image: linear-gradient(30deg, #223843 12%, transparent 12.5%, transparent 87%, #223843 87.5%, #223843), linear-gradient(150deg, #223843 12%, transparent 12.5%, transparent 87%, #223843 87.5%, #223843), linear-gradient(30deg, #223843 12%, transparent 12.5%, transparent 87%, #223843 87.5%, #223843), linear-gradient(150deg, #223843 12%, transparent 12.5%, transparent 87%, #223843 87.5%, #223843), linear-gradient(60deg, #2b4552 25%, transparent 25.5%, transparent 75%, #2b4552 75%, #2b4552), linear-gradient(60deg, #2b4552 25%, transparent 25.5%, transparent 75%, #2b4552 75%, #2b4552); background-position: 0 0, 0 0, 18px 32px, 18px 32px, 0 0, 18px 32px; background-size: 36px 64px; }
 .map-canvas-status, .map-attribution { margin: 0; padding: .5rem .75rem; color: #b4c4d0; font-size: .82rem; line-height: 1.4; }
 .map-attribution { text-align: right; }

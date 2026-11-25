@@ -141,7 +141,8 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
                      "/api/v1/private-notes",
                      "/api/v1/private-notes/{noteId}",
                      "/api/v1/admin/integrations",
-                     "/api/v1/admin/integrations/{integrationId}/credentials"
+                     "/api/v1/admin/integrations/{integrationId}/credentials",
+                     "/api/v1/admin/demo-data/seed"
                  })
         {
             Assert.True(paths.TryGetProperty(path, out _), $"Runtime OpenAPI is missing {path}.");
@@ -161,6 +162,24 @@ public sealed class HealthAndProblemDetailsTests(PostgresFixture postgres) : ICl
                 $"Runtime OpenAPI is missing AI summary response {status}.");
 
         var runtimeSchemas = root.GetProperty("components").GetProperty("schemas");
+        var seedOperation = paths.GetProperty("/api/v1/admin/demo-data/seed").GetProperty("post");
+        Assert.Equal("seedDemoData", seedOperation.GetProperty("operationId").GetString());
+        Assert.Equal("cookieAuth", seedOperation.GetProperty("security")[0].EnumerateObject().Single().Name);
+        Assert.DoesNotContain(seedOperation.GetProperty("security").EnumerateArray(), item =>
+            item.EnumerateObject().Any(security => security.Name == "bearerAuth"));
+        Assert.Contains(seedOperation.GetProperty("parameters").EnumerateArray(), parameter =>
+            parameter.GetProperty("name").GetString() == "Idempotency-Key" && parameter.GetProperty("required").GetBoolean());
+        foreach (var schemaName in new[] { "CustomerResponse", "CustomerListItem" })
+        {
+            Assert.True(runtimeSchemas.TryGetProperty(schemaName, out var customerSchemaNode),
+                $"Runtime OpenAPI is missing {schemaName}. Schemas: {string.Join(", ", runtimeSchemas.EnumerateObject().Select(property => property.Name))}");
+            var properties = customerSchemaNode.GetProperty("properties");
+            Assert.True(properties.TryGetProperty("creationOrigin", out var origin),
+                $"Runtime OpenAPI is missing {schemaName}.creationOrigin. Properties: {string.Join(", ", properties.EnumerateObject().Select(property => property.Name))}");
+            Assert.True(origin.GetProperty("readOnly").GetBoolean());
+            Assert.Equal("#/components/schemas/CreationOrigin", origin.GetProperty("allOf")[0].GetProperty("$ref").GetString());
+        }
+        Assert.False(runtimeSchemas.TryGetProperty("CustomerCreationOrigin", out _));
         var summaryRequestSchema = runtimeSchemas.GetProperty("GenerateActivitySummaryRequest");
         Assert.Equal("Current Activity form snapshot used only to propose a Summary. The request never identifies or mutates a persisted Activity.", summaryRequestSchema.GetProperty("description").GetString());
         Assert.Contains("notes", summaryRequestSchema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));

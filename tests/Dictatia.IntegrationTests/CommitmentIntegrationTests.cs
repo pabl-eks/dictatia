@@ -445,8 +445,8 @@ public sealed class CommitmentIntegrationTests(IdentityPostgresFixture postgres)
         var first = new Customer("Legacy first", null, null, "ES", null, null, null, null, null, null, now, userId, null);
         var second = new Customer("Legacy second", null, null, "ES", null, null, null, null, null, null, now, userId, null);
         var activity = new Activity(first.Id, ActivityType.VISIT, ActivityStatus.PLANNED, now, null, null, null, null, null, now, userId, null);
-        db.Customers.AddRange(first, second);
-        await db.SaveChangesAsync();
+        await LegacyUserSeed.InsertCustomerAsync(db, first);
+        await LegacyUserSeed.InsertCustomerAsync(db, second);
 
         await using (var connection = new NpgsqlConnection(postgres.Container.GetConnectionString()))
         {

@@ -105,6 +105,79 @@ describe('App', () => {
     expect(screen.getByRole('button', { name: 'Create administrator' })).toBeInTheDocument()
   })
 
+  it('offers demo data once after first bootstrap and keeps an explicit Admin path when skipped', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: true }), { status: 200 })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-first-bootstrap' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap') return new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 201 })
+      if (path === '/api/v1/admin/invitations?page=1&pageSize=25' || path === '/api/v1/admin/users?page=1&pageSize=25') return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (path === '/api/v1/commitments?status=OPEN&page=1&pageSize=5' || path === '/api/v1/ai-proposals?state=DRAFT&page=1&pageSize=5') return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
+      if (path === '/api/v1/activities?section=upcoming&limit=1') return new Response(JSON.stringify({ items: [], timelineReference: 'timeline-v1' }), { status: 200 })
+      if (path.includes('/api/v1/activities?section=history')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Initialize Dictatia' })
+    fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Admin' } })
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'admin@example.com' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'Password123!' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create administrator' }))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Load fictional demo data?' })
+    expect(within(dialog).getByText(/10 fictional customers/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/2 Customer groups with 3 Customers each/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/20 fictional Contacts, two for each Customer/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/20 fictional Commitments, two for each Customer/)).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Skip for now' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Demo data' }))
+    expect(window.location.pathname).toBe('/admin/demo-data')
+    expect(await screen.findByRole('button', { name: 'Load demo data' })).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([input]) => input === '/api/v1/admin/demo-data/seed')).toBe(false)
+  })
+
+  it('sends the explicitly confirmed demo seed with CSRF and an idempotency key', async () => {
+    let seedRequest: RequestInit | undefined
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: true }), { status: 200 })
+      if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-first-bootstrap' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap') return new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 201 })
+      if (path === '/api/v1/admin/invitations?page=1&pageSize=25' || path === '/api/v1/admin/users?page=1&pageSize=25') return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (path === '/api/v1/commitments?status=OPEN&page=1&pageSize=5' || path === '/api/v1/ai-proposals?state=DRAFT&page=1&pageSize=5') return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
+      if (path === '/api/v1/activities?section=upcoming&limit=1') return new Response(JSON.stringify({ items: [], timelineReference: 'timeline-v1' }), { status: 200 })
+      if (path.includes('/api/v1/activities?section=history')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      if (path === '/api/v1/admin/demo-data/seed') {
+        seedRequest = init
+        return new Response(JSON.stringify({ version: 'demo-v2', groupCount: 2, customerCount: 10, contactCount: 20, activityCount: 100, commitmentCount: 20, activitiesByType: {}, seededAtUtc: '2026-11-22T12:00:00Z', replayed: false }), { status: 200 })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Initialize Dictatia' })
+    fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Admin' } })
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'admin@example.com' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'Password123!' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create administrator' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Load fictional demo data?' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Load demo data' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.getByText('Loaded 2 groups, 10 fictional customers, 20 contacts, 100 activities and 20 commitments.')).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([input]) => input === '/api/v1/admin/demo-data/seed')).toBe(true)
+    expect(seedRequest?.method).toBe('POST')
+    expect(seedRequest?.body).toBeUndefined()
+    expect(seedRequest?.credentials).toBe('include')
+    const headers = seedRequest?.headers as Record<string, string>
+    expect(headers['X-CSRF-TOKEN']).toBe('csrf-first-bootstrap')
+    expect(headers['Idempotency-Key']).toHaveLength(36)
+  })
+
   it('allows changing the language from the unauthenticated bootstrap screen', async () => {
     window.localStorage.removeItem('dictatia.preferredLanguage')
     vi.spyOn(globalThis, 'fetch')

@@ -5,6 +5,7 @@ using Dictatia.Api.Contacts.Domain;
 using Dictatia.Api.Activities.Domain;
 using Dictatia.Api.Commitments.Domain;
 using Dictatia.Api.Recordings.Domain;
+using Dictatia.Api.DemoData.Domain;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
@@ -34,6 +35,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
     public DbSet<PrivateNoteAudioClip> PrivateNoteAudioClips => Set<PrivateNoteAudioClip>();
     public DbSet<AiJob> AiJobs => Set<AiJob>();
     public DbSet<AiProposal> AiProposals => Set<AiProposal>();
+    public DbSet<DemoDataSeedRecord> DemoDataSeedRecords => Set<DemoDataSeedRecord>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -242,6 +244,7 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             {
                 table.HasCheckConstraint("CK_Customers_CreatedActor", "((\"CreatedByUserId\" IS NOT NULL AND \"CreatedByIntegrationId\" IS NULL) OR (\"CreatedByUserId\" IS NULL AND \"CreatedByIntegrationId\" IS NOT NULL))");
                 table.HasCheckConstraint("CK_Customers_UpdatedActor", "((\"UpdatedByUserId\" IS NOT NULL AND \"UpdatedByIntegrationId\" IS NULL) OR (\"UpdatedByUserId\" IS NULL AND \"UpdatedByIntegrationId\" IS NOT NULL))");
+                table.HasCheckConstraint("CK_Customers_CreationOrigin", "\"CreationOrigin\" IN ('STANDARD', 'HUMAN_CONFIRMED_AI_PROPOSAL')");
             });
             entity.HasKey(customer => customer.Id);
             entity.Property(customer => customer.LegalName).HasMaxLength(100).IsRequired();
@@ -257,6 +260,8 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.Property(customer => customer.Website).HasMaxLength(255);
             entity.Property(customer => customer.Notes).HasMaxLength(4000);
             entity.Property(customer => customer.CommercialGroupId);
+            entity.Property(customer => customer.CreationOrigin).HasConversion<string>().HasMaxLength(40)
+                .HasDefaultValue(CustomerCreationOrigin.STANDARD).IsRequired();
             entity.Property(customer => customer.CreatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(customer => customer.UpdatedAtUtc).HasColumnType("timestamp with time zone");
             entity.Property(customer => customer.ConcurrencyToken).IsConcurrencyToken();
@@ -622,6 +627,29 @@ public sealed class DictatiaDbContext(DbContextOptions<DictatiaDbContext> option
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(proposal => proposal.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<AiJob>().WithMany().HasForeignKey(proposal => proposal.AiJobId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(proposal => proposal.ConfirmedByUserId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        builder.Entity<DemoDataSeedRecord>(entity =>
+        {
+            entity.ToTable("DemoDataSeedRecords", table =>
+            {
+                table.HasCheckConstraint("CK_DemoDataSeedRecords_Version", "\"Version\" IN ('demo-v1', 'demo-v2')");
+                table.HasCheckConstraint("CK_DemoDataSeedRecords_Counts",
+                    "\"GroupCount\" >= 0 AND \"CustomerCount\" >= 0 AND \"ContactCount\" >= 0 AND \"ActivityCount\" >= 0 AND \"CommitmentCount\" >= 0");
+            });
+            entity.HasKey(record => record.Version);
+            entity.Property(record => record.Version).HasMaxLength(32).IsRequired();
+            entity.Property(record => record.IdempotencyKey).HasMaxLength(128).IsRequired();
+            entity.Property(record => record.RequestFingerprint).HasMaxLength(128).IsRequired();
+            entity.Property(record => record.SeededAtUtc).HasColumnType("timestamp with time zone");
+            entity.Property(record => record.GroupCount).IsRequired();
+            entity.Property(record => record.CustomerCount).IsRequired();
+            entity.Property(record => record.ContactCount).IsRequired();
+            entity.Property(record => record.ActivityCount).IsRequired();
+            entity.Property(record => record.CommitmentCount).IsRequired();
+            entity.Property(record => record.ActivityTypeCountsJson).HasColumnType("jsonb").IsRequired();
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(record => record.SeededByUserId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         builder.Entity<CustomerDeletionAudit>(entity =>

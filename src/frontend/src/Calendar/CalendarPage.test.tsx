@@ -1,7 +1,7 @@
 import { createElement, useEffect, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CalendarPage, toLocalDateSeed, toLocalTimeSeed } from './CalendarPage'
+import { CalendarPage, formatCalendarDayNumber, toLocalDateSeed, toLocalTimeSeed } from './CalendarPage'
 
 type CalendarMockEvent = {
   id: string
@@ -26,7 +26,11 @@ type CalendarEventApiMock = CalendarMockEvent & { startStr: string; endStr: stri
 
 type CalendarMockProps = {
   initialView: string
+  firstDay: number
   events: CalendarMockEvent[]
+  dayCellClass: (arg: { date: Date; isOther: boolean; isToday: boolean }) => string
+  dayCellTopContent: (arg: { date: Date; dayNumberText: string; isOther: boolean; isToday: boolean }) => ReactNode
+  dayCellTopInnerClass: (arg: { date: Date; isOther: boolean; isToday: boolean }) => string
   eventContent: (arg: { event: CalendarEventApiMock; timeText: string }) => ReactNode
   datesSet: (info: { start: Date; end: Date; view: { title: string; type: string } }) => void
   dateClick: (info: { date: Date; allDay: boolean; view: { type: string } }) => void
@@ -43,7 +47,13 @@ vi.mock('@fullcalendar/react', () => ({
       })
     }, [])
 
-    return createElement('div', { 'data-testid': 'calendar-mock', 'data-initial-view': props.initialView }, [
+    const todayCell = { date: new Date(2026, 10, 25), dayNumberText: '25', isOther: false, isToday: true }
+    const outsideMonthCell = { date: new Date(2026, 9, 1), dayNumberText: '1', isOther: true, isToday: false }
+    return createElement('div', { 'data-testid': 'calendar-mock', 'data-initial-view': props.initialView, 'data-first-day': props.firstDay }, [
+      createElement('div', { key: 'today-cell', 'data-testid': 'calendar-today-cell', className: props.dayCellClass(todayCell) },
+        createElement('span', { className: props.dayCellTopInnerClass(todayCell) }, props.dayCellTopContent(todayCell))),
+      createElement('div', { key: 'outside-month-cell', 'data-testid': 'calendar-outside-month-cell', className: props.dayCellClass(outsideMonthCell) },
+        createElement('span', { className: props.dayCellTopInnerClass(outsideMonthCell) }, props.dayCellTopContent(outsideMonthCell))),
       createElement('button', {
         key: 'next-range',
         onClick: () => props.datesSet({
@@ -128,10 +138,12 @@ function commitment(id: string, description: string, dueDate: string) {
 function setupFetch(
   calendarResponseHandler: (url: string) => Promise<Response> | Response,
   commitmentResponseHandler: (url: string) => Promise<Response> | Response = () => jsonResponse(calendarResponse([])),
+  customerResponseHandler: (url: string) => Promise<Response> | Response = () => jsonResponse({ items: [] }),
 ) {
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(input => {
     const url = String(input)
     if (url.startsWith('/api/v1/users/active?')) return Promise.resolve(jsonResponse({ items: [], total: 0 }))
+    if (url.startsWith('/api/v1/customers?')) return Promise.resolve(customerResponseHandler(url))
     if (url.startsWith('/api/v1/calendar/activities?')) return Promise.resolve(calendarResponseHandler(url))
     if (url.startsWith('/api/v1/calendar/commitments?')) return Promise.resolve(commitmentResponseHandler(url))
     throw new Error(`Unexpected request: ${url}`)
@@ -147,10 +159,34 @@ describe('CalendarPage', () => {
     vi.useRealTimers()
   })
 
+  it('labels the first day with a three-letter month abbreviation in the selected locale', () => {
+    expect(formatCalendarDayNumber(new Date(2026, 9, 1), '1', 'es-ES')).toBe('1 oct')
+    expect(formatCalendarDayNumber(new Date(2026, 10, 1), '1', 'es-ES')).toBe('1 nov')
+    expect(formatCalendarDayNumber(new Date(2026, 7, 1), '1', 'es-ES')).toBe('1 ago')
+    expect(formatCalendarDayNumber(new Date(2026, 7, 1), '1', 'en')).toBe('1 Aug')
+    expect(formatCalendarDayNumber(new Date(2026, 7, 2), '2', 'es-ES')).toBe('2')
+  })
+
+  it('highlights today and visually distinguishes dates from adjacent months', async () => {
+    setupFetch(() => jsonResponse(calendarResponse([])))
+    render(<CalendarPage onOpenActivity={vi.fn()} onCreateActivity={vi.fn()} />)
+
+    const todayCell = screen.getByTestId('calendar-today-cell')
+    expect(todayCell).toHaveClass('calendar-day-today')
+    expect(todayCell.querySelector('.calendar-day-number')).toHaveClass('calendar-day-number-today')
+    expect(todayCell).toHaveTextContent('25')
+
+    const outsideMonthCell = screen.getByTestId('calendar-outside-month-cell')
+    expect(outsideMonthCell).toHaveClass('calendar-day-outside-month')
+    expect(outsideMonthCell.querySelector('.calendar-day-number')).toHaveClass('calendar-day-number-outside-month')
+    expect(outsideMonthCell).toHaveTextContent('1 Oct')
+  })
+
   it('uses the visible local interval as instants across a 23-hour DST day and opens the exact Activity', async () => {
     const openActivity = vi.fn()
     const fetchMock = setupFetch(() => jsonResponse(calendarResponse([activity('activity-7', 'Visit seven')])))
     render(<CalendarPage onOpenActivity={openActivity} onCreateActivity={vi.fn()} />)
+    expect(screen.getByTestId('calendar-mock')).toHaveAttribute('data-first-day', '1')
 
     const event = await screen.findByRole('button', { name: 'Visit seven' })
     const calendarCall = fetchMock.mock.calls.find(([input]) => String(input).startsWith('/api/v1/calendar/activities?'))
@@ -244,6 +280,36 @@ describe('CalendarPage', () => {
     expect(screen.getByRole('group', { name: 'Calendar view' })).toContainElement(screen.getByRole('button', { name: 'Agenda' }))
   })
 
+  it('uses one searchable customer control and filters after choosing a result', async () => {
+    const fetchMock = setupFetch(
+      () => jsonResponse(calendarResponse([])),
+      () => jsonResponse(calendarResponse([])),
+      () => jsonResponse({ items: [{ id: 'customer-search-1', legalName: 'Demo Customer', tradeName: 'North' }] }),
+    )
+    render(<CalendarPage onOpenActivity={vi.fn()} onCreateActivity={vi.fn()} />)
+
+    const search = screen.getByRole('combobox', { name: 'Search by customer name' })
+    fireEvent.focus(search)
+    fireEvent.change(search, { target: { value: 'demo' } })
+
+    const option = await screen.findByRole('option', { name: 'Demo Customer (North)' })
+    expect(document.querySelector('#calendar-customer-result')).not.toBeInTheDocument()
+    const searchCall = fetchMock.mock.calls.find(([input]) => String(input).startsWith('/api/v1/customers?'))
+    expect(searchCall).toBeDefined()
+    expect(new URL(String(searchCall![0]), 'http://localhost').searchParams.get('q')).toBe('demo')
+
+    fireEvent.mouseDown(option)
+    fireEvent.click(option)
+    await waitFor(() => {
+      const filteredCall = fetchMock.mock.calls
+        .filter(([input]) => String(input).startsWith('/api/v1/calendar/activities?'))
+        .map(([input]) => new URL(String(input), 'http://localhost'))
+        .find(url => url.searchParams.get('customerId') === 'customer-search-1')
+      expect(filteredCall).toBeDefined()
+    })
+    expect(screen.getByRole('combobox', { name: 'Search by customer name' })).toHaveValue('Demo Customer (North)')
+  })
+
   it('shows date-only Commitment cards by default and lets the user hide and restore them', async () => {
     const fetchMock = setupFetch(
       () => jsonResponse(calendarResponse([])),
@@ -283,7 +349,9 @@ describe('CalendarPage', () => {
     fireEvent.blur(card)
     await act(async () => { await vi.advanceTimersByTimeAsync(200) })
     fireEvent.mouseEnter(card)
-    expect(screen.getByRole('tooltip', { name: 'Commitment details' })).toHaveTextContent('Deliverable · Open')
+    const expandedPreview = screen.getByRole('tooltip', { name: 'Commitment details' })
+    expect(expandedPreview).toHaveClass('calendar-event-preview-expanded')
+    expect(expandedPreview).toHaveTextContent('Deliverable · Open')
     fireEvent.mouseLeave(card)
     await act(async () => { await vi.advanceTimersByTimeAsync(200) })
     expect(screen.queryByRole('tooltip', { name: 'Commitment details' })).not.toBeInTheDocument()
