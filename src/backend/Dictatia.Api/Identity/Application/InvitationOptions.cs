@@ -22,6 +22,12 @@ public sealed class EmailVerificationOptions
 
     [Range(1, 3600)]
     public int MinimumRequestIntervalSeconds { get; set; } = 60;
+
+    [Range(1, 1000)]
+    public int RequestIpLimit { get; set; } = 60;
+
+    [Range(1, 100)]
+    public int RequestEmailLimit { get; set; } = 20;
 }
 
 public sealed class PasswordRecoveryOptions
@@ -38,10 +44,10 @@ public sealed class PasswordRecoveryOptions
     public int MinimumRequestIntervalSeconds { get; set; } = 60;
 
     [Range(1, 1000)]
-    public int RequestIpLimit { get; set; } = 20;
+    public int RequestIpLimit { get; set; } = 60;
 
     [Range(1, 100)]
-    public int RequestEmailLimit { get; set; } = 5;
+    public int RequestEmailLimit { get; set; } = 20;
 
     [Range(1, 1000)]
     public int ConfirmationIpLimit { get; set; } = 60;

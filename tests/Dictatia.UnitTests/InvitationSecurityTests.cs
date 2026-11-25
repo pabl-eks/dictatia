@@ -59,24 +59,58 @@ public sealed class InvitationSecurityTests
     }
 
     [Fact]
-    public void Invitation_rate_limits_have_separate_admin_and_ip_buckets()
+    public void Invitation_rate_limits_allow_normal_onboarding_and_still_bound_admin_and_ip_buckets()
     {
         using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 1000 });
         var limiter = new AuthRateLimiter(cache);
 
-        for (var attempt = 0; attempt < 5; attempt++)
+        for (var attempt = 0; attempt < 30; attempt++)
         {
-            Assert.True(limiter.TryConsume("invitation-create", "127.0.0.1", "admin-1", ipLimit: 20, identityLimit: 5).Allowed);
+            Assert.True(limiter.TryConsume("invitation-create", "127.0.0.1", "admin-1", ipLimit: 100, identityLimit: 30).Allowed);
         }
 
-        Assert.False(limiter.TryConsume("invitation-create", "127.0.0.1", "admin-1", ipLimit: 20, identityLimit: 5).Allowed);
+        var adminLimit = limiter.TryConsume("invitation-create", "127.0.0.1", "admin-1", ipLimit: 100, identityLimit: 30);
+        Assert.False(adminLimit.Allowed);
+        Assert.True(adminLimit.RetryAfterSeconds > 0);
+        Assert.True(limiter.TryConsume("invitation-create", "127.0.0.1", "admin-2", ipLimit: 100, identityLimit: 30).Allowed);
 
-        for (var attempt = 1; attempt <= 15; attempt++)
+        for (var attempt = 0; attempt < 69; attempt++)
         {
-            Assert.True(limiter.TryConsume("invitation-create", "127.0.0.1", $"admin-{attempt + 1}", ipLimit: 20, identityLimit: 5).Allowed);
+            Assert.True(limiter.TryConsume("invitation-create", "127.0.0.1", $"admin-{attempt + 3}", ipLimit: 100, identityLimit: 30).Allowed);
         }
 
-        Assert.False(limiter.TryConsume("invitation-create", "127.0.0.1", "admin-21", ipLimit: 20, identityLimit: 5).Allowed);
-        Assert.True(limiter.TryConsume("invitation-resend", "127.0.0.1", "admin-1", ipLimit: 20, identityLimit: 5).Allowed);
+        var ipLimit = limiter.TryConsume("invitation-create", "127.0.0.1", "admin-ip-limit", ipLimit: 100, identityLimit: 30);
+        Assert.False(ipLimit.Allowed);
+        Assert.True(ipLimit.RetryAfterSeconds > 0);
+        Assert.True(limiter.TryConsume("invitation-resend", "127.0.0.1", "admin-1", ipLimit: 100, identityLimit: 30).Allowed);
+    }
+
+    [Fact]
+    public void Otp_request_quotas_allow_retries_but_keep_email_and_ip_abuse_buckets()
+    {
+        var options = new EmailVerificationOptions();
+
+        using var emailCache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 1000 });
+        var emailLimiter = new AuthRateLimiter(emailCache);
+        for (var attempt = 0; attempt < options.RequestEmailLimit; attempt++)
+        {
+            Assert.True(emailLimiter.TryConsume("otp-request", "127.0.0.1", "member@example.com", options.RequestIpLimit, options.RequestEmailLimit).Allowed);
+        }
+
+        var emailLimit = emailLimiter.TryConsume("otp-request", "127.0.0.1", "member@example.com", options.RequestIpLimit, options.RequestEmailLimit);
+        Assert.False(emailLimit.Allowed);
+        Assert.True(emailLimit.RetryAfterSeconds > 0);
+
+        using var ipCache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 1000 });
+        var ipLimiter = new AuthRateLimiter(ipCache);
+        for (var attempt = 0; attempt < options.RequestIpLimit; attempt++)
+        {
+            Assert.True(ipLimiter.TryConsume("otp-request", "127.0.0.1", $"member-{attempt}@example.com", options.RequestIpLimit, options.RequestEmailLimit).Allowed);
+        }
+
+        var ipLimit = ipLimiter.TryConsume("otp-request", "127.0.0.1", "last@example.com", options.RequestIpLimit, options.RequestEmailLimit);
+        Assert.False(ipLimit.Allowed);
+        Assert.True(ipLimit.RetryAfterSeconds > 0);
+        Assert.True(ipLimiter.TryConsume("otp-request", "127.0.0.2", "member@example.com", options.RequestIpLimit, options.RequestEmailLimit).Allowed);
     }
 }

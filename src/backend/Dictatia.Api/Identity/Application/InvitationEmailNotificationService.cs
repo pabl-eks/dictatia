@@ -115,8 +115,8 @@ public sealed class InvitationEmailNotificationService(
             "invitation-resend",
             remoteIp,
             adminUserId.ToString("N"),
-            ipLimit: 20,
-            identityLimit: 5);
+            ipLimit: 100,
+            identityLimit: 30);
         if (!rate.Allowed)
         {
             return InvitationEmailResendStart.RateLimited(rate.RetryAfterSeconds);

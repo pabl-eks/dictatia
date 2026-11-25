@@ -61,25 +61,30 @@ public sealed class IntegrationAuthenticationSecurityTests
     }
 
     [Fact]
-    public void Administrative_limits_keep_the_approved_identity_and_ip_values()
+    public void Administrative_limits_allow_normal_admin_activity_and_keep_bounded_identity_and_ip_buckets()
     {
         using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 1000 });
         var limiter = new AuthRateLimiter(cache);
 
-        for (var attempt = 0; attempt < 5; attempt++)
+        for (var attempt = 0; attempt < 60; attempt++)
         {
             Assert.True(limiter.TryConsumeAdministrative("integration-management", "127.0.0.1", "admin-1").Allowed);
         }
 
-        Assert.False(limiter.TryConsumeAdministrative("integration-management", "127.0.0.1", "admin-1").Allowed);
+        var identityLimit = limiter.TryConsumeAdministrative("integration-management", "127.0.0.1", "admin-1");
+        Assert.False(identityLimit.Allowed);
+        Assert.True(identityLimit.RetryAfterSeconds > 0);
         Assert.True(limiter.TryConsumeAdministrative("integration-management", "127.0.0.1", "admin-2").Allowed);
 
-        for (var attempt = 0; attempt < 14; attempt++)
+        for (var attempt = 0; attempt < 139; attempt++)
         {
             Assert.True(limiter.TryConsumeAdministrative("integration-management", "127.0.0.1", $"admin-{attempt + 3}").Allowed);
         }
 
-        Assert.False(limiter.TryConsumeAdministrative("integration-management", "127.0.0.1", "admin-ip-limit").Allowed);
+        var ipLimit = limiter.TryConsumeAdministrative("integration-management", "127.0.0.1", "admin-ip-limit");
+        Assert.False(ipLimit.Allowed);
+        Assert.True(ipLimit.RetryAfterSeconds > 0);
+        Assert.True(limiter.TryConsumeAdministrative("integration-management", "127.0.0.2", "admin-ip-limit").Allowed);
     }
 
     [Fact]

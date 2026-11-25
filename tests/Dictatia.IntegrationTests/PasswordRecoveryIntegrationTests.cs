@@ -119,6 +119,28 @@ public sealed class PasswordRecoveryIntegrationTests(IdentityPostgresFixture pos
     }
 
     [Fact]
+    public async Task Unknown_email_recovery_requests_allow_normal_retries_then_enforce_the_per_email_abuse_limit()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var publicClient = factory.CreateClient();
+
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            using var response = await RequestRecoveryAsync(publicClient, "unknown@example.com");
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        }
+
+        using var limited = await RequestRecoveryAsync(publicClient, "unknown@example.com");
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+        Assert.True(limited.Headers.TryGetValues("Retry-After", out var retryAfter));
+        Assert.True(int.TryParse(retryAfter.Single(), out var seconds) && seconds > 0);
+        using var problem = JsonDocument.Parse(await limited.Content.ReadAsStringAsync());
+        Assert.Equal("rate_limited", problem.RootElement.GetProperty("code").GetString());
+        Assert.DoesNotContain("unknown@example.com", problem.RootElement.GetRawText(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task Concurrent_recovery_requests_keep_one_active_challenge_per_email()
     {
         await postgres.ResetAsync();
@@ -376,7 +398,7 @@ public sealed class PasswordRecoveryIntegrationTests(IdentityPostgresFixture pos
         Assert.Equal(HttpStatusCode.NoContent, confirmed.StatusCode);
     }
 
-    private WebApplicationFactory<Program> CreateFactory(int requestEmailLimit = 5, string? keyDirectory = null) => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+    private WebApplicationFactory<Program> CreateFactory(int requestEmailLimit = 20, string? keyDirectory = null) => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
     {
         builder.UseEnvironment("Testing");
         builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>

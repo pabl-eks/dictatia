@@ -24,7 +24,13 @@ public sealed class OtpService(
     public async Task<OtpRequestResult> RequestAsync(string email, string remoteIp, CancellationToken cancellationToken)
     {
         var normalizedEmail = userManager.NormalizeEmail(email.Trim())!;
-        var rate = rateLimiter.TryConsume("otp-request", remoteIp, normalizedEmail, ipLimit: 20, identityLimit: 5);
+        var settings = verificationOptions.Value;
+        var rate = rateLimiter.TryConsume(
+            "otp-request",
+            remoteIp,
+            normalizedEmail,
+            ipLimit: settings.RequestIpLimit,
+            identityLimit: settings.RequestEmailLimit);
         if (!rate.Allowed)
         {
             return OtpRequestResult.RateLimited(rate.RetryAfterSeconds);
@@ -61,9 +67,9 @@ public sealed class OtpService(
                 .Where(challenge => challenge.InvitationId == invitation.Id)
                 .OrderByDescending(challenge => challenge.IssuedAtUtc)
                 .FirstOrDefaultAsync(cancellationToken);
-            if (latest is not null && now - latest.IssuedAtUtc < TimeSpan.FromSeconds(verificationOptions.Value.MinimumRequestIntervalSeconds))
+            if (latest is not null && now - latest.IssuedAtUtc < TimeSpan.FromSeconds(settings.MinimumRequestIntervalSeconds))
             {
-                return OtpRequestResult.RateLimited((int)Math.Ceiling((latest.IssuedAtUtc.AddSeconds(verificationOptions.Value.MinimumRequestIntervalSeconds) - now).TotalSeconds));
+                return OtpRequestResult.RateLimited((int)Math.Ceiling((latest.IssuedAtUtc.AddSeconds(settings.MinimumRequestIntervalSeconds) - now).TotalSeconds));
             }
 
             var activeChallenges = await db.OtpChallenges
@@ -78,7 +84,7 @@ public sealed class OtpService(
             code = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6");
             var key = await crypto.GetOrCreateKeyAsync(cancellationToken);
             var digest = InvitationCryptoService.ComputeDigest(key, invitation.Id, challengeId.Value, code);
-            expiresAt = now.AddMinutes(verificationOptions.Value.CodeLifetimeMinutes);
+            expiresAt = now.AddMinutes(settings.CodeLifetimeMinutes);
             db.OtpChallenges.Add(new OtpChallenge(invitation.Id, digest, now, expiresAt.Value, challengeId.Value));
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
