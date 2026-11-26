@@ -363,7 +363,7 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
         }
 
         var secondTask = PostWithHeadersAsync(admin, $"/api/v1/admin/invitations/{invitationId}/resend", await GetCsrfAsync(admin), new { }, ("Idempotency-Key", "resend-key-stale-2222"));
-        await Task.Delay(100);
+        await sender.SecondDeliveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         sender.ReleaseDelivery.TrySetResult(true);
         var responses = await Task.WhenAll(firstTask, secondTask);
 
@@ -836,6 +836,8 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
 
 public sealed class FakeEmailSender : IEmailSender
 {
+    private int blockedDeliveryCount;
+
     public ConcurrentQueue<EmailMessage> Messages { get; } = new();
     public IEnumerable<EmailMessage> InvitationMessages => Messages.Where(message => message.Subject is "You have been invited to join Dictatia" or "Te han invitado a unirte a Dictatia");
     public IEnumerable<EmailMessage> OtpMessages => Messages.Where(message => message.Subject is "Dictatia verification code" or "Código de verificación de Dictatia");
@@ -844,6 +846,7 @@ public sealed class FakeEmailSender : IEmailSender
     public bool TimeoutDelivery { get; set; }
     public bool BlockDelivery { get; set; }
     public TaskCompletionSource<bool> DeliveryStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource<bool> SecondDeliveryStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource<bool> ReleaseDelivery { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public async Task SendAsync(EmailMessage message, CancellationToken cancellationToken)
@@ -852,7 +855,9 @@ public sealed class FakeEmailSender : IEmailSender
         if (FailDelivery) throw new EmailDeliveryException("smtp_delivery_failed");
         if (BlockDelivery)
         {
-            DeliveryStarted.TrySetResult(true);
+            var blockedDelivery = Interlocked.Increment(ref blockedDeliveryCount);
+            if (blockedDelivery == 1) DeliveryStarted.TrySetResult(true);
+            if (blockedDelivery == 2) SecondDeliveryStarted.TrySetResult(true);
             await ReleaseDelivery.Task.WaitAsync(cancellationToken);
         }
 
