@@ -1,6 +1,6 @@
 # MVP-015 — Bilingual Application, Demo Data and Release Readiness
 
-**Status:** IN_PROGRESS — MVP-015.1 is DONE; MVP-015.2 is IN_REVIEW pending human approval; MVP-015.3 remains PLANNED.
+**Status:** IN_PROGRESS — MVP-015.1 and MVP-015.2 are DONE; MVP-015.3 remains PLANNED.
 **Phase:** MVP
 **Purpose:** Close the global MVP release gate through three ordered slices: MVP-015.1 localization, MVP-015.2 opt-in demo data, and MVP-015.3 release readiness. Demo data and release operations follow localization; the global MVP-015 gate remains open until all required slices are accepted.
 
@@ -133,7 +133,7 @@ The dedicated `dotnet ef migrations has-pending-model-changes` command could not
 
 ## 9. MVP-015.2 implementation record
 
-**Status: IN_REVIEW.** Implementation is complete; human acceptance is pending. The focused PostgreSQL integration suite for `demo-v2` could not be executed because Docker access was denied, so this verification remains open. The global MVP-015 release gate remains IN_PROGRESS, and MVP-015.3 has not started.
+**Status: DONE.** Human acceptance was recorded on 2026-11-25 after PR #26 was merged to `main` and its backend, frontend and Compose CI checks passed. The focused PostgreSQL integration suite could not run locally because Docker named-pipe access was denied; GitHub backend CI passed. The global MVP-015 release gate remains `IN_PROGRESS`, and MVP-015.3 has not started.
 
 ### Delivered
 

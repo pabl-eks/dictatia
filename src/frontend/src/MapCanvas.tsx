@@ -16,9 +16,12 @@ type MapCanvasProps = {
 }
 
 export function MapCanvas({ tileLayerUrl, tileAttribution, markers, customerExtent, customerFitVersion, onBoundsChange, onOpenActivity, onOpenCustomer }: MapCanvasProps) {
-  const { phrase } = useLocalization()
+  const { phrase, t } = useLocalization()
   const hostRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
+  const zoomControlRef = useRef<L.Control.Zoom | null>(null)
+  const zoomLabelsRef = useRef({ zoomIn: t('maps.zoomIn'), zoomOut: t('maps.zoomOut') })
+  zoomLabelsRef.current = { zoomIn: t('maps.zoomIn'), zoomOut: t('maps.zoomOut') }
   const markerLayerRef = useRef<L.LayerGroup | null>(null)
   const markerLayersRef = useRef(new Map<string, L.CircleMarker>())
   const markerValuesRef = useRef(new Map<string, MapMarker>())
@@ -28,9 +31,13 @@ export function MapCanvas({ tileLayerUrl, tileAttribution, markers, customerExte
 
   useEffect(() => {
     if (!hostRef.current || mapRef.current) return
-    const map = L.map(hostRef.current, { zoomControl: true, attributionControl: true, worldCopyJump: true })
+    const map = L.map(hostRef.current, { zoomControl: false, attributionControl: true, worldCopyJump: true })
       .setView([40, -3.7], 5)
     mapRef.current = map
+    zoomControlRef.current = L.control.zoom({
+      zoomInTitle: zoomLabelsRef.current.zoomIn,
+      zoomOutTitle: zoomLabelsRef.current.zoomOut,
+    }).addTo(map)
     markerLayerRef.current = L.layerGroup().addTo(map)
     const updateBounds = () => callbacksRef.current.onBoundsChange(getViewport(map.getBounds()))
     let timer: number | undefined
@@ -51,10 +58,25 @@ export function MapCanvas({ tileLayerUrl, tileAttribution, markers, customerExte
       markerLayersRef.current.clear()
       markerValuesRef.current.clear()
       markerLayerRef.current = null
+      zoomControlRef.current = null
       mapRef.current = null
       map.remove()
     }
   }, [tileLayerUrl, tileAttribution])
+
+  useEffect(() => {
+    const container = zoomControlRef.current?.getContainer()
+    const zoomIn = container?.querySelector<HTMLAnchorElement>('.leaflet-control-zoom-in')
+    const zoomOut = container?.querySelector<HTMLAnchorElement>('.leaflet-control-zoom-out')
+    if (zoomIn) {
+      zoomIn.title = t('maps.zoomIn')
+      zoomIn.setAttribute('aria-label', t('maps.zoomIn'))
+    }
+    if (zoomOut) {
+      zoomOut.title = t('maps.zoomOut')
+      zoomOut.setAttribute('aria-label', t('maps.zoomOut'))
+    }
+  }, [t])
 
   useEffect(() => {
     const map = mapRef.current

@@ -455,7 +455,7 @@ and concurrency rules.
 - **Status:** IN_PROGRESS
 - **Value:** A new operator can install, protect, back up and demonstrate Dictatia.
 - **Implementation plan:** [MVP-015 Bilingual Application, Demo Data and Release Readiness](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md).
-- **Delivery order:** MVP-015.1 localization, MVP-015.2 demo data, then MVP-015.3 release readiness. MVP-015.1 is DONE; MVP-015.2 is IN_REVIEW; MVP-015.3 stays PLANNED.
+- **Delivery order:** MVP-015.1 localization, MVP-015.2 demo data, then MVP-015.3 release readiness. MVP-015.1 and MVP-015.2 are DONE; MVP-015.3 stays PLANNED.
 - **Security/tests:** Keep API codes and data locale-neutral; user language is not authorization. Demo seeding remains Admin-only, opt-in, atomic, version-marked and restricted to an empty workspace. No live providers or real customer data.
 - **Dependencies:** Accepted MVP-009.1, MVP-010, MVP-011, MVP-012, MVP-012.1, MVP-012.2, MVP-012.3, MVP-012.4, MVP-013 and MVP-014. MVP-015 remains the global MVP closure gate.
 
@@ -470,10 +470,12 @@ and concurrency rules.
 
 ### MVP-015.2 — Opt-in fictional demo data
 
-- **Status:** IN_REVIEW
+- **Status:** DONE
 - **Value:** An Admin can populate a fresh workspace with a complete fictional dataset for manual demonstrations.
 - **Scope:** Versioned fixture with two groups of three Customers, four ungrouped Customers, two fictional Contacts and two Commitments per Customer, and 100 Activities with distinct customer-specific VISIT and MEETING scenarios plus date-seeded, weekday-only schedules spread across several past/future months; explicit opt-in, preview/skip and atomic idempotent one-time seeding. No audio or AI records. `creationOrigin` is read-only on Customers, Activities and Commitments; human-confirmed AI-created Customers use `HUMAN_CONFIRMED_AI_PROPOSAL`.
 - **Security/tests:** Admin cookie + CSRF only; refuse non-empty workspaces; preserve Admin attribution; test group/contact/commitment relationships, retries, concurrency, rollback and Customer provenance compatibility.
+- **Acceptance:** Human acceptance recorded on 2026-11-25 after PR #26 was merged to `main` and its backend, frontend and Compose CI checks passed.
+- **Verification:** Local Release build, 306 backend unit tests, 24 OpenAPI contract tests, 272 frontend tests, frontend lint/build, `dotnet format --verify-no-changes` and Redocly validation passed. The focused PostgreSQL/Testcontainers suite could not run locally because Docker named-pipe access was denied; GitHub backend CI passed. Existing NU1900, Redocly `allOf` and Vite bundle-size advisories remain.
 
 ### MVP-015.3 — Release readiness and deployment operations
 
@@ -580,3 +582,5 @@ and concurrency rules.
 | 2026-11-22 | Implemented the initial MVP-015.2 demo package with 10 Customers, 100 Activities, Customer `creationOrigin`, and a transactional/idempotent seed API. The package was subsequently extended in `demo-v2`; see the 2026-11-23 entry for its current contents and verification. |
 | 2026-11-23 | Extended MVP-015.2 to `demo-v2`: two groups of three Customers, four ungrouped Customers, two generic Contacts and two Commitments per Customer, plus the existing 100 Activities. The seed response and bilingual preview report all counts; legacy `demo-v1` markers prevent reseeding. MVP-015.2 remains `IN_REVIEW` pending human acceptance. |
 | 2026-11-24 | Refined `demo-v2` with customer-specific fictional VISIT/MEETING and Commitment text plus date-seeded weekday-only schedules over several months: completed work is past, planned Activities include past-due and future dates, and each Customer has one past and one future Commitment with distinct due dates. Calendar starts Monday and desktop hover animates its expanded details preview. Release build, 284 unit, 24 OpenAPI contract and 8 focused CalendarPage tests passed; frontend lint/build, format and Compose health checks passed. The fresh Compose workspace has zero business records. Focused PostgreSQL/Testcontainers tests remain unverified because the sandbox denies Docker named-pipe access. |
+| 2026-11-25 | Human acceptance closed MVP-015.2 as `DONE` after PR #26 was merged to `main` and backend, frontend and Compose CI checks passed. The local focused PostgreSQL/Testcontainers run remains unverified because Docker named-pipe access was denied; MVP-015.3 remains planned and the global MVP-015 gate stays `IN_PROGRESS`. |
+| 2026-11-25 | Follow-up localization audit corrected Spanish deletion and duplicate-customer confirmations, translated reference-load and native request errors, synchronized the document language/metadata, and localized map zoom accessibility labels. Both frontend catalogs retain matching keys/placeholders, and the transactional email resource catalogs retain matching keys. This is a post-acceptance defect fix; MVP-015.1 remains `DONE`. |

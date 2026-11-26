@@ -1,9 +1,10 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type PropsWithChildren } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react'
 
 export const supportedLanguages = ['en', 'es-ES'] as const
 export type SupportedLanguage = typeof supportedLanguages[number]
 
 const english = {
+  'app.metaDescription': 'Shared customer workspace for visits, commitments, and voice-assisted CRM.',
   'language.label': 'Language',
   'language.english': 'English',
   'language.spanish': 'Español',
@@ -12,6 +13,7 @@ const english = {
   'common.cancel': 'Cancel',
   'common.close': 'Close',
   'common.confirm': 'Confirm',
+  'common.continue': 'Continue',
   'common.create': 'Create',
   'common.delete': 'Delete',
   'common.uploading': 'Uploading…',
@@ -111,6 +113,8 @@ const english = {
   'auth.retryCountdown': 'Try again in {time}.',
   'auth.retryCountdownBefore': 'Try again in',
   'auth.retryCountdownAfter': '.',
+  'auth.passwordRecoveryCompleted': 'Your password was changed. Sign in with your new password.',
+  'auth.passwordChangeCompleted': 'Your password was changed. Sign in again.',
   'auth.recoveryCode': 'Recovery code',
   'auth.passwordChanged': 'Your password has been changed.',
   'auth.passwordChangeFailed': 'The password could not be changed. Check your current password and try again.',
@@ -132,6 +136,10 @@ const english = {
   'admin.demoDataWorkspaceNotEmpty': 'Demo data can only be loaded while the workspace has no business records.',
   'admin.demoDataAlreadySeeded': 'This demo dataset has already been loaded into the workspace.',
   'admin.demoDataConcurrentChange': 'The workspace changed during the demo data operation. No demo data was loaded; review the workspace and try again if it is still empty.',
+  'admin.integrationReplayed': 'The integration already exists. Its secret cannot be shown again.',
+  'admin.integrationCreated': 'The integration was created. Copy the secret now; it cannot be recovered later.',
+  'admin.credentialReplayed': 'The credential already exists. Its secret cannot be shown again.',
+  'admin.credentialCreated': 'The credential was created. Copy the secret now; it cannot be recovered later.',
   'admin.createInvitation': 'Create invitation',
   'admin.inviteEmail': 'Invite email',
   'admin.invitationLanguage': 'Invitation email language',
@@ -211,6 +219,9 @@ const english = {
   'customer.deleteAddress': 'Delete address',
   'customer.deleteCustomer': 'Delete customer',
   'customer.deleteCustomerQuestion': 'Delete customer?',
+  'customer.loading': 'Loading customer…',
+  'customer.duplicateWarningTitle': 'Possible duplicate customer: {customer}. Continue?',
+  'customer.duplicateWarningDescription': 'A matching customer was found. Review the existing customer before continuing.',
   'customer.noCustomers': 'No customers found.',
   'customer.noContacts': 'No contacts found.',
   'customer.contacts': 'Contacts',
@@ -321,6 +332,8 @@ const english = {
   'calendar.localTimeZone': 'Shared Activities and Commitments in your local time zone:',
   'calendar.updating': 'Updating calendar events…',
   'maps.title': 'Customer and visit map',
+  'maps.zoomIn': 'Zoom in',
+  'maps.zoomOut': 'Zoom out',
   'maps.customers': 'Customers',
   'maps.visits': 'Visits',
   'maps.sharedWorkspace': 'Shared workspace',
@@ -506,8 +519,9 @@ const english = {
   'delete.confirm': 'Delete',
   'delete.cancel': 'Cancel',
   'delete.thisCustomer': 'Delete customer?',
-  'delete.thisContact': 'Delete contact?',
-  'delete.thisAddress': 'Delete address?',
+  'delete.thisContact': 'Delete this contact?',
+  'delete.thisAddress': 'Delete this address?',
+  'delete.irreversibleDescription': 'This action cannot be undone.',
   'calendar.viewMonth': 'Month',
   'calendar.viewWeek': 'Week',
   'calendar.viewDay': 'Day',
@@ -758,6 +772,11 @@ const english = {
   'notes.audio.item': 'Audio',
   'notes.audio.clipItem': 'Clip {index}',
   'notes.noCustomer': 'No Customer',
+  'notes.save': 'Save note',
+  'notes.saving': 'Saving note…',
+  'notes.recordingElapsed': 'Recording: {seconds} s elapsed',
+  'notes.deviceAudioUploadSaved': 'Recording uploaded and saved as a private note. The device-only copy was removed after server confirmation.',
+  'notes.deviceAudioUploadSavedWithTimestamp': 'Recording uploaded and saved as a private note. The device-only copy was removed after server confirmation; the server may not retain the original capture date for future date suggestions.',
   'notes.notePagination': 'Private notes pagination',
   'notes.maxAudioClips': 'A private note can contain at most {count} audio clips.',
   'notes.maxAudioDuration': 'The combined audio duration must not exceed 60 minutes.',
@@ -772,6 +791,7 @@ const english = {
 } as const
 
 const spanish: Record<keyof typeof english, string> = {
+  'app.metaDescription': 'Espacio compartido de clientes para visitas, compromisos y gestión CRM asistida por voz.',
   'language.label': 'Idioma',
   'language.english': 'English',
   'language.spanish': 'Español',
@@ -780,6 +800,7 @@ const spanish: Record<keyof typeof english, string> = {
   'common.cancel': 'Cancelar',
   'common.close': 'Cerrar',
   'common.confirm': 'Confirmar',
+  'common.continue': 'Continuar',
   'common.create': 'Crear',
   'common.delete': 'Eliminar',
   'common.uploading': 'Subiendo…',
@@ -879,6 +900,8 @@ const spanish: Record<keyof typeof english, string> = {
   'auth.retryCountdown': 'Puedes volver a intentarlo en {time}.',
   'auth.retryCountdownBefore': 'Puedes volver a intentarlo en',
   'auth.retryCountdownAfter': '.',
+  'auth.passwordRecoveryCompleted': 'Se ha cambiado tu contraseña. Inicia sesión con la nueva contraseña.',
+  'auth.passwordChangeCompleted': 'Se ha cambiado tu contraseña. Inicia sesión de nuevo.',
   'auth.recoveryCode': 'Código de recuperación',
   'auth.passwordChanged': 'Se ha cambiado tu contraseña.',
   'auth.passwordChangeFailed': 'No se pudo cambiar la contraseña. Comprueba la contraseña actual e inténtalo de nuevo.',
@@ -900,6 +923,10 @@ const spanish: Record<keyof typeof english, string> = {
   'admin.demoDataWorkspaceNotEmpty': 'Los datos de demostración solo se pueden cargar si no hay registros de negocio en el espacio de trabajo.',
   'admin.demoDataAlreadySeeded': 'Este conjunto de datos de demostración ya se cargó en el espacio de trabajo.',
   'admin.demoDataConcurrentChange': 'El espacio de trabajo cambió durante la operación. No se cargaron datos de demostración; revisa el espacio e inténtalo de nuevo si sigue vacío.',
+  'admin.integrationReplayed': 'La integración ya existe. No es posible volver a mostrar su secreto.',
+  'admin.integrationCreated': 'Se ha creado la integración. Copia ahora el secreto; no se podrá recuperar más tarde.',
+  'admin.credentialReplayed': 'La credencial ya existe. No es posible volver a mostrar su secreto.',
+  'admin.credentialCreated': 'Se ha creado la credencial. Copia ahora el secreto; no se podrá recuperar más tarde.',
   'admin.createInvitation': 'Crear invitación',
   'admin.inviteEmail': 'Correo de invitación',
   'admin.invitationLanguage': 'Idioma del correo de invitación',
@@ -979,6 +1006,9 @@ const spanish: Record<keyof typeof english, string> = {
   'customer.deleteAddress': 'Eliminar dirección',
   'customer.deleteCustomer': 'Eliminar cliente',
   'customer.deleteCustomerQuestion': '¿Eliminar cliente?',
+  'customer.loading': 'Cargando cliente…',
+  'customer.duplicateWarningTitle': 'Posible cliente duplicado: {customer}. ¿Quieres continuar?',
+  'customer.duplicateWarningDescription': 'Se ha encontrado un cliente coincidente. Revisa el cliente existente antes de continuar.',
   'customer.noCustomers': 'No se encontraron clientes.',
   'customer.noContacts': 'No se encontraron contactos.',
   'customer.contacts': 'Contactos',
@@ -1089,6 +1119,8 @@ const spanish: Record<keyof typeof english, string> = {
   'calendar.localTimeZone': 'Actividades y compromisos compartidos en tu zona horaria local:',
   'calendar.updating': 'Actualizando actividades del calendario…',
   'maps.title': 'Mapa de clientes y visitas',
+  'maps.zoomIn': 'Acercar',
+  'maps.zoomOut': 'Alejar',
   'maps.customers': 'Clientes',
   'maps.visits': 'Visitas',
   'maps.sharedWorkspace': 'Espacio de trabajo compartido',
@@ -1274,8 +1306,9 @@ const spanish: Record<keyof typeof english, string> = {
   'delete.confirm': 'Eliminar',
   'delete.cancel': 'Cancelar',
   'delete.thisCustomer': '¿Eliminar cliente?',
-  'delete.thisContact': '¿Eliminar contacto?',
-  'delete.thisAddress': '¿Eliminar dirección?',
+  'delete.thisContact': '¿Eliminar este contacto?',
+  'delete.thisAddress': '¿Eliminar esta dirección?',
+  'delete.irreversibleDescription': 'Esta acción no se puede deshacer.',
   'calendar.viewMonth': 'Mes',
   'calendar.viewWeek': 'Semana',
   'calendar.viewDay': 'Día',
@@ -1526,6 +1559,11 @@ const spanish: Record<keyof typeof english, string> = {
   'notes.audio.item': 'Audio',
   'notes.audio.clipItem': 'Fragmento {index}',
   'notes.noCustomer': 'Sin cliente',
+  'notes.save': 'Guardar nota',
+  'notes.saving': 'Guardando nota…',
+  'notes.recordingElapsed': 'Grabación: {seconds} s transcurridos',
+  'notes.deviceAudioUploadSaved': 'El audio se ha subido y guardado como nota privada. La copia del dispositivo se eliminó tras la confirmación del servidor.',
+  'notes.deviceAudioUploadSavedWithTimestamp': 'El audio se ha subido y guardado como nota privada. La copia del dispositivo se eliminó tras la confirmación del servidor; es posible que el servidor no conserve la fecha de captura original para futuras sugerencias de fecha.',
   'notes.notePagination': 'Paginación de notas privadas',
   'notes.maxAudioClips': 'Una nota privada puede contener como máximo {count} fragmentos de audio.',
   'notes.maxAudioDuration': 'La duración total del audio no puede superar los 60 minutos.',
@@ -2139,7 +2177,8 @@ type LocalizationContextValue = {
 }
 
 const storageKey = 'dictatia.preferredLanguage'
-const messages: Record<Locale, Record<MessageKey, string>> = { en: english, 'es-ES': spanish }
+export const localizationCatalogs = { en: english, 'es-ES': spanish }
+const messages: Record<Locale, Record<MessageKey, string>> = localizationCatalogs
 
 export function isSupportedLanguage(value: unknown): value is Locale {
   return value === 'en' || value === 'es-ES'
@@ -2189,6 +2228,13 @@ export function LocalizationProvider({ children }: PropsWithChildren) {
   const selectionRevision = useRef(0)
   localeRef.current = locale
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    document.documentElement.lang = locale
+    const description = document.querySelector<HTMLMetaElement>('meta[name="description"]')
+    if (description) description.content = translate(locale, 'app.metaDescription')
+  }, [locale])
+
   const saveLocal = useCallback((next: Locale) => {
     try { window.localStorage.setItem(storageKey, next) } catch { /* The current tab still uses the selected language. */ }
   }, [])
@@ -2236,7 +2282,7 @@ export function useLocalization(): LocalizationContextValue {
 }
 
 export function localizedFailureMessage(reason: unknown, t: LocalizationContextValue['t']): string {
-  return reason instanceof Error && !(reason instanceof TypeError) && !(typeof DOMException !== 'undefined' && reason instanceof DOMException)
+  return reason instanceof Error && reason.message !== 'The request failed.' && !(reason instanceof TypeError) && !(reason instanceof SyntaxError) && !(typeof DOMException !== 'undefined' && reason instanceof DOMException)
     ? reason.message
     : t('error.requestFailed')
 }

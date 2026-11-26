@@ -487,6 +487,26 @@ describe('App', () => {
     expect(screen.queryByText(/Try again in/)).not.toBeInTheDocument()
   })
 
+  it('clears a localized login rate-limit message when its retry window expires', async () => {
+    window.localStorage.setItem('dictatia.preferredLanguage', 'es-ES')
+    mockLoginFlow(new Response(JSON.stringify({ title: 'Too Many Requests' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/problem+json', 'Retry-After': '1' },
+    }))
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Iniciar sesión en Dictatia' })).toBeInTheDocument())
+
+    fireEvent.change(screen.getByLabelText('Correo electrónico'), { target: { value: 'member@example.com' } })
+    fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'WrongPassword123!' } })
+    const form = screen.getByRole('button', { name: 'Iniciar sesión' }).closest('form')!
+    vi.useFakeTimers()
+    await act(async () => { fireEvent.submit(form); await Promise.resolve(); await Promise.resolve() })
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Demasiados intentos de inicio de sesión. Inténtalo de nuevo en 1 minuto.')
+    await act(async () => { vi.advanceTimersByTime(1_000) })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   it('keeps the normal authentication error for a 401 response', async () => {
     mockLoginFlow(new Response(JSON.stringify({ title: 'Authentication Failed', code: 'authentication_failed' }), {
       status: 401,
@@ -1019,6 +1039,7 @@ describe('App', () => {
   })
 
   it('keeps the collection intact after a failed address deletion and removes only the selected address after retry', async () => {
+    window.localStorage.setItem('dictatia.preferredLanguage', 'es-ES')
     const customerId = '00000000-0000-0000-0000-000000000020'
     const addresses = [
       { id: '00000000-0000-0000-0000-000000000021', customerId, label: 'Head office', addressLine1: 'Initial street', addressLine2: null, addressLine3: null, postalCode: null, locality: 'Madrid', province: null, countryCode: 'ES', isPrimary: true },
@@ -1050,32 +1071,32 @@ describe('App', () => {
 
     window.history.replaceState({}, '', `/customers/${customerId}?tab=addresses`)
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Addresses' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Direcciones' })).toBeInTheDocument())
     const secondAddressCard = screen.getByText('Second street').closest('li')!
-    await within(secondAddressCard).getByRole('button', { name: 'Delete address' }).click()
-    const firstDialog = screen.getByRole('dialog', { name: 'Delete this address?' })
-    expect(firstDialog).toHaveTextContent('This action cannot be undone.')
-    expect(document.activeElement).toBe(within(firstDialog).getByRole('button', { name: 'Cancel' }))
+    await within(secondAddressCard).getByRole('button', { name: 'Eliminar dirección' }).click()
+    const firstDialog = screen.getByRole('dialog', { name: '¿Eliminar esta dirección?' })
+    expect(firstDialog).toHaveTextContent('Esta acción no se puede deshacer.')
+    expect(document.activeElement).toBe(within(firstDialog).getByRole('button', { name: 'Cancelar' }))
     expect(deleteAttempts).toBe(0)
-    await within(firstDialog).getByRole('button', { name: 'Cancel' }).click()
-    expect(screen.queryByRole('dialog', { name: 'Delete this address?' })).not.toBeInTheDocument()
-    await waitFor(() => expect(within(secondAddressCard).getByRole('button', { name: 'Delete address' })).toHaveFocus())
+    await within(firstDialog).getByRole('button', { name: 'Cancelar' }).click()
+    expect(screen.queryByRole('dialog', { name: '¿Eliminar esta dirección?' })).not.toBeInTheDocument()
+    await waitFor(() => expect(within(secondAddressCard).getByRole('button', { name: 'Eliminar dirección' })).toHaveFocus())
     expect(deleteAttempts).toBe(0)
 
-    await within(secondAddressCard).getByRole('button', { name: 'Delete address' }).click()
-    await within(screen.getByRole('dialog', { name: 'Delete this address?' })).getByRole('button', { name: 'Delete' }).click()
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('This record changed elsewhere.'))
+    await within(secondAddressCard).getByRole('button', { name: 'Eliminar dirección' }).click()
+    await within(screen.getByRole('dialog', { name: '¿Eliminar esta dirección?' })).getByRole('button', { name: 'Eliminar' }).click()
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Otra persona ha cambiado este registro.'))
     expect(screen.getByText('Initial street')).toBeInTheDocument()
     expect(screen.getByText('Second street')).toBeInTheDocument()
     expect(screen.getByText('Third street')).toBeInTheDocument()
 
     const retryCard = screen.getByText('Second street').closest('li')!
-    await within(retryCard).getByRole('button', { name: 'Delete address' }).click()
-    await within(screen.getByRole('dialog', { name: 'Delete this address?' })).getByRole('button', { name: 'Delete' }).click()
+    await within(retryCard).getByRole('button', { name: 'Eliminar dirección' }).click()
+    await within(screen.getByRole('dialog', { name: '¿Eliminar esta dirección?' })).getByRole('button', { name: 'Eliminar' }).click()
     await waitFor(() => expect(screen.queryByText('Second street')).not.toBeInTheDocument())
     expect(screen.getByText('Initial street')).toBeInTheDocument()
     expect(screen.getByText('Third street')).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: /Addresses 2/ })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /Direcciones 2/ })).toBeInTheDocument()
     const deleteCalls = fetchMock.mock.calls.filter(([input, request]) => String(input) === `/api/v1/customers/${customerId}/addresses/${addresses[1].id}` && request?.method === 'DELETE')
     expect(deleteCalls).toHaveLength(2)
     expect((deleteCalls[0][1] as RequestInit).headers).toEqual({ 'X-CSRF-TOKEN': 'csrf-delete', 'If-Match': '"delete-etag-1"' })

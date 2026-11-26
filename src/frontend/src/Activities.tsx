@@ -78,10 +78,10 @@ const PAGE_SIZE = 25
 const SUMMARY_LENGTH_VALUES: ActivitySummaryLength[] = ['SHORT', 'MEDIUM', 'LONG']
 const emptySection = (): SectionState => ({ items: [], nextCursor: null, hasMore: false, loading: false, error: null })
 
-async function fetchPaged<T>(path: string, pageSize: number, signal: AbortSignal, query?: string): Promise<T[]> {
+async function fetchPaged<T>(path: string, pageSize: number, signal: AbortSignal, unavailableMessage: string, query?: string): Promise<T[]> {
   const querySuffix = query ? `&q=${encodeURIComponent(query)}` : ''
   const first = await fetch(`${path}${path.includes('?') ? '&' : '?'}page=1&pageSize=${pageSize}${querySuffix}`, { credentials: 'include', cache: 'no-store', signal })
-  if (!first.ok) throw new ServerQueryError(first.status, 'Catalogue could not be loaded.')
+  if (!first.ok) throw new ServerQueryError(first.status, unavailableMessage)
   const firstValue = await first.json() as { items?: T[]; total?: number; totalCount?: number; pageSize?: number }
   const items = [...(firstValue.items ?? [])]
   const actualPageSize = Math.max(1, firstValue.pageSize ?? pageSize)
@@ -89,18 +89,18 @@ async function fetchPaged<T>(path: string, pageSize: number, signal: AbortSignal
   const totalPages = Math.max(1, Math.ceil(total / actualPageSize))
   for (let page = 2; page <= totalPages; page += 1) {
     const response = await fetch(`${path}${path.includes('?') ? '&' : '?'}page=${page}&pageSize=${actualPageSize}${querySuffix}`, { credentials: 'include', cache: 'no-store', signal })
-    if (!response.ok) throw new ServerQueryError(response.status, 'Catalogue could not be loaded.')
+    if (!response.ok) throw new ServerQueryError(response.status, unavailableMessage)
     const value = await response.json() as { items?: T[] }
     items.push(...(value.items ?? []))
   }
   return items
 }
 
-async function fetchFirstPage<T>(path: string, pageSize: number, signal: AbortSignal, query?: string): Promise<T[]> {
+async function fetchFirstPage<T>(path: string, pageSize: number, signal: AbortSignal, query: string | undefined, unavailableMessage: string): Promise<T[]> {
   const params = new URLSearchParams({ page: '1', pageSize: String(pageSize) })
   if (query?.trim()) params.set(path.includes('/commercial-groups') ? 'query' : 'q', query.trim())
   const response = await fetch(`${path}${path.includes('?') ? '&' : '?'}${params.toString()}`, { credentials: 'include', cache: 'no-store', signal })
-  if (!response.ok) throw new ServerQueryError(response.status, 'Catalogue could not be loaded.')
+  if (!response.ok) throw new ServerQueryError(response.status, unavailableMessage)
   const value = await response.json() as { items?: T[] }
   return value.items ?? []
 }
@@ -351,7 +351,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     else setCustomerCatalogueLoading(true)
     if (cachedGroups.data) { setGroups(cachedGroups.data); setGroupSearchOptions(cachedGroups.data.slice(0, 25)); setGroupCatalogueLoading(cachedGroups.refreshing) }
     else setGroupCatalogueLoading(true)
-    void serverStateCache.ensure(customerKey, signal => fetchPaged<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', 100, signal), { staleTimeMs: 30_000, signal: controller.signal })
+    void serverStateCache.ensure(customerKey, signal => fetchPaged<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', 100, signal, t('error.referenceOptionsUnavailable')), { staleTimeMs: 30_000, signal: controller.signal })
       .then(customerItems => {
         if (cancelled) return
         if (customerItems) { setCustomers(customerItems); setCustomerSearchOptions(customerItems.slice(0, 25)) }
@@ -361,7 +361,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
         /* The catalogue is optional; the form remains recoverable. */
       })
       .finally(() => { if (!cancelled) setCustomerCatalogueLoading(false) })
-    void serverStateCache.ensure(groupKey, signal => fetchPaged<GroupOption>('/api/v1/commercial-groups', 100, signal), { staleTimeMs: 30_000, signal: controller.signal })
+    void serverStateCache.ensure(groupKey, signal => fetchPaged<GroupOption>('/api/v1/commercial-groups', 100, signal, t('error.referenceOptionsUnavailable')), { staleTimeMs: 30_000, signal: controller.signal })
       .then(groupItems => {
         if (cancelled) return
         if (groupItems) { setGroups(groupItems); setGroupSearchOptions(groupItems.slice(0, 25)) }
@@ -372,7 +372,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
       })
       .finally(() => { if (!cancelled) setGroupCatalogueLoading(false) })
     return () => { cancelled = true; controller.abort(); setCustomerCatalogueLoading(false); setGroupCatalogueLoading(false) }
-  }, [cacheContext, scope])
+  }, [cacheContext, scope, t])
 
   useEffect(() => () => {
     customerSearchAbort.current?.abort()
@@ -391,7 +391,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     if (cached.data) { setCustomerSearchOptions(cached.data); setCustomerSearchLoading(cached.refreshing) }
     else setCustomerSearchLoading(true)
     setCustomerSearchError(null)
-    void serverStateCache.ensure(key, signal => fetchFirstPage<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', 25, signal, query), { staleTimeMs: 15_000, signal: controller.signal })
+    void serverStateCache.ensure(key, signal => fetchFirstPage<CustomerOption>('/api/v1/customers?sort=legalName&direction=asc', 25, signal, query, t('error.referenceOptionsUnavailable')), { staleTimeMs: 15_000, signal: controller.signal })
       .then(value => {
         if (customerSearchGeneration.current !== request) return
         if (value) setCustomerSearchOptions(value)
@@ -403,7 +403,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
         setCustomerSearchLoading(false)
         setCustomerSearchError(localizedFailureMessage(reason, t))
       })
-  }, [cacheContext])
+  }, [cacheContext, t])
   const searchActivityGroups = useCallback((query: string) => {
     const request = ++groupSearchGeneration.current
     groupSearchAbort.current?.abort()
@@ -414,7 +414,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     if (cached.data) { setGroupSearchOptions(cached.data); setGroupSearchLoading(cached.refreshing) }
     else setGroupSearchLoading(true)
     setGroupSearchError(null)
-    void serverStateCache.ensure(key, signal => fetchFirstPage<GroupOption>('/api/v1/commercial-groups', 25, signal, query), { staleTimeMs: 15_000, signal: controller.signal })
+    void serverStateCache.ensure(key, signal => fetchFirstPage<GroupOption>('/api/v1/commercial-groups', 25, signal, query, t('error.referenceOptionsUnavailable')), { staleTimeMs: 15_000, signal: controller.signal })
       .then(value => {
         if (groupSearchGeneration.current !== request) return
         if (value) setGroupSearchOptions(value)
@@ -426,7 +426,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
         setGroupSearchLoading(false)
         setGroupSearchError(localizedFailureMessage(reason, t))
       })
-  }, [cacheContext])
+  }, [cacheContext, t])
   const searchResponsibleUsers = useCallback((query: string) => {
     const request = ++responsibleSearchGeneration.current
     responsibleSearchAbort.current?.abort()
@@ -435,10 +435,10 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     const key = buildCacheKey(cacheContext, 'users:search', { q: query.trim(), pageSize: 25 })
     const cached = serverStateCache.getState<ActiveUser[]>(key)
     if (cached.data) setActiveUserSearchOptions(cached.data)
-    void serverStateCache.ensure(key, signal => fetchFirstPage<ActiveUser>('/api/v1/users/active', 25, signal, query), { staleTimeMs: 15_000, signal: controller.signal })
+    void serverStateCache.ensure(key, signal => fetchFirstPage<ActiveUser>('/api/v1/users/active', 25, signal, query, t('error.referenceOptionsUnavailable')), { staleTimeMs: 15_000, signal: controller.signal })
       .then(value => { if (responsibleSearchGeneration.current === request && value) setActiveUserSearchOptions(value) })
       .catch(reason => { if (isAccessFailure(reason)) setActiveUserSearchOptions([]) })
-  }, [cacheContext])
+  }, [cacheContext, t])
   const searchContacts = useCallback((query: string) => {
     if (!formCustomerId) return
     const request = ++contactSearchGeneration.current
@@ -448,10 +448,10 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     const key = buildCacheKey(cacheContext, 'contacts:search', { customerId: formCustomerId, q: query.trim(), pageSize: 100 })
     const cached = serverStateCache.getState<ContactOption[]>(key)
     if (cached.data) setContacts(cached.data)
-    void serverStateCache.ensure(key, signal => fetchPaged<ContactOption>(`/api/v1/customers/${formCustomerId}/contacts`, 100, signal, query), { staleTimeMs: 15_000, signal: controller.signal })
+    void serverStateCache.ensure(key, signal => fetchPaged<ContactOption>(`/api/v1/customers/${formCustomerId}/contacts`, 100, signal, t('error.referenceOptionsUnavailable'), query), { staleTimeMs: 15_000, signal: controller.signal })
       .then(value => { if (contactSearchGeneration.current === request && value) setContacts(value) })
       .catch(reason => { if (isAccessFailure(reason)) setContacts([]) })
-  }, [cacheContext, formCustomerId])
+  }, [cacheContext, formCustomerId, t])
 
   const buildParams = (section: TimelineSection, cursor?: string, reference?: string) => {
     const params = new URLSearchParams({ section, limit: String(PAGE_SIZE) })
@@ -576,10 +576,10 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     const key = buildCacheKey(cacheContext, 'contacts:catalog', { customerId: formCustomerId, pageSize: 100 })
     const cached = serverStateCache.getState<ContactOption[]>(key)
     if (cached.data) setContacts(cached.data)
-    void serverStateCache.ensure(key, signal => fetchPaged<ContactOption>(`/api/v1/customers/${formCustomerId}/contacts`, 100, signal), { staleTimeMs: 30_000, signal: controller.signal })
+    void serverStateCache.ensure(key, signal => fetchPaged<ContactOption>(`/api/v1/customers/${formCustomerId}/contacts`, 100, signal, t('error.referenceOptionsUnavailable')), { staleTimeMs: 30_000, signal: controller.signal })
       .then(value => { if (!cancelled && value) setContacts(value) }).catch(reason => { if (isAccessFailure(reason)) setContacts([]) })
     return () => { cancelled = true; controller.abort() }
-  }, [cacheContext, formCustomerId, formOpen])
+  }, [cacheContext, formCustomerId, formOpen, t])
 
   useEffect(() => {
     setCoordinateSourceId('')
@@ -641,7 +641,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     setActivityContactNamesLoading(true)
     void Promise.all(customerIds.map(customerId => {
       const key = buildCacheKey(cacheContext, 'contacts:catalog', { customerId, pageSize: 100 })
-      return serverStateCache.ensure(key, signal => fetchPaged<ContactOption>(`/api/v1/customers/${customerId}/contacts`, 100, signal), { staleTimeMs: 30_000, signal: controller.signal })
+      return serverStateCache.ensure(key, signal => fetchPaged<ContactOption>(`/api/v1/customers/${customerId}/contacts`, 100, signal, t('error.referenceOptionsUnavailable')), { staleTimeMs: 30_000, signal: controller.signal })
     }))
       .then(results => {
         if (cancelled) return
@@ -656,7 +656,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
         }
       })
     return () => { cancelled = true; controller.abort() }
-  }, [activityContactCustomerKey, cacheContext])
+  }, [activityContactCustomerKey, cacheContext, t])
 
   useEffect(() => {
     if (!formOpen) return
@@ -665,10 +665,10 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     const key = buildCacheKey(cacheContext, 'users:active', { pageSize: 100 })
     const cached = serverStateCache.getState<ActiveUser[]>(key)
     if (cached.data) { setActiveUsers(cached.data); setActiveUserSearchOptions(cached.data) }
-    void serverStateCache.ensure(key, signal => fetchPaged<ActiveUser>('/api/v1/users/active', 100, signal), { staleTimeMs: 30_000, signal: controller.signal })
+    void serverStateCache.ensure(key, signal => fetchPaged<ActiveUser>('/api/v1/users/active', 100, signal, t('error.referenceOptionsUnavailable')), { staleTimeMs: 30_000, signal: controller.signal })
       .then(value => { if (!cancelled && value) { setActiveUsers(value); setActiveUserSearchOptions(value) } }).catch(reason => { if (isAccessFailure(reason)) { setActiveUsers([]); setActiveUserSearchOptions([]) } })
     return () => { cancelled = true; controller.abort() }
-  }, [cacheContext, formOpen])
+  }, [cacheContext, formOpen, t])
 
   useEffect(() => {
     const dirtyEdit = formOpen && (!editingActivity || draftIsDirty() || Boolean(summaryProposal))

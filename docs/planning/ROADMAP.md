@@ -28,7 +28,7 @@ for their acceptance evidence and remaining manual verification.
 ### MVP-015 delivery status
 
 - MVP-015.1 Localization is DONE. It provides the English/Spanish interface and transactional email preferences; it does not close the global release gate.
-- MVP-015.2 Opt-in demo data is IN_REVIEW pending human approval. It is an explicit Admin action and is limited to an empty workspace.
+- MVP-015.2 Opt-in demo data is DONE. It is an explicit Admin action and is limited to an empty workspace.
 - MVP-015.3 Deployment, backup/restore and release verification remains PLANNED.
 
 ### MVP essentials

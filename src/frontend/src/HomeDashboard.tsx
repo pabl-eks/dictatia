@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Activity } from './Activities'
 import type { Commitment } from './Commitments'
 import './HomeDashboard.css'
-import { useLocalization } from './localization'
+import { localizedFailureMessage, useLocalization } from './localization'
 
 type PanelState<T> =
   | { status: 'loading' }
@@ -66,7 +66,7 @@ export function HomeDashboard({ readProblem, navigate, assistantSlot }: HomeDash
         if (!controller.signal.aborted) setCommitments({ status: 'loaded', items: Array.isArray(result.items) ? result.items : [], total: result.total })
       } catch (reason) {
         if (!controller.signal.aborted && !isAbortError(reason)) {
-          setCommitments({ status: 'error', message: reason instanceof Error ? reason.message : t('error.requestFailed') })
+          setCommitments({ status: 'error', message: localizedFailureMessage(reason, t) })
         }
       }
     })()
@@ -89,7 +89,7 @@ export function HomeDashboard({ readProblem, navigate, assistantSlot }: HomeDash
         if (!controller.signal.aborted) setProposals({ status: 'loaded', items: Array.isArray(result.items) ? result.items : [], total: result.total })
       } catch (reason) {
         if (!controller.signal.aborted && !isAbortError(reason)) {
-          setProposals({ status: 'error', message: reason instanceof Error ? reason.message : t('error.requestFailed') })
+          setProposals({ status: 'error', message: localizedFailureMessage(reason, t) })
         }
       }
     })()
@@ -122,7 +122,7 @@ export function HomeDashboard({ readProblem, navigate, assistantSlot }: HomeDash
         if (!controller.signal.aborted) setActivities({ status: 'loaded', items: Array.isArray(history.items) ? history.items : [] })
       } catch (reason) {
         if (!controller.signal.aborted && !isAbortError(reason)) {
-          setActivities({ status: 'error', message: reason instanceof Error ? reason.message : t('error.requestFailed') })
+          setActivities({ status: 'error', message: localizedFailureMessage(reason, t) })
         }
       }
     })()
