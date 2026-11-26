@@ -9,6 +9,7 @@ import { HomeDashboard } from './HomeDashboard'
 import { AssistantQueryPanel } from './AssistantQueryPanel'
 import { AssistantQuerySessionProvider } from './AssistantQuerySession'
 import { PrivateNotesPage } from './PrivateNotes'
+import { LoginExperience } from './LoginExperience'
 import { ConfirmationDialog, type ConfirmationDialogConfig } from './ConfirmationDialog'
 import { EntityFormDialog } from './EntityFormDialog'
 import { SearchableSelect } from './SearchableSelect'
@@ -965,7 +966,14 @@ function DictatiaApplication() {
     if (screen === 'checking') return <StatusCard message={t('auth.checking')} statusCode={statusCode} />
     if (screen === 'unavailable') return <StatusCard message={t('auth.apiNotReady')} statusCode={statusCode} onRetry={() => void initialize()} />
     if (screen === 'bootstrap') return <AuthForm title={t('auth.initializeTitle')} submitLabel={t('auth.createAdministrator')} onSubmit={submitBootstrap} fields={['displayName', 'email', 'password']} passwordMinLength={12} error={error} />
-    if (screen === 'login') return <AuthForm title={t('auth.signInTitle')} submitLabel={t('auth.signIn')} onSubmit={submitLogin} fields={['email', 'password']} error={error} message={message} loginRetryAfterSeconds={loginRetryAfterSeconds} footer={<nav className="auth-links" aria-label={t('nav.accountActions')}><button className="link-button" type="button" onClick={() => { setError(null); setMessage(null); setScreen('password-recovery-request') }}>{t('auth.forgotPassword')}</button><button className="link-button" type="button" onClick={() => { setError(null); setScreen('invite-request') }}>{t('auth.completeInvitation')}</button></nav>} />
+    if (screen === 'login') return <LoginExperience
+      onSubmit={submitLogin}
+      error={error}
+      message={message}
+      loginRetryAfterSeconds={loginRetryAfterSeconds}
+      onForgotPassword={() => { setError(null); setMessage(null); setScreen('password-recovery-request') }}
+      onCompleteInvitation={() => { setError(null); setScreen('invite-request') }}
+    />
     if (screen === 'invite-request') return <AuthForm title={t('auth.requestInvitationCode')} submitLabel={t('auth.sendVerificationCode')} onSubmit={submitOtpRequest} fields={['email']} initialEmail={invitationEmail} error={error} message={message} footer={<button className="link-button" type="button" onClick={() => { setError(null); setMessage(null); setScreen('login') }}>{t('auth.backToSignIn')}</button>} />
     if (screen === 'invite-accept') return <InvitationForm email={invitationEmail} onSubmit={submitInvitation} error={error} message={message} onBack={() => setScreen('invite-request')} />
     if (screen === 'password-recovery-request') return <AuthForm title={t('auth.recoverPassword')} submitLabel={t('auth.sendRecoveryCode')} onSubmit={submitPasswordRecoveryRequest} fields={['email']} error={error} message={message} footer={<button className="link-button" type="button" onClick={() => { setError(null); setMessage(null); setScreen('login') }}>{t('auth.backToSignIn')}</button>} />

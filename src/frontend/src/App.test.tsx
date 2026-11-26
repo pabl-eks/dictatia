@@ -244,7 +244,8 @@ describe('App', () => {
     expect(screen.getByLabelText('Email')).toBeInTheDocument()
     expect(screen.getByLabelText('Password')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Complete registration by invitation' })).toBeInTheDocument()
-    expect(screen.getByRole('navigation', { name: 'Account actions' })).toHaveClass('auth-links')
+    expect(screen.getByRole('navigation', { name: 'Account actions' })).toHaveClass('login-experience-links')
+    expect(screen.getByRole('heading', { name: 'Every conversation matters.' })).toBeInTheDocument()
   })
 
   it('opens the invitation OTP request form from the login screen', async () => {
