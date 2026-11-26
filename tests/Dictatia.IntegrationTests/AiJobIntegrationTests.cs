@@ -1138,8 +1138,20 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         var retries = await Task.WhenAll(
             RetryJobAsync(owner, original.Id, failed.ExecutionNumber, csrf, retryKey),
             RetryJobAsync(owner, original.Id, failed.ExecutionNumber, csrf, retryKey));
-        Assert.Equal(1, retries.Count(response => response.StatusCode == HttpStatusCode.Accepted));
-        Assert.Equal(1, retries.Count(response => response.StatusCode == HttpStatusCode.OK));
+        var retryDiagnostics = await Task.WhenAll(retries.Select(async response =>
+        {
+            var problemCode = response.Content.Headers.ContentType?.MediaType == "application/problem+json"
+                ? await ReadProblemCodeAsync(response)
+                : null;
+            return $"{(int)response.StatusCode} {response.StatusCode}{(problemCode is null ? string.Empty : $" ({problemCode})")}";
+        }));
+        var retryDiagnostic = string.Join(", ", retryDiagnostics);
+        Assert.True(
+            retries.Count(response => response.StatusCode == HttpStatusCode.Accepted) == 1,
+            $"Expected exactly one Accepted response; received: {retryDiagnostic}");
+        Assert.True(
+            retries.Count(response => response.StatusCode == HttpStatusCode.OK) == 1,
+            $"Expected exactly one replayed OK response; received: {retryDiagnostic}");
         var retriedResponses = await Task.WhenAll(retries.Select(response => response.Content.ReadFromJsonAsync<AiJobBody>()));
         Assert.All(retriedResponses, response => Assert.Equal(original.Id, response!.Id));
         Assert.All(retriedResponses, response => Assert.Equal(2, response!.ExecutionNumber));

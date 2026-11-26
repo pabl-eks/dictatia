@@ -122,6 +122,11 @@ public sealed class AiJobService(
 
         var requestFingerprint = RetryFingerprint(jobId, expectedExecutionNumber);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var retryLockKey = $"{RetryOperation}|{ownerUserId:N}|{jobId:N}|{idempotencyKey}";
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({retryLockKey}, 0))",
+            cancellationToken);
+
         var existingOperation = await FindRetryOperationAsync(ownerUserId, jobId, idempotencyKey, cancellationToken);
         var now = timeProvider.GetUtcNow().UtcDateTime;
         if (existingOperation is not null && existingOperation.ExpiresAtUtc > now)
