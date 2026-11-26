@@ -7,6 +7,7 @@ import { AddressAutocomplete, type AddressSuggestion } from './AddressAutocomple
 import { CommitmentsWorkspace } from './CommitmentsWorkspace'
 import { HomeDashboard } from './HomeDashboard'
 import { AssistantQueryPanel } from './AssistantQueryPanel'
+import { AssistantQuerySessionProvider } from './AssistantQuerySession'
 import { PrivateNotesPage } from './PrivateNotes'
 import { ConfirmationDialog, type ConfirmationDialogConfig } from './ConfirmationDialog'
 import { EntityFormDialog } from './EntityFormDialog'
@@ -982,6 +983,7 @@ function DictatiaApplication() {
       : privateNoteOperationPending ? PRIVATE_NOTE_EDITING_REASON
       : commercialGroupOperationPending ? COMMERCIAL_GROUP_EDITING_REASON : commercialGroupEditing ? COMMERCIAL_GROUP_EDITING_REASON : ADDRESS_EDITING_REASON
     return <ApplicationShell user={user as User} path={locationPath} mobileOpen={mobileNavigationOpen} collapsed={sidebarCollapsed} navigationBlocked={navigationBlocked} navigationBlockedReason={navigationBlockedReason} onToggleMobile={() => setMobileNavigationOpen(value => !value)} onToggleCollapsed={() => setSidebarCollapsed(value => !value)} onNavigate={guardedNavigate} onLanguageChange={onAuthenticatedLanguageChange} onChangePassword={() => { if (!creationLockRef.current && !addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current && !commercialGroupOperationPendingRef.current && !activityEditingRef.current && !commitmentEditingRef.current && !commitmentOperationPendingRef.current && !privateNoteEditingRef.current && !privateNoteOperationPendingRef.current) setScreen('change-password') }} onLogout={() => { if (!creationLockRef.current && !addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current && !commercialGroupOperationPendingRef.current && !activityEditingRef.current && !commitmentEditingRef.current && !commitmentOperationPendingRef.current && !privateNoteEditingRef.current && !privateNoteOperationPendingRef.current) void logout() }}>
+      <AssistantQuerySessionProvider key={user!.id}>
       <div className="workspace-heading"><p className="eyebrow">{t('nav.sharedWorkspace')}</p><h1 id="title">{t('workspace.welcome', { name: user?.displayName ?? '' })}</h1><p className="lead">{t('workspace.signedInAs', { role: t(user?.role === 'ADMIN' ? 'identity.role.admin' : 'identity.role.member') })}</p></div>
       {message && <p role="status" className="feedback success-feedback">{message}</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{localizedNavigationWarning && <p role="status" className="feedback warning-feedback">{localizedNavigationWarning}</p>}
       {isHomePath(locationPath) && <HomeDashboard readProblem={readProblem} navigate={guardedNavigate} assistantSlot={<AssistantQueryPanel />} />}
@@ -994,6 +996,7 @@ function DictatiaApplication() {
       {isPrivateNotesPath(locationPath) && <PrivateNotesPage currentUserId={user!.id} readProblem={readProblem} onEditingChange={setPrivateNoteEditing} onOperationPendingChange={setPrivateNoteOperationPending} onCreationLockChange={setCreationLockImmediate} />}
       {user?.role === 'ADMIN' && adminSectionFromPath(locationPath) !== null && <AdminPanel section={adminSection} invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} onSeedDemoData={seedDemoData} demoDataSeedPending={demoDataSeedPending} demoDataError={demoDataError} />}
       {!isHomePath(locationPath) && !isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCalendarPath(locationPath) && !isMapsPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && !isPrivateNotesPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>{t('workspace.chooseArea')}</h2><p className="page-description">{t('workspace.chooseAreaDescription', { adminSuffix: user?.role === 'ADMIN' ? t('workspace.administrationSuffix') : '' })}</p></section>}
+      </AssistantQuerySessionProvider>
     </ApplicationShell>
   }
 

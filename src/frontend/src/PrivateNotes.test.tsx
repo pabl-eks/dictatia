@@ -9,6 +9,7 @@ import { MemoryIndexedDbFactory } from './offlineAudioQueue.testSupport'
 const userId = '00000000-0000-0000-0000-000000000901'
 const firstNoteId = '00000000-0000-0000-0000-000000000902'
 const secondNoteId = '00000000-0000-0000-0000-000000000903'
+let restoreRoute: (() => void) | null = null
 
 function note(id: string, text: string) {
   return {
@@ -69,6 +70,8 @@ beforeEach(() => vi.stubGlobal('indexedDB', new MemoryIndexedDbFactory()))
 
 afterEach(() => {
   cleanup()
+  restoreRoute?.()
+  restoreRoute = null
   serverStateCache.clear()
   window.localStorage.removeItem('dictatia.preferredLanguage')
   vi.useRealTimers()
@@ -91,6 +94,64 @@ describe('PrivateNotesPage', () => {
 
     const dialog = await screen.findByRole('dialog', { name: 'Nueva nota privada' })
     expect(within(dialog).getByRole('button', { name: 'Guardar nota' })).toBeInTheDocument()
+  })
+
+  it('consumes the Home recording shortcut by opening the existing note form once', async () => {
+    const originalUrl = window.location.pathname + window.location.search
+    restoreRoute = () => window.history.replaceState({}, '', originalUrl || '/')
+    window.history.replaceState({}, '', '/private-notes?new=record')
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.startsWith('/api/v1/private-notes?')) return Response.json({ items: [], page: 1, pageSize: 25, total: 0 })
+      if (path.startsWith('/api/v1/customers?')) return Response.json({ items: [], page: 1, pageSize: 25, total: 0 })
+      throw new Error('Unexpected request: ' + path)
+    })
+
+    renderNotes()
+
+    expect(await screen.findByRole('dialog', { name: 'New private note' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start recording' })).toBeInTheDocument()
+    expect(window.location.search).toBe('')
+    restoreRoute()
+    restoreRoute = null
+  })
+
+  it('starts microphone capture directly from the Home recording shortcut and keeps the stop control available', async () => {
+    const originalUrl = window.location.pathname + window.location.search
+    restoreRoute = () => window.history.replaceState({}, '', originalUrl || '/')
+    window.history.replaceState({}, '', '/private-notes?new=record&start=recording')
+    const track = { stop: vi.fn(), onended: null as (() => void) | null }
+    const stream = { getTracks: () => [track] } as unknown as MediaStream
+    const getUserMedia = vi.fn(async () => stream)
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } })
+    class FakeMediaRecorder {
+      static isTypeSupported = vi.fn(() => true)
+      state = 'inactive'
+      mimeType = 'audio/webm;codecs=opus'
+      ondataavailable: ((event: { data: Blob }) => void) | null = null
+      onstop: (() => void) | null = null
+      constructor(_stream: MediaStream) {}
+      start = vi.fn(() => { this.state = 'recording' })
+      stop = vi.fn(() => {
+        this.ondataavailable?.({ data: new Blob(['fictional recording'], { type: 'audio/webm' }) })
+        this.state = 'inactive'
+        this.onstop?.()
+      })
+    }
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder)
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.startsWith('/api/v1/private-notes?')) return Response.json({ items: [], page: 1, pageSize: 25, total: 0 })
+      if (path.startsWith('/api/v1/customers?')) return Response.json({ items: [], page: 1, pageSize: 25, total: 0 })
+      throw new Error('Unexpected request: ' + path)
+    })
+
+    renderNotes()
+
+    expect(await screen.findByRole('dialog', { name: 'New private note' })).toBeInTheDocument()
+    await waitFor(() => expect(getUserMedia).toHaveBeenCalledWith({ audio: true }))
+    expect(await screen.findByRole('button', { name: 'Stop recording' })).toBeInTheDocument()
+    expect(window.location.search).toBe('')
   })
 
   it('keeps an offline microphone recording across reconnect, account switches and an ambiguous retry', async () => {

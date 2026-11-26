@@ -4,8 +4,10 @@ public enum AssistantQueryIntent
 {
     PENDING_COMMITMENTS,
     RECENT_VISITS,
+    RECENT_CALLS,
     UPCOMING_ACTIVITIES,
     CUSTOMER_LAST_VISIT,
+    CUSTOMER_LAST_CALL,
     CUSTOMER_ACTIVITY_GAPS,
     RECORD_INSTRUCTION,
     UNSUPPORTED,
@@ -18,16 +20,39 @@ public enum AssistantQueryScope
     TEAM
 }
 
+public enum AssistantQueryActivityType
+{
+    VISIT,
+    CALL
+}
+
+public sealed record AssistantQueryCustomerReference(int Ordinal, Guid CustomerId);
+
+/// <summary>Small, untrusted follow-up context. CRM identifiers are never sent to the intent provider.</summary>
+public sealed record AssistantQueryConversationContext(
+    AssistantQueryIntent Intent,
+    AssistantQueryScope Scope,
+    DateOnly? FromDate,
+    DateOnly? ToDate,
+    AssistantQueryActivityType? ActivityType,
+    IReadOnlyList<AssistantQueryCustomerReference> CustomerReferences);
+
 public sealed record AssistantQueryInterpretation(
     AssistantQueryIntent Intent,
     AssistantQueryScope Scope,
     int? LookbackDays = null,
     string? CustomerName = null,
-    bool OverdueOnly = false);
+    bool OverdueOnly = false,
+    AssistantQueryActivityType? ActivityType = null,
+    int? CustomerReferenceOrdinal = null,
+    Guid? ResolvedCustomerId = null);
 
 public interface IAssistantQueryIntentInterpreter
 {
     Task<AssistantQueryInterpretation> InterpretAsync(string queryText, CancellationToken cancellationToken);
+
+    Task<AssistantQueryInterpretation> InterpretAsync(string queryText, AssistantQueryConversationContext? conversationContext, CancellationToken cancellationToken) =>
+        InterpretAsync(queryText, cancellationToken);
 }
 
 public sealed class AssistantQueryInterpreterException : Exception
@@ -58,7 +83,8 @@ public sealed record AssistantQueryItem(
     DateOnly? DueDate,
     DateTime? StartsAtUtc,
     string? Status,
-    string Href);
+    string Href,
+    Guid? CustomerId = null);
 
 public sealed record AssistantQueryAnswer(
     string Status,
@@ -70,4 +96,5 @@ public sealed record AssistantQueryAnswer(
     int Total,
     bool HasMore,
     string? ClarificationCode,
-    string? TranscribedQueryText = null);
+    string? TranscribedQueryText = null,
+    AssistantQueryConversationContext? ConversationContext = null);

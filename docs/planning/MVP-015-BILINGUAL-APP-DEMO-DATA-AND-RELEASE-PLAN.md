@@ -1,14 +1,14 @@
 # MVP-015 — Bilingual Application, Demo Data and Release Readiness
 
-**Status:** IN_PROGRESS — MVP-015.1 and MVP-015.2 are DONE; MVP-015.3 remains PLANNED.
+**Status:** IN_PROGRESS — MVP-015.1 and MVP-015.2 are DONE; the approved unnumbered experience completion is implemented and awaits integrated functional validation; MVP-015.3 remains PLANNED.
 **Phase:** MVP
-**Purpose:** Close the global MVP release gate through three ordered slices: MVP-015.1 localization, MVP-015.2 opt-in demo data, and MVP-015.3 release readiness. Demo data and release operations follow localization; the global MVP-015 gate remains open until all required slices are accepted.
+**Purpose:** Close the global MVP release gate through three numbered slices: MVP-015.1 localization, MVP-015.2 opt-in demo data, and MVP-015.3 release readiness. The approved unnumbered Conversational Home and Login Experience completion is performed after the first two slices and before MVP-015.3; the global MVP-015 gate remains open until all required work is accepted.
 
 ## 1. Entry conditions and boundaries
 
 - Start only after MVP-013 and MVP-014 have been accepted, together with the other MVP prerequisites recorded in `BACKLOG.md`.
 - Keep MVP-015 as the final global release gate. Do not mark earlier increments complete as a consequence of this plan.
-- Implement in this order: **(A) localization, (B) demo data, then (C) existing deployment/release operations**.
+- Implement in this order: **(A) localization, (B) demo data, (unnumbered) Conversational Home and Login Experience completion, then (C) existing deployment/release operations**.
 - Keep product content, Customer records, Activities and provider outputs unchanged unless a user explicitly edits them. Translation affects interface/system text, not CRM content or AI results.
 - Demo data is fictional, opt-in and created through an explicitly authorized Admin action after the first Owner/Admin has initialized the workspace. No seed runs automatically on application startup or in a migration.
 - Do not introduce Kubernetes, mandatory external observability, live AI calls, live customer data or a new general-purpose workflow/audit framework.
@@ -76,11 +76,35 @@
 - Database migration tests preserve existing Customers, Contacts, Activities and Commitments. Tests assert group assignment, exact record counts, distinct customer-specific VISIT/MEETING and Commitment content, Activity type/status and multi-month past/future date distribution, weekday-only scheduling, Commitment relationships/owners/due dates, date-seeded variation using a fixed `TimeProvider`, attribution, primary addresses and map coordinates.
 - Tests use only fictional package data and mock boundaries. They make no real AI, geocoding, email-provider or map-provider calls.
 
-## 4. Work package C — existing deployment and release operations
+## 4. Supplemental experience work (unnumbered, before MVP-015.3)
 
-Only after A and B pass their checks, complete the currently planned MVP-015 work: production-oriented Compose configuration, reverse-proxy and HTTPS guidance, persistent volumes, database migrations, backup/restore drill, controlled Swagger, integration-credential walkthrough, fictional end-to-end flows and mobile/accessibility review. Preserve the existing AI-provider outage/manual fallback checks and run the full MVP release acceptance matrix.
+This approved package completes the current Conversational Home implementation and prepares the existing Login Experience for later joint integration. It does not create MVP-015.4 or another numbered backlog increment.
 
-## 5. Security, privacy and architectural boundaries
+### Conversational Home
+
+- Keep the visible conversation history, compact semantic context and authorized CRM data as separate representations. History and context exist only in the authenticated browser session's memory, survive route navigation, and clear on New conversation, logout, session expiry or account change.
+- Use a small structured context containing the last supported intent, scope, resolved date/activity filters and at most ten ordinal Customer references. Do not persist chat, send previous assistant answers or complete CRM records to the intent provider, or trust client-supplied context as authorization. The provider receives the current question plus allowlisted semantic context; that context contains no CRM identifiers or Customer names.
+- Revalidate active membership, integration permissions and any Customer reference selected from context on each request. Keep queries deterministic through the owning CRM services; preserve the existing private proposal confirmation boundary for record instructions.
+- Support common English and Castilian Spanish questions and follow-ups for Commitments, Visits and Calls, including preserving the previous resolved period when a clear follow-up changes only the activity type. Capability discovery offers localized, selectable example questions.
+- The Home recording shortcut opens the existing Private Notes creation flow and attempts to start its existing microphone recorder. If browser policy, microphone permission or device support prevents automatic capture, retain the normal explicit Start recording and upload controls.
+
+### Login Experience
+
+- Preserve the existing Login Experience design while retaining bootstrap, login, invitation, OTP, recovery, password-change and logout flows.
+- Review compatibility with merged PR #27 rate-limit behavior and PR #28 localization, including localized retry countdown/expiry, current typed catalog keys, and existing authentication/accessibility tests. Correct only concrete integration incompatibilities; do not redesign authentication or change its API contract.
+
+### Acceptance and verification
+
+- Test session-memory clearing and route persistence, structured context limits and validation, stale Customer references, personal/team and integration scopes, date carry-forward, Visit/Call intent handling, no CRM writes, localized selectable examples, voice request serialization and direct recorder fallback.
+- Run the affected Assistant Query unit, contract and PostgreSQL integration tests, focused Home/Private Notes frontend tests, Login/App tests and the wider release verification matrix. Do not require separate manual validation for either worktree; conduct one functional validation on the future integrated version.
+- Preserve the existing worktree-local `InvitationIntegrationTests.cs` determinism improvement and `.gitignore` change for later review. Keep the PowerPoint outside Git. Do not clean stale worktree metadata.
+- The Home and Login worktrees both touch `App.tsx` and `localization.tsx`. Future integration starts from updated `origin/main`, applies Home first, then Login, and reconciles the shared typed catalog and app shell before one integrated validation. No branch/worktree merge or release-readiness work is part of this package.
+
+## 5. Work package C — existing deployment and release operations
+
+Only after A, B and the supplemental experience work pass their checks, complete the currently planned MVP-015 work: production-oriented Compose configuration, reverse-proxy and HTTPS guidance, persistent volumes, database migrations, backup/restore drill, controlled Swagger, integration-credential walkthrough, fictional end-to-end flows and mobile/accessibility review. Preserve the existing AI-provider outage/manual fallback checks and run the full MVP release acceptance matrix.
+
+## 6. Security, privacy and architectural boundaries
 
 - User preference values are constrained to the two supported locale identifiers; reject arbitrary culture names and never treat a locale as authorization.
 - Keep API contracts stable apart from the reviewed preference and invitation fields/operations. Maintain current CSRF, active membership, Admin-only setup, integration-scope, rate-limit, idempotency and Problem Details policies.
@@ -89,15 +113,16 @@ Only after A and B pass their checks, complete the currently planned MVP-015 wor
 - Use module-owned creation rules and one local transaction. Avoid raw SQL business-record seeding, a generic Unit of Work, distributed workflow, queue or new service.
 - Review migration rollback/forward behavior and ensure secrets remain in the existing environment/secret-management path.
 
-## 6. Implementation and verification sequence
+## 7. Implementation and verification sequence
 
 1. Confirm MVP-013/MVP-014 are accepted and freeze the MVP-015 preference, invitation-language and seed contracts in OpenAPI.
 2. Implement and verify MVP-015.1 localization.
 3. Implement the versioned fictional dataset, Admin confirmation flow, one-time marker/migration, atomic seed operation and PostgreSQL/API/security/concurrency tests in MVP-015.2.
-4. Complete deployment, restore, credential, end-to-end, mobile and accessibility checks in MVP-015.3.
-5. Update acceptance evidence, leave each delivered slice IN_REVIEW until human approval, and mark only that slice DONE after acceptance. Do not mark the global MVP-015 gate DONE automatically.
+4. Complete and jointly integrate the approved unnumbered Conversational Home/Login Experience work; preserve the existing authentication and localization flows.
+5. Only then complete deployment, restore, credential, end-to-end, mobile and accessibility checks in MVP-015.3.
+6. Update acceptance evidence, leave each delivered slice IN_REVIEW until human approval, and mark only that slice DONE after acceptance. Do not mark the global MVP-015 gate DONE automatically.
 
-## 7. Ratified implementation decisions
+## 8. Ratified implementation decisions
 
 - Persist user and invitation recipient language using the allowlist `en` and `es-ES`. The server preference wins after authentication; before authentication, retain a local choice, otherwise use a supported browser language, then English.
 - The authenticated language update is cookie-session-only, requires CSRF and an active membership, and is not available to Bearer integrations.
@@ -105,7 +130,7 @@ Only after A and B pass their checks, complete the currently planned MVP-015 wor
 - Only interface/system text and transactional email text are translated. CRM data, transcripts, AI outputs, stable API fields/enums and UTC/timezone behavior are unchanged.
 - Demo data is Admin-only, opt-in, one-time, atomic and limited to an empty workspace. “One past and one overdue” means one completed historical Activity and one planned Activity with a start before seed time for each type and Customer.
 
-## 8. MVP-015.1 implementation record
+## 9. MVP-015.1 implementation record
 
 **Status: DONE.** Human approval was recorded on 2026-11-22 and the implementation was merged through [PR #25](https://github.com/pabl-eks/dictatia/pull/25). MVP-015.2 is tracked below; MVP-015.3 release readiness remains PLANNED.
 
@@ -131,9 +156,9 @@ Only after A and B pass their checks, complete the currently planned MVP-015 wor
 
 The dedicated `dotnet ef migrations has-pending-model-changes` command could not run because dotnet-ef is not installed in the environment. The migration model test and historical-schema integration tests passed. No provider calls, CRM data changes or secrets were used.
 
-## 9. MVP-015.2 implementation record
+## 10. MVP-015.2 implementation record
 
-**Status: DONE.** Human acceptance was recorded on 2026-11-25 after PR #26 was merged to `main` and its backend, frontend and Compose CI checks passed. The focused PostgreSQL integration suite could not run locally because Docker named-pipe access was denied; GitHub backend CI passed. The global MVP-015 release gate remains `IN_PROGRESS`, and MVP-015.3 has not started.
+**Status: DONE.** Human acceptance was recorded on 2026-11-25 after PR #26 was merged to `main` and its backend, frontend and Compose CI checks passed. The earlier local PostgreSQL/Testcontainers verification gap was closed on 2026-11-26 by running the complete integration suite outside the sandbox (273/273 passed). The global MVP-015 release gate remains `IN_PROGRESS`, and MVP-015.3 has not started.
 
 ### Delivered
 
@@ -152,15 +177,47 @@ The initial `demo-v1` implementation checks on 2026-11-22 passed 283 unit, 259 P
 - Release solution build: passed with 0 errors. NU1900 warnings remain because NuGet vulnerability metadata was unreachable.
 - Backend unit tests: **284 passed**, including migration snapshot/target-model consistency and the relationship migration operation checks.
 - OpenAPI contract tests: **24 passed**, including the `demo-v2` response version and all five count fields.
-- PostgreSQL/Testcontainers integration tests: **not verified**. The sandbox denied access to `npipe://./pipe/docker_engine`; an elevated retry was blocked by Windows process creation (`Access denied`). The exact fixture relationship/cardinality, rollback, legacy-marker, concurrency and endpoint tests are present but have not run in this environment.
+- PostgreSQL/Testcontainers integration tests: the initial sandbox attempt was denied access to `npipe://./pipe/docker_engine`; the final 2026-11-26 run outside the sandbox passed the full IntegrationTests suite (**273 passed**), including fixture relationship/cardinality, rollback, legacy-marker, concurrency and endpoint checks.
 - Frontend tests: **264 passed**; TypeScript lint passed; production build passed. Vite reports the existing main JavaScript chunk above its 500 kB advisory threshold.
 - `dotnet format Dictatia.slnx --verify-no-changes --no-restore`: passed.
 - Redocly OpenAPI lint: valid with two existing warnings in `CommitmentMergePatch` `allOf` schemas.
 - No `.env` changes or real AI, Geoapify, email or map-provider calls were made. Review of the changed fixture and configuration found only fictional sample data and no credentials.
-- 2026-11-24 demo/calendar refinement: Release build passed; 284 unit tests, 24 contract tests and 8 focused CalendarPage tests passed; frontend lint/build and `dotnet format --verify-no-changes` passed. Fixture checks assert customer-specific descriptions, month-spanning past/future dates and weekday-only scheduling. Compose images rebuilt with the corporate CA override; API returned Healthy, frontend returned 200, PostgreSQL was healthy, and aggregate business-record counts were zero. Integration tests assert these relationships/date constraints but remain unverified because Testcontainers cannot access Docker's named pipe in the agent sandbox.
+- 2026-11-24 demo/calendar refinement: Release build passed; 284 unit tests, 24 contract tests and 8 focused CalendarPage tests passed; frontend lint/build and `dotnet format --verify-no-changes` passed. Fixture checks assert customer-specific descriptions, month-spanning past/future dates and weekday-only scheduling. Compose images rebuilt with the corporate CA override; API returned Healthy, frontend returned 200, PostgreSQL was healthy, and aggregate business-record counts were zero. The remaining integration-test gap was closed by the full 2026-11-26 Testcontainers run above.
 
 ### Remaining review risks
 
 - Demo addresses and coordinates are entirely synthetic and suitable only for product demonstration; the points are approximate and must not be treated as real navigation data.
 - Seeding is intentionally irreversible through the product API. An Admin must choose carefully; a workspace with any business records is rejected.
 - MVP-015.3 deployment and restore verification remains outstanding. This MVP-015.2 review does not close the global release gate.
+
+## 11. Unnumbered Conversational Home and Login Experience implementation record
+
+**Status: IMPLEMENTATION COMPLETE; joint integrated functional validation remains pending.** This work adds no new MVP number and does not start MVP-015.3. MVP-012.2, MVP-012.3 and MVP-015 remain open for the one future integrated acceptance pass.
+
+### Delivered
+
+- Replaced free-text prior-question forwarding with one compact, typed `conversationContext` in the text and voice API contracts. The server bounds/validates the context and rechecks the selected Customer reference and current permissions on each query. OpenAI receives the current question plus allowlisted context fields; the context contains only intent, scope, date/activity filters and available ordinal aliases, never CRM identifiers/names, previous answers or full records. No conversation persistence was added.
+- Kept visible transcript and semantic context in a provider mounted for the authenticated app session. Context survives route navigation and is cleared by New conversation, logout/session expiry and user change.
+- Added recent Call and last-Call query support, Visit/Call filters and date-preserving follow-up behavior. Added English and Castilian Spanish capability examples.
+- Made the Home recording shortcut open the existing Private Notes form and attempt direct microphone capture, while retaining the explicit recorder/upload fallback.
+- Reviewed Login Experience: it continues to use the existing login submission, password recovery, invitation and rate-limit callbacks; no authentication contract or persistence change was needed. The existing design and language catalog entries were retained.
+- Replaced the multipart text-field length check with a bounded read loop after the new voice-context test exposed that partial StreamReader reads could be misclassified as oversized.
+
+### Verification results (2026-11-26)
+
+- Release solution build: passed with 0 errors; one NU1900 warning reported that the sandbox could not fetch vulnerability metadata. A later NuGet vulnerability audit completed outside the sandbox and found no vulnerable packages.
+- Release backend unit tests: **311 passed**. Release integration tests with Docker/Testcontainers: **273 passed**. OpenAPI contract tests: **24 passed**. TRX files are written under each test project's `TestResults` directory.
+- Additional focused Assistant Query tests: 8 unit, 17 PostgreSQL integration and all 22 OpenAPI contract tests passed after the structured-context change.
+- `dotnet format Dictatia.slnx --verify-no-changes --no-restore`: passed; the formatter emitted a workspace-load advisory but no formatting differences.
+- Frontend tests: **280 passed**; `npm run lint` and `npm run build` passed. The main Vite bundle remains above the 500 kB advisory threshold (733.17 kB in Home, 728.89 kB in Login).
+- Login/App focused tests: **112 passed**; Login worktree TypeScript lint and production build passed.
+- Redocly OpenAPI lint passed with two pre-existing warnings in `CommitmentMergePatch` `allOf` schemas. Runtime OpenAPI tests confirm the voice context is one JSON text form field.
+- `dotnet list ... package --vulnerable --include-transitive`: no vulnerable NuGet packages. `npm audit --audit-level=high`: no high/critical vulnerabilities; one moderate Vite 6.4.4 advisory remains with an available dependency fix, outside this implementation's scope.
+- Credential-pattern scan found no matches in tracked files. Compose configuration validation passed; an isolated Compose project built and passed API readiness plus frontend HTTP 200 checks, then its own containers, network and volumes were removed.
+- Root worktree `git diff --check` passed. Its `.gitignore` and `InvitationIntegrationTests.cs` changes remain unstaged and separate. The Invitation test determinism change replaces a timing delay with an explicit second-delivery-start signal; its focused integration suite passed **25/25**. This is an independent test reliability improvement and remains uncommitted for later review.
+
+### Integration state and remaining review
+
+- Both Home and Login worktrees are based on `ac79d08`, one commit behind `origin/main` after PR #28. PR #27 rate-limit hardening and PR #28 localization/AI retry corrections are already merged in `origin/main`.
+- No branch, worktree, merge, rebase, commit or push was created. The future integration must start from updated `origin/main`, apply Home first and then Login, reconcile `App.tsx`/`localization.tsx`, and run one integrated functional validation.
+- MVP-015.3 remains PLANNED. The moderate Vite audit advisory and large-bundle warning remain visible risks; no dependency upgrade or bundle-splitting change was added.

@@ -171,7 +171,8 @@ builder.Services.AddOpenApi("v1", options =>
                     MinLength = 1,
                     MaxLength = 64,
                     Description = "Optional IANA time-zone identifier used for date boundaries; UTC is used if omitted."
-                }
+                },
+                ["conversationContext"] = StringSchema(maxLength: 8_192, description: "Optional compact semantic context serialized as one JSON text field; Customer references are revalidated by the API.")
             };
         }
         foreach (var (path, pathItem) in document.Paths)

@@ -29,7 +29,9 @@ for their acceptance evidence and remaining manual verification.
 
 - MVP-015.1 Localization is DONE. It provides the English/Spanish interface and transactional email preferences; it does not close the global release gate.
 - MVP-015.2 Opt-in demo data is DONE. It is an explicit Admin action and is limited to an empty workspace.
-- MVP-015.3 Deployment, backup/restore and release verification remains PLANNED.
+- Merged implementation follow-ups include PR #27 rate-limit hardening and PR #28 localization completion plus the AI Job retry idempotency CI correction. They do not change the MVP-015 slice numbers.
+- An approved unnumbered Conversational Home and Login Experience completion is implemented and awaits integrated functional validation before MVP-015.3. Home keeps only compact semantic context in authenticated-session memory, supports Visit/Call follow-ups and direct recording with a browser fallback. Login preserves the existing auth lifecycle, rate limits and localization.
+- MVP-015.3 deployment, backup/restore and release verification remains PLANNED and has not started.
 
 ### MVP essentials
 
@@ -38,11 +40,11 @@ for their acceptance evidence and remaining manual verification.
 - Inbound `IntegrationCredential` records with per-credential permissions and one versioned public API used by the PWA and approved external applications.
 - Manual entry, basic foreground recording, secure private audio upload, persistent fake-provider AI jobs and one later approved real provider.
 - Recoverable private transcripts and editable multi-record proposals; essential ambiguity resolution and explicit, idempotent, PostgreSQL-transactional confirmation into shared CRM records.
-- Bounded natural-language queries over authorized structured CRM data, using text or transcribed voice, with visual linked responses.
-- Mobile-first Home with a unified assistant, conventional CRM navigation and a deterministic operational dashboard; Home may start with conventional CRM data before assistant integration.
+- Bounded natural-language queries over authorized structured CRM data, using text or transcribed voice, with visual linked responses; Visit/Call follow-ups use a small, revalidated semantic context and are not persisted.
+- Mobile-first Home with a unified assistant, selectable localized examples, conventional CRM navigation, a direct recording shortcut and deterministic operational indicators; Home may start with conventional CRM data before assistant integration.
 - Limited offline audio capture in IndexedDB with later manual upload and local deletion only after server acknowledgement; full CRM offline sync is excluded.
 - Timeline, internal calendar, map, Compose deployment and MVP-015 release verification. Calendar and map remain MVP requirements independent of AI processing.
-- MVP-015 first completes full EN/ES localization and the opt-in demo data package; deployment, backup/restore and final release operations follow those tasks.
+- MVP-015 completes full EN/ES localization and the opt-in demo data package, then the approved unnumbered experience work; deployment, backup/restore and final release operations follow those tasks in MVP-015.3.
 
 ### V1 productivity
 

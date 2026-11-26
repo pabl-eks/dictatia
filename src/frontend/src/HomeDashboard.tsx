@@ -153,6 +153,7 @@ export function HomeDashboard({ readProblem, navigate, assistantSlot }: HomeDash
     {assistantSlot && <section className="home-assistant-slot" aria-label={phrase('Assistant')}>{assistantSlot}</section>}
 
     <nav className="home-quick-links" aria-label={phrase('CRM shortcuts')}>
+      <button type="button" onClick={() => navigate('/private-notes?new=record&start=recording')}>{t('home.recordPrivateNote')}</button>
       <button type="button" onClick={() => navigate('/customers')}>{t('home.openCustomers')}</button>
       <button type="button" onClick={() => navigate('/activities')}>{t('home.openActivities')}</button>
       <button type="button" onClick={() => navigate('/commitments')}>{t('home.openCommitments')}</button>

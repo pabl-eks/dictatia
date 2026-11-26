@@ -131,10 +131,19 @@ public sealed class ActivityQueryService(
         DateTime? toUtc,
         Guid? responsibleUserId,
         Guid? customerId,
+        CancellationToken cancellationToken) =>
+        CountCompletedActivitiesSinceAsync(ActivityType.VISIT, fromUtc, toUtc, responsibleUserId, customerId, cancellationToken);
+
+    public Task<int> CountCompletedActivitiesSinceAsync(
+        ActivityType type,
+        DateTime fromUtc,
+        DateTime? toUtc,
+        Guid? responsibleUserId,
+        Guid? customerId,
         CancellationToken cancellationToken)
     {
         var query = db.Activities.AsNoTracking()
-            .Where(activity => activity.Type == ActivityType.VISIT && activity.Status == ActivityStatus.COMPLETED && activity.StartsAtUtc >= fromUtc);
+            .Where(activity => activity.Type == type && activity.Status == ActivityStatus.COMPLETED && activity.StartsAtUtc >= fromUtc);
         if (toUtc is { } upperBound) query = query.Where(activity => activity.StartsAtUtc <= upperBound);
         if (responsibleUserId is { } ownerId) query = query.Where(activity => activity.ResponsibleUserId == ownerId);
         if (customerId is { } targetCustomerId) query = query.Where(activity => activity.CustomerId == targetCustomerId);
@@ -145,12 +154,14 @@ public sealed class ActivityQueryService(
         DateTime fromUtc,
         DateTime toUtc,
         Guid? responsibleUserId,
+        ActivityType? type,
         CancellationToken cancellationToken)
     {
         if (fromUtc > toUtc) return Task.FromResult(0);
         var query = db.Activities.AsNoTracking()
             .Where(activity => activity.Status == ActivityStatus.PLANNED &&
                 activity.StartsAtUtc >= fromUtc && activity.StartsAtUtc <= toUtc);
+        if (type is { } activityType) query = query.Where(activity => activity.Type == activityType);
         if (responsibleUserId is { } ownerId) query = query.Where(activity => activity.ResponsibleUserId == ownerId);
         return query.CountAsync(cancellationToken);
     }

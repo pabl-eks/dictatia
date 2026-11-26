@@ -3,6 +3,8 @@ using Dictatia.Api.Activities.Domain;
 using Dictatia.Api.Commitments.Application;
 using Dictatia.Api.Commitments.Domain;
 using Dictatia.Api.Customers.Application;
+using Dictatia.Api.Customers.Domain;
+using System.Text.RegularExpressions;
 
 namespace Dictatia.Api.AssistantQueries.Application;
 
@@ -11,8 +13,11 @@ public sealed class AssistantQueryService(
     CommitmentService commitments,
     ActivityQueryService activities,
     CustomerQueryService customers,
+    CustomerService customerService,
     TimeProvider timeProvider)
 {
+    private static readonly Regex FollowUpPrefix = new(@"^(?:and\b|what\s+about\b|how\s+about\b|y\b|que\s+hay\s+de\b|y\s+que\b)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private const int MaximumItems = 25;
     private const int CustomerPageSize = 100;
     private const int MaximumCustomersScanned = 1_000;
@@ -23,50 +28,113 @@ public sealed class AssistantQueryService(
         AssistantQueryActor actor,
         string? timeZoneId,
         string? transcribedQueryText,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AssistantQueryConversationContext? conversationContext = null)
     {
         var timeZone = ResolveTimeZone(timeZoneId);
-        var interpretation = await interpreter.InterpretAsync(queryText, cancellationToken);
+        var boundedContext = ValidateConversationContext(conversationContext);
+        var interpretation = await interpreter.InterpretAsync(queryText, boundedContext, cancellationToken);
         if (!Enum.IsDefined(interpretation.Intent) || !Enum.IsDefined(interpretation.Scope) ||
             interpretation.LookbackDays is < 1 or > MaximumLookbackDays ||
-            interpretation.CustomerName is { Length: > 100 })
+            interpretation.CustomerName is { Length: > 100 } ||
+            (interpretation.ActivityType is { } activityType && !Enum.IsDefined(activityType)) ||
+            interpretation.CustomerReferenceOrdinal is < 1 or > 10 ||
+            interpretation.CustomerReferenceOrdinal is not null && interpretation.Intent is not (AssistantQueryIntent.CUSTOMER_LAST_VISIT or AssistantQueryIntent.CUSTOMER_LAST_CALL))
         {
-            return Clarification(AssistantQueryIntent.UNSUPPORTED, "INVALID_INTENT_RESPONSE", "I could not safely interpret that question. Please rephrase it as a pending-commitment, recent-visit, customer-activity, or named-customer question.", transcribedQueryText);
+            return Clarification(AssistantQueryIntent.UNSUPPORTED, "INVALID_INTENT_RESPONSE", "I could not safely interpret that question. Please rephrase it as a pending-commitment, recent-visit, recent-call, customer-activity, or named-customer question.", transcribedQueryText);
         }
 
         if (actor.IsIntegration && interpretation.Scope == AssistantQueryScope.PERSONAL)
             throw new AssistantQueryAuthorizationException();
         RequireIntentPermissions(actor, interpretation.Intent);
 
+        Customer? referencedCustomer = null;
+        if (interpretation.CustomerReferenceOrdinal is { } ordinal)
+        {
+            var reference = boundedContext?.CustomerReferences.SingleOrDefault(item => item.Ordinal == ordinal);
+            if (reference is null)
+                return Clarification(AssistantQueryIntent.UNSUPPORTED, "AMBIGUOUS_CUSTOMER", "I cannot safely identify that Customer from the previous result. Please name the Customer again.", transcribedQueryText);
+            referencedCustomer = await customerService.GetAsync(reference.CustomerId, cancellationToken);
+            if (referencedCustomer is null)
+                return Clarification(AssistantQueryIntent.UNSUPPORTED, "AMBIGUOUS_CUSTOMER", "That Customer is no longer available. Please search for the Customer again.", transcribedQueryText);
+            interpretation = interpretation with { CustomerName = referencedCustomer.LegalName, ResolvedCustomerId = referencedCustomer.Id };
+        }
+
         var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
         var dateRange = interpretation.Intent is AssistantQueryIntent.RECORD_INSTRUCTION or AssistantQueryIntent.UNSUPPORTED or AssistantQueryIntent.AMBIGUOUS
             ? AssistantQueryDateRangeResolution.None
             : AssistantQueryDateRangeResolver.Resolve(queryText, timeZone, nowUtc);
+        if (dateRange.State == AssistantQueryDateRangeState.None && boundedContext is { } previous &&
+            (previous.Intent == interpretation.Intent || FollowUpPrefix.IsMatch(queryText.Trim().TrimStart('¿', '¡', ' ', '\t'))))
+            dateRange = AssistantQueryDateRangeResolution.Resolved(previous.FromDate, previous.ToDate);
         if (dateRange.State == AssistantQueryDateRangeState.Unresolved)
             return Clarification(AssistantQueryIntent.UNSUPPORTED, "TEMPORAL_REFERENCE_UNRESOLVED",
                 "I could not resolve the requested date period safely. Please specify an exact date or a clear period such as this week, next month, or the last 30 days.", transcribedQueryText);
-        switch (interpretation.Intent)
+
+        if (interpretation.ActivityType is null && boundedContext is { } previousContext && previousContext.Intent == interpretation.Intent)
+            interpretation = interpretation with { ActivityType = previousContext.ActivityType };
+
+        var answer = interpretation.Intent switch
         {
-            case AssistantQueryIntent.PENDING_COMMITMENTS:
-                return await PendingCommitmentsAsync(interpretation, dateRange.Range, actor, timeZone, nowUtc, transcribedQueryText, cancellationToken);
-            case AssistantQueryIntent.RECENT_VISITS:
-                return await RecentVisitsAsync(interpretation, dateRange.Range, actor, timeZone, nowUtc, transcribedQueryText, cancellationToken);
-            case AssistantQueryIntent.UPCOMING_ACTIVITIES:
-                return await UpcomingActivitiesAsync(interpretation, dateRange.Range, actor, timeZone, nowUtc, transcribedQueryText, cancellationToken);
-            case AssistantQueryIntent.CUSTOMER_LAST_VISIT:
-                return await CustomerLastVisitAsync(interpretation, dateRange.Range, actor, timeZone, nowUtc, transcribedQueryText, cancellationToken);
-            case AssistantQueryIntent.CUSTOMER_ACTIVITY_GAPS:
-                return await CustomerActivityGapsAsync(interpretation, dateRange.Range, actor, timeZone, nowUtc, transcribedQueryText, cancellationToken);
-            case AssistantQueryIntent.RECORD_INSTRUCTION:
-                return new AssistantQueryAnswer(
+            AssistantQueryIntent.PENDING_COMMITMENTS => await PendingCommitmentsAsync(interpretation, dateRange.Range, actor, timeZone, nowUtc, transcribedQueryText, cancellationToken),
+            AssistantQueryIntent.RECENT_VISITS => await RecentVisitsAsync(interpretation, dateRange.Range, ActivityType.VISIT, actor, timeZone, nowUtc, transcribedQueryText, cancellationToken),
+            AssistantQueryIntent.RECENT_CALLS => await RecentVisitsAsync(interpretation, dateRange.Range, ActivityType.CALL, actor, timeZone, nowUtc, transcribedQueryText, cancellationToken),
+            AssistantQueryIntent.UPCOMING_ACTIVITIES => await UpcomingActivitiesAsync(interpretation, dateRange.Range, actor, timeZone, nowUtc, transcribedQueryText, cancellationToken),
+            AssistantQueryIntent.CUSTOMER_LAST_VISIT => await CustomerLastActivityAsync(interpretation, dateRange.Range, ActivityType.VISIT, referencedCustomer, actor, timeZone, nowUtc, transcribedQueryText, cancellationToken),
+            AssistantQueryIntent.CUSTOMER_LAST_CALL => await CustomerLastActivityAsync(interpretation, dateRange.Range, ActivityType.CALL, referencedCustomer, actor, timeZone, nowUtc, transcribedQueryText, cancellationToken),
+            AssistantQueryIntent.CUSTOMER_ACTIVITY_GAPS => await CustomerActivityGapsAsync(interpretation, dateRange.Range, actor, timeZone, nowUtc, transcribedQueryText, cancellationToken),
+            AssistantQueryIntent.RECORD_INSTRUCTION => new AssistantQueryAnswer(
                     "PROPOSAL_REQUIRED", "RECORD_INSTRUCTION", interpretation.Scope,
                     "I did not create a draft or change CRM data. Use Private Notes to create or review a proposal, then confirm it explicitly.",
-                    nowUtc, [], 0, false, "RECORD_REVIEW_REQUIRED", transcribedQueryText);
-            case AssistantQueryIntent.AMBIGUOUS:
-                return Clarification(AssistantQueryIntent.UNSUPPORTED, "AMBIGUOUS_INTENT", "I could not tell whether you want pending commitments, recent visits, customers without recent activity, or to record a new interaction. Which one do you mean?", transcribedQueryText);
-            default:
-                return Clarification(AssistantQueryIntent.UNSUPPORTED, "UNSUPPORTED_INTENT", "I can answer questions about pending commitments, recent visits, customers without recent activity, or the last visit to a named customer. Please rephrase your request.", transcribedQueryText);
-        }
+                    nowUtc, [], 0, false, "RECORD_REVIEW_REQUIRED", transcribedQueryText),
+            AssistantQueryIntent.AMBIGUOUS => Clarification(AssistantQueryIntent.UNSUPPORTED, "AMBIGUOUS_INTENT", "I could not tell whether you want pending commitments, recent visits or calls, customers without recent activity, or to record a new interaction. Which one do you mean?", transcribedQueryText),
+            _ => Clarification(AssistantQueryIntent.UNSUPPORTED, "UNSUPPORTED_INTENT", "I can answer questions about pending commitments, recent visits or calls, customers without recent activity, or the last visit or call to a named Customer. Please rephrase your request.", transcribedQueryText)
+        };
+
+        return answer with { ConversationContext = BuildConversationContext(answer, interpretation, dateRange.Range) };
+    }
+
+    public static AssistantQueryConversationContext? ValidateConversationContext(AssistantQueryConversationContext? context)
+    {
+        if (context is null) return null;
+        if (!Enum.IsDefined(context.Intent) || context.Intent is AssistantQueryIntent.RECORD_INSTRUCTION or AssistantQueryIntent.UNSUPPORTED or AssistantQueryIntent.AMBIGUOUS || !Enum.IsDefined(context.Scope) ||
+            context.ActivityType is { } activityType && !Enum.IsDefined(activityType) ||
+            context.CustomerReferences is null || context.CustomerReferences.Count > 10 ||
+            context.CustomerReferences.Any(reference => reference is null || reference.Ordinal is < 1 or > 10 || reference.CustomerId == Guid.Empty) ||
+            context.CustomerReferences.Select(reference => reference.Ordinal).Distinct().Count() != context.CustomerReferences.Count ||
+            context.CustomerReferences.Select(reference => reference.CustomerId).Distinct().Count() != context.CustomerReferences.Count ||
+            context.FromDate is { } from && context.ToDate is { } to && (from > to || to.DayNumber - from.DayNumber > MaximumLookbackDays))
+            throw new AssistantQueryValidationException("conversationContext", "conversationContext contains invalid or excessive semantic state.");
+
+        return context with { CustomerReferences = context.CustomerReferences.OrderBy(reference => reference.Ordinal).ToArray() };
+    }
+
+    private static AssistantQueryConversationContext? BuildConversationContext(
+        AssistantQueryAnswer answer,
+        AssistantQueryInterpretation interpretation,
+        AssistantQueryDateRange? dateRange)
+    {
+        if (answer.Status != "ANSWER" || !Enum.TryParse<AssistantQueryIntent>(answer.Intent, out var intent) ||
+            intent is AssistantQueryIntent.UNSUPPORTED or AssistantQueryIntent.AMBIGUOUS or AssistantQueryIntent.RECORD_INSTRUCTION ||
+            answer.Scope is not { } scope)
+            return null;
+
+        var customerIds = answer.Items
+            .Select(item => string.Equals(item.RecordType, "CUSTOMER", StringComparison.Ordinal) ? item.RecordId : item.CustomerId)
+            .Where(id => id is not null)
+            .Select(id => id!.Value)
+            .Distinct()
+            .Take(10)
+            .Select((id, index) => new AssistantQueryCustomerReference(index + 1, id))
+            .ToArray();
+        var activityType = intent switch
+        {
+            AssistantQueryIntent.RECENT_VISITS or AssistantQueryIntent.CUSTOMER_LAST_VISIT => AssistantQueryActivityType.VISIT,
+            AssistantQueryIntent.RECENT_CALLS or AssistantQueryIntent.CUSTOMER_LAST_CALL => AssistantQueryActivityType.CALL,
+            AssistantQueryIntent.UPCOMING_ACTIVITIES => interpretation.ActivityType,
+            _ => null
+        };
+        return new(intent, scope, dateRange?.FromInclusive, dateRange?.ToInclusive, activityType, customerIds);
     }
 
     private async Task<AssistantQueryAnswer> PendingCommitmentsAsync(
@@ -108,6 +176,7 @@ public sealed class AssistantQueryService(
     private async Task<AssistantQueryAnswer> RecentVisitsAsync(
         AssistantQueryInterpretation interpretation,
         AssistantQueryDateRange? dateRange,
+        ActivityType activityType,
         AssistantQueryActor actor,
         TimeZoneInfo timeZone,
         DateTime nowUtc,
@@ -125,18 +194,20 @@ public sealed class AssistantQueryService(
         if (interpretation.Scope == AssistantQueryScope.PERSONAL && responsibleUserId is null)
             throw new AssistantQueryAuthorizationException();
 
-        var query = new ActivityTimelineQuery(null, null, ActivityType.VISIT, ActivityStatus.COMPLETED, null,
+        var query = new ActivityTimelineQuery(null, null, activityType, ActivityStatus.COMPLETED, null,
             fromUtc, toUtc, ActivityTimelineSection.History, null, null, MaximumItems, false, responsibleUserId);
         var result = await activities.ListAsync(query, cancellationToken);
-        var total = await activities.CountCompletedVisitsSinceAsync(fromUtc, toUtc, responsibleUserId, null, cancellationToken);
+        var total = await activities.CountCompletedActivitiesSinceAsync(activityType, fromUtc, toUtc, responsibleUserId, null, cancellationToken);
         var items = result.Items.Select(item => new AssistantQueryItem(
             "ACTIVITY", item.Id, item.Title, null, null, item.StartsAtUtc,
-            item.Status.ToString(), "/activities")).ToArray();
+            item.Status.ToString(), "/activities", item.CustomerId)).ToArray();
         var scopeText = interpretation.Scope == AssistantQueryScope.PERSONAL ? "you were responsible for" : "the team completed";
+        var activityLabel = activityType == ActivityType.CALL ? "call(s)" : "visit(s)";
         var answer = total == 0
-            ? "No completed visits were found in the requested period."
-            : $"{scopeText} {total} visit(s) in the requested period. Showing the most recent {items.Length}.";
-        return new AssistantQueryAnswer("ANSWER", "RECENT_VISITS", interpretation.Scope, answer,
+            ? $"No completed {activityLabel} were found in the requested period."
+            : $"{scopeText} {total} {activityLabel} in the requested period. Showing the most recent {items.Length}.";
+        var intent = activityType == ActivityType.CALL ? "RECENT_CALLS" : "RECENT_VISITS";
+        return new AssistantQueryAnswer("ANSWER", intent, interpretation.Scope, answer,
             nowUtc, items, total, total > items.Length, null, transcript);
     }
 
@@ -160,15 +231,21 @@ public sealed class AssistantQueryService(
         if (interpretation.Scope == AssistantQueryScope.PERSONAL && responsibleUserId is null)
             throw new AssistantQueryAuthorizationException();
 
-        var query = new ActivityTimelineQuery(null, null, null, ActivityStatus.PLANNED, null,
+        var requestedActivityType = interpretation.ActivityType switch
+        {
+            AssistantQueryActivityType.VISIT => ActivityType.VISIT,
+            AssistantQueryActivityType.CALL => ActivityType.CALL,
+            _ => (ActivityType?)null
+        };
+        var query = new ActivityTimelineQuery(null, null, requestedActivityType, ActivityStatus.PLANNED, null,
             fromUtc, toUtc, ActivityTimelineSection.Upcoming, null, null, MaximumItems, false, responsibleUserId);
         var result = await activities.ListAsync(query, cancellationToken);
         var total = fromUtc > toUtc
             ? 0
-            : await activities.CountPlannedActivitiesInRangeAsync(fromUtc, toUtc, responsibleUserId, cancellationToken);
+            : await activities.CountPlannedActivitiesInRangeAsync(fromUtc, toUtc, responsibleUserId, requestedActivityType, cancellationToken);
         var items = result.Items.Select(item => new AssistantQueryItem(
             "ACTIVITY", item.Id, item.Title, null, null, item.StartsAtUtc,
-            item.Status.ToString(), "/activities")).ToArray();
+            item.Status.ToString(), "/activities", item.CustomerId)).ToArray();
         var answer = total == 0
             ? "No scheduled Activities were found in the requested period."
             : $"Found {total} scheduled Activity/Activities. Showing the first {items.Length}.";
@@ -176,9 +253,11 @@ public sealed class AssistantQueryService(
             nowUtc, items, total, total > items.Length, null, transcript);
     }
 
-    private async Task<AssistantQueryAnswer> CustomerLastVisitAsync(
+    private async Task<AssistantQueryAnswer> CustomerLastActivityAsync(
         AssistantQueryInterpretation interpretation,
         AssistantQueryDateRange? dateRange,
+        ActivityType activityType,
+        Customer? referencedCustomer,
         AssistantQueryActor actor,
         TimeZoneInfo timeZone,
         DateTime nowUtc,
@@ -186,31 +265,47 @@ public sealed class AssistantQueryService(
         CancellationToken cancellationToken)
     {
         var mentionedName = interpretation.CustomerName?.Trim();
-        if (string.IsNullOrWhiteSpace(mentionedName))
+        if (referencedCustomer is null && string.IsNullOrWhiteSpace(mentionedName))
             return Clarification(AssistantQueryIntent.UNSUPPORTED, "AMBIGUOUS_CUSTOMER", "Which Customer do you mean? Please provide the full legal or trade name.", transcript);
 
-        var search = await customers.ListAsync(
-            new CustomerListQuery(null, null, null, null, mentionedName, null, null, false,
-                "relevance", false, 1, 10), cancellationToken);
-        var normalizedName = CustomerNormalization.NormalizeSearchValue(mentionedName);
-        var exactMatches = search.Items.Where(item =>
-            string.Equals(CustomerNormalization.NormalizeSearchValue(item.LegalName), normalizedName, StringComparison.Ordinal) ||
-            string.Equals(CustomerNormalization.NormalizeSearchValue(item.TradeName), normalizedName, StringComparison.Ordinal)).ToArray();
-        if (exactMatches.Length != 1)
+        CustomerListItem? selectedCustomer = null;
+        var totalCandidates = 0;
+        IReadOnlyList<CustomerListItem> candidates = [];
+        if (referencedCustomer is not null)
         {
-            var candidates = search.Items.Take(5).Select(item => new AssistantQueryItem(
-                "CUSTOMER", item.Id,
-                string.IsNullOrWhiteSpace(item.TradeName) ? item.LegalName : $"{item.LegalName} ({item.TradeName})",
-                null,
-                null, null, item.IsActive ? "ACTIVE" : "INACTIVE", $"/customers/{item.Id:D}")).ToArray();
-            var message = exactMatches.Length > 1 || candidates.Length > 0
-                ? "I found more than one possible Customer. Please ask again using the exact full legal or trade name. No Customer was selected."
-                : "I could not find that Customer. Please check the full legal or trade name and try again.";
-            return new AssistantQueryAnswer("CLARIFICATION", "CUSTOMER_LAST_VISIT", interpretation.Scope,
-                message, nowUtc, candidates, search.Total, search.Total > candidates.Length, "AMBIGUOUS_CUSTOMER", transcript);
+            selectedCustomer = new CustomerListItem(referencedCustomer.Id, referencedCustomer.LegalName, referencedCustomer.TradeName,
+                referencedCustomer.TaxIdentifier, referencedCustomer.TaxCountryCode, referencedCustomer.CommercialGroupId,
+                referencedCustomer.Email, referencedCustomer.Phone, referencedCustomer.IsActive, referencedCustomer.CreationOrigin, referencedCustomer.UpdatedAtUtc);
+        }
+        else
+        {
+            var search = await customers.ListAsync(
+                new CustomerListQuery(null, null, null, null, mentionedName, null, null, false,
+                    "relevance", false, 1, 10), cancellationToken);
+            var normalizedName = CustomerNormalization.NormalizeSearchValue(mentionedName);
+            var exactMatches = search.Items.Where(item =>
+                string.Equals(CustomerNormalization.NormalizeSearchValue(item.LegalName), normalizedName, StringComparison.Ordinal) ||
+                string.Equals(CustomerNormalization.NormalizeSearchValue(item.TradeName), normalizedName, StringComparison.Ordinal)).ToArray();
+            totalCandidates = search.Total;
+            candidates = search.Items;
+            if (exactMatches.Length != 1)
+            {
+                var candidateItems = candidates.Take(5).Select(item => new AssistantQueryItem(
+                    "CUSTOMER", item.Id,
+                    string.IsNullOrWhiteSpace(item.TradeName) ? item.LegalName : $"{item.LegalName} ({item.TradeName})",
+                    null,
+                    null, null, item.IsActive ? "ACTIVE" : "INACTIVE", $"/customers/{item.Id:D}")).ToArray();
+                var message = exactMatches.Length > 1 || candidateItems.Length > 0
+                    ? "I found more than one possible Customer. Please ask again using the exact full legal or trade name. No Customer was selected."
+                    : "I could not find that Customer. Please check the full legal or trade name and try again.";
+                var clarificationIntent = activityType == ActivityType.CALL ? "CUSTOMER_LAST_CALL" : "CUSTOMER_LAST_VISIT";
+                return new AssistantQueryAnswer("CLARIFICATION", clarificationIntent, interpretation.Scope,
+                    message, nowUtc, candidateItems, totalCandidates, totalCandidates > candidateItems.Length, "AMBIGUOUS_CUSTOMER", transcript);
+            }
+            selectedCustomer = exactMatches[0];
         }
 
-        var customer = exactMatches[0];
+        var customer = selectedCustomer!;
         var responsibleUserId = interpretation.Scope == AssistantQueryScope.PERSONAL ? actor.UserId : null;
         if (interpretation.Scope == AssistantQueryScope.PERSONAL && responsibleUserId is null)
             throw new AssistantQueryAuthorizationException();
@@ -221,18 +316,21 @@ public sealed class AssistantQueryService(
             : DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc);
         var toUtc = range.ToInclusive is { } to ? EndOfLocalDateUtc(to, timeZone) : nowUtc;
         if (toUtc > nowUtc) toUtc = nowUtc;
-        var query = new ActivityTimelineQuery(customer.Id, null, ActivityType.VISIT, ActivityStatus.COMPLETED, null,
+        var query = new ActivityTimelineQuery(customer.Id, null, activityType, ActivityStatus.COMPLETED, null,
             fromUtc, toUtc, ActivityTimelineSection.History, null, null, MaximumItems, true, responsibleUserId);
         var result = await activities.ListAsync(query, cancellationToken);
-        var total = await activities.CountCompletedVisitsSinceAsync(fromUtc, toUtc, responsibleUserId, customer.Id, cancellationToken);
+        var total = await activities.CountCompletedActivitiesSinceAsync(activityType, fromUtc, toUtc, responsibleUserId, customer.Id, cancellationToken);
         var items = result.Items.Select(item => new AssistantQueryItem(
             "ACTIVITY", item.Id, item.Title, null, null, item.StartsAtUtc,
-            item.Status.ToString(), "/activities")).ToArray();
+            item.Status.ToString(), "/activities", item.CustomerId)).ToArray();
         var scopeText = interpretation.Scope == AssistantQueryScope.PERSONAL ? "you were responsible for" : "the team completed";
+        var activityLabel = activityType == ActivityType.CALL ? "call(s)" : "visit(s)";
+        var activityNoun = activityType == ActivityType.CALL ? "call" : "visit";
+        var intent = activityType == ActivityType.CALL ? "CUSTOMER_LAST_CALL" : "CUSTOMER_LAST_VISIT";
         var answer = total == 0
-            ? $"No completed visits were found for {customer.LegalName}."
-            : $"The most recent completed visit for {customer.LegalName} was {items[0].StartsAtUtc:yyyy-MM-dd}. {scopeText} {total} visit(s) in total.";
-        return new AssistantQueryAnswer("ANSWER", "CUSTOMER_LAST_VISIT", interpretation.Scope, answer,
+            ? $"No completed {activityLabel} were found for {customer.LegalName}."
+            : $"The most recent completed {activityNoun} for {customer.LegalName} was {items[0].StartsAtUtc:yyyy-MM-dd}. {scopeText} {total} {activityLabel} in total.";
+        return new AssistantQueryAnswer("ANSWER", intent, interpretation.Scope, answer,
             nowUtc, items.Take(1).ToArray(), total, total > 1, null, transcript);
     }
 
@@ -313,10 +411,12 @@ public sealed class AssistantQueryService(
                 RequirePermissions(actor, "commitments.read");
                 break;
             case AssistantQueryIntent.RECENT_VISITS:
+            case AssistantQueryIntent.RECENT_CALLS:
             case AssistantQueryIntent.UPCOMING_ACTIVITIES:
                 RequirePermissions(actor, "activities.read");
                 break;
             case AssistantQueryIntent.CUSTOMER_LAST_VISIT:
+            case AssistantQueryIntent.CUSTOMER_LAST_CALL:
             case AssistantQueryIntent.CUSTOMER_ACTIVITY_GAPS:
                 RequirePermissions(actor, "customers.read", "activities.read");
                 break;

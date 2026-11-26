@@ -22,12 +22,13 @@ public static class AssistantQueryEndpoints
     private const long MaxVoiceAudioBytes = 25_000_000;
     private const long MaxMultipartBodyBytes = MaxVoiceAudioBytes + 131_072;
     private const int MaxQueryTextLength = 2_000;
+    private const int MaxConversationContextLength = 8_192;
     private const int MaxTimeZoneIdLength = 64;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = true,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        Converters = { new JsonStringEnumConverter() }
+        Converters = { new JsonStringEnumConverter(namingPolicy: null, allowIntegerValues: false) }
     };
 
     public static IEndpointRouteBuilder MapAssistantQueryEndpoints(this IEndpointRouteBuilder endpoints)
@@ -77,7 +78,7 @@ public static class AssistantQueryEndpoints
 
         try
         {
-            var answer = await service.QueryAsync(request.QueryText!.Trim(), actor, request.TimeZoneId, null, cancellationToken);
+            var answer = await service.QueryAsync(request.QueryText!.Trim(), actor, request.TimeZoneId, null, cancellationToken, request.ConversationContext);
             return Results.Json(ToResponse(answer), JsonOptions);
         }
         catch (AssistantQueryAuthorizationException) { return await Problem(context, 403, "Forbidden", "forbidden"); }
@@ -120,6 +121,10 @@ public static class AssistantQueryEndpoints
                 return await Problem(context, 413, "Payload Too Large", "payload_too_large");
             if (!ValidateTimeZoneId(upload.TimeZoneId, out var timezoneError))
                 return await Validation(context, new(StringComparer.Ordinal) { ["timeZoneId"] = [timezoneError!] });
+            AssistantQueryConversationContext? boundedContext;
+            try { boundedContext = AssistantQueryService.ValidateConversationContext(upload.ConversationContext); }
+            catch (AssistantQueryValidationException exception)
+            { return await Validation(context, new(StringComparer.Ordinal) { [exception.Field] = [exception.Message] }); }
 
             await using var audio = new FileStream(tempPath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
@@ -128,7 +133,7 @@ public static class AssistantQueryEndpoints
             if (string.IsNullOrWhiteSpace(transcript.Transcript) || transcript.Transcript.Length > MaxQueryTextLength)
                 return await Problem(context, 502, "Bad Gateway", "assistant_query_transcription_failure");
             var text = transcript.Transcript.Trim();
-            var answer = await service.QueryAsync(text, actor, upload.TimeZoneId, text, cancellationToken);
+            var answer = await service.QueryAsync(text, actor, upload.TimeZoneId, text, cancellationToken, boundedContext);
             return Results.Json(ToResponse(answer), JsonOptions);
         }
         catch (AudioValidationException exception) when (exception.Code == "payload_too_large")
@@ -161,7 +166,7 @@ public static class AssistantQueryEndpoints
             }
         }
     }
-    private static async Task<(string? TempPath, ValidatedAudio? Audio, string? TimeZoneId, Dictionary<string, string[]>? Errors)> StageVoiceUploadAsync(
+    private static async Task<(string? TempPath, ValidatedAudio? Audio, string? TimeZoneId, AssistantQueryConversationContext? ConversationContext, Dictionary<string, string[]>? Errors)> StageVoiceUploadAsync(
         HttpContext context, IPrivateNoteAudioStorage storage, CancellationToken cancellationToken)
     {
         if (!MediaTypeHeaderValue.TryParse(context.Request.ContentType, out var mediaType))
@@ -174,8 +179,10 @@ public static class AssistantQueryEndpoints
         string? tempPath = null;
         ValidatedAudio? audio = null;
         string? timeZoneId = null;
+        AssistantQueryConversationContext? conversationContext = null;
         var sawAudio = false;
         var sawTimeZone = false;
+        var sawConversationContext = false;
         try
         {
             MultipartSection? section;
@@ -183,12 +190,12 @@ public static class AssistantQueryEndpoints
             {
                 if (!ContentDispositionHeaderValue.TryParse(section.ContentDisposition, out var disposition) ||
                     !string.Equals(disposition.DispositionType.Value, "form-data", StringComparison.OrdinalIgnoreCase))
-                    return InvalidVoice("A multipart field is invalid.", tempPath, audio, timeZoneId);
+                    return InvalidVoice("A multipart field is invalid.", tempPath, audio, timeZoneId, conversationContext);
                 var name = HeaderUtilities.RemoveQuotes(disposition.Name).Value;
                 if (string.Equals(name, "audio", StringComparison.Ordinal))
                 {
                     if (sawAudio || !disposition.FileName.HasValue)
-                        return InvalidVoice("Exactly one audio file is supported.", tempPath, audio, timeZoneId);
+                        return InvalidVoice("Exactly one audio file is supported.", tempPath, audio, timeZoneId, conversationContext);
                     sawAudio = true;
                     var fileName = HeaderUtilities.RemoveQuotes(disposition.FileName).Value;
                     var staged = await storage.StageAsync(new PrivateNoteAudioUpload(section.Body, section.ContentType, fileName), cancellationToken);
@@ -198,39 +205,57 @@ public static class AssistantQueryEndpoints
                 else if (string.Equals(name, "timeZoneId", StringComparison.Ordinal))
                 {
                     if (sawTimeZone || disposition.FileName.HasValue)
-                        return new(tempPath, audio, timeZoneId, new(StringComparer.Ordinal) { ["timeZoneId"] = ["timeZoneId may be supplied once as a text field."] });
+                        return new(tempPath, audio, timeZoneId, conversationContext, new(StringComparer.Ordinal) { ["timeZoneId"] = ["timeZoneId may be supplied once as a text field."] });
                     sawTimeZone = true;
                     timeZoneId = await ReadBoundedTextFieldAsync(section.Body, MaxTimeZoneIdLength, cancellationToken);
                     if (timeZoneId is null)
-                        return new(tempPath, audio, null, new(StringComparer.Ordinal) { ["timeZoneId"] = ["timeZoneId must not exceed 64 characters."] });
+                        return new(tempPath, audio, null, conversationContext, new(StringComparer.Ordinal) { ["timeZoneId"] = ["timeZoneId must not exceed 64 characters."] });
+                    timeZoneId = timeZoneId.Trim();
                     if (string.IsNullOrWhiteSpace(timeZoneId)) timeZoneId = null;
+                }
+                else if (string.Equals(name, "conversationContext", StringComparison.Ordinal))
+                {
+                    if (disposition.FileName.HasValue || sawConversationContext)
+                        return new(tempPath, audio, timeZoneId, conversationContext, new(StringComparer.Ordinal) { ["conversationContext"] = ["conversationContext may be supplied once as a JSON text field."] });
+                    sawConversationContext = true;
+                    var serializedContext = await ReadBoundedTextFieldAsync(section.Body, MaxConversationContextLength, cancellationToken);
+                    if (serializedContext is null)
+                        return new(tempPath, audio, timeZoneId, null, new(StringComparer.Ordinal) { ["conversationContext"] = ["conversationContext exceeds its size limit."] });
+                    try { conversationContext = JsonSerializer.Deserialize<AssistantQueryConversationContext>(serializedContext, JsonOptions); }
+                    catch (JsonException) { return new(tempPath, audio, timeZoneId, null, new(StringComparer.Ordinal) { ["conversationContext"] = ["conversationContext must be valid JSON using the documented schema."] }); }
                 }
                 else
                 {
-                    return InvalidVoice("Only audio and timeZoneId fields are supported.", tempPath, audio, timeZoneId);
+                    return InvalidVoice("Only audio, timeZoneId and conversationContext fields are supported.", tempPath, audio, timeZoneId, conversationContext);
                 }
             }
         }
         catch (InvalidDataException)
         {
-            return InvalidVoice("The multipart body is malformed or exceeds its size limit.", tempPath, audio, timeZoneId);
+            return InvalidVoice("The multipart body is malformed or exceeds its size limit.", tempPath, audio, timeZoneId, conversationContext);
         }
-        if (!sawAudio) return InvalidVoice("Exactly one audio file is required.", tempPath, audio, timeZoneId);
-        return new(tempPath, audio, timeZoneId, null);
+        if (!sawAudio) return InvalidVoice("Exactly one audio file is required.", tempPath, audio, timeZoneId, conversationContext);
+        return new(tempPath, audio, timeZoneId, conversationContext, null);
     }
 
-    private static (string? TempPath, ValidatedAudio? Audio, string? TimeZoneId, Dictionary<string, string[]>? Errors) InvalidVoice(
-        string message, string? tempPath = null, ValidatedAudio? audio = null, string? timeZoneId = null) =>
-        (tempPath, audio, timeZoneId, new(StringComparer.Ordinal) { ["audio"] = [message] });
+    private static (string? TempPath, ValidatedAudio? Audio, string? TimeZoneId, AssistantQueryConversationContext? ConversationContext, Dictionary<string, string[]>? Errors) InvalidVoice(
+        string message, string? tempPath = null, ValidatedAudio? audio = null, string? timeZoneId = null, AssistantQueryConversationContext? conversationContext = null) =>
+        (tempPath, audio, timeZoneId, conversationContext, new(StringComparer.Ordinal) { ["audio"] = [message] });
 
     private static async Task<string?> ReadBoundedTextFieldAsync(Stream stream, int maxLength, CancellationToken cancellationToken)
     {
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 1024, leaveOpen: true);
-        var buffer = new char[maxLength + 1];
-        var read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken);
-        if (read > maxLength) return null;
-        var extra = await reader.ReadAsync(buffer.AsMemory(0, 1), cancellationToken);
-        return extra > 0 ? null : new string(buffer, 0, read);
+        var buffer = new char[Math.Min(1_024, maxLength + 1)];
+        var result = new StringBuilder(Math.Min(maxLength, buffer.Length));
+        var total = 0;
+        while (true)
+        {
+            var read = await reader.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, maxLength + 1 - total)), cancellationToken);
+            if (read == 0) return result.ToString();
+            total += read;
+            if (total > maxLength) return null;
+            result.Append(buffer, 0, read);
+        }
     }
 
     private static bool TryParseTextRequest(byte[] body, out AssistantQueryRequest? request,
@@ -248,6 +273,8 @@ public static class AssistantQueryEndpoints
                 fieldErrors["queryText"] = ["queryText must be a string."];
             if (document.RootElement.TryGetProperty("timeZoneId", out var zone) && zone.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
                 fieldErrors["timeZoneId"] = ["timeZoneId must be a string."];
+            if (document.RootElement.TryGetProperty("conversationContext", out var context) && context.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null))
+                fieldErrors["conversationContext"] = ["conversationContext must be an object."];
             if (fieldErrors.Count > 0) { errors = fieldErrors; return false; }
             request = document.RootElement.Deserialize<AssistantQueryRequest>(JsonOptions);
             if (request is null) { invalidJson = true; return false; }
@@ -367,20 +394,20 @@ public static class AssistantQueryEndpoints
         answer.AnswerText,
         answer.AsOfUtc,
         answer.Items.Select(item => new AssistantQueryItemResponse(Enum.Parse<AssistantQueryRecordType>(item.RecordType),
-            item.RecordId, item.Title, item.Detail, item.DueDate, item.StartsAtUtc, item.Status, item.Href)).ToArray(),
+            item.RecordId, item.Title, item.Detail, item.DueDate, item.StartsAtUtc, item.Status, item.Href, item.CustomerId)).ToArray(),
         answer.Total, answer.HasMore,
         answer.ClarificationCode is null ? null : Enum.Parse<AssistantQueryClarificationCode>(answer.ClarificationCode),
-        answer.TranscribedQueryText);
+        answer.TranscribedQueryText, answer.ConversationContext);
 }
 
-public sealed record AssistantQueryRequest([property: Required, StringLength(2_000, MinimumLength = 1)] string? QueryText, [property: StringLength(64, MinimumLength = 1)] string? TimeZoneId);
-public sealed record AssistantQueryVoiceRequest([property: Required] Microsoft.AspNetCore.Http.IFormFile Audio, [property: StringLength(64, MinimumLength = 1)] string? TimeZoneId);
+public sealed record AssistantQueryRequest([property: Required, StringLength(2_000, MinimumLength = 1)] string? QueryText, [property: StringLength(64, MinimumLength = 1)] string? TimeZoneId, AssistantQueryConversationContext? ConversationContext);
+public sealed record AssistantQueryVoiceRequest([property: Required] Microsoft.AspNetCore.Http.IFormFile Audio, [property: StringLength(64, MinimumLength = 1)] string? TimeZoneId, AssistantQueryConversationContext? ConversationContext);
 public enum AssistantQueryResponseStatus { ANSWER, CLARIFICATION, PROPOSAL_REQUIRED }
-public enum AssistantQueryResponseIntent { PENDING_COMMITMENTS, RECENT_VISITS, UPCOMING_ACTIVITIES, CUSTOMER_LAST_VISIT, CUSTOMER_ACTIVITY_GAPS, RECORD_INSTRUCTION, UNSUPPORTED }
+public enum AssistantQueryResponseIntent { PENDING_COMMITMENTS, RECENT_VISITS, RECENT_CALLS, UPCOMING_ACTIVITIES, CUSTOMER_LAST_VISIT, CUSTOMER_LAST_CALL, CUSTOMER_ACTIVITY_GAPS, RECORD_INSTRUCTION, UNSUPPORTED }
 public enum AssistantQueryRecordType { COMMITMENT, ACTIVITY, CUSTOMER }
 public enum AssistantQueryClarificationCode { AMBIGUOUS_INTENT, AMBIGUOUS_CUSTOMER, TEMPORAL_REFERENCE_UNRESOLVED, UNSUPPORTED_INTENT, RECORD_REVIEW_REQUIRED, INVALID_INTENT_RESPONSE }
 public sealed record AssistantQueryResponse(AssistantQueryResponseStatus Status, AssistantQueryResponseIntent Intent,
     AssistantQueryScope? Scope, [property: Required, StringLength(1_000, MinimumLength = 1)] string AnswerText, DateTime AsOfUtc, IReadOnlyList<AssistantQueryItemResponse> Items,
-    int Total, bool HasMore, AssistantQueryClarificationCode? ClarificationCode, [property: StringLength(2_000)] string? TranscribedQueryText);
+    int Total, bool HasMore, AssistantQueryClarificationCode? ClarificationCode, [property: StringLength(2_000)] string? TranscribedQueryText, AssistantQueryConversationContext? ConversationContext);
 public sealed record AssistantQueryItemResponse(AssistantQueryRecordType RecordType, Guid RecordId, [property: Required, StringLength(300, MinimumLength = 1)] string Title,
-    [property: StringLength(500)] string? Detail, DateOnly? DueDate, DateTime? StartsAtUtc, [property: StringLength(32)] string? Status, [property: Required, StringLength(200, MinimumLength = 1)] string Href);
+    [property: StringLength(500)] string? Detail, DateOnly? DueDate, DateTime? StartsAtUtc, [property: StringLength(32)] string? Status, [property: Required, StringLength(200, MinimumLength = 1)] string Href, Guid? CustomerId);

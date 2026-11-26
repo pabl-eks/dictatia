@@ -1,20 +1,39 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render as testingRender, screen, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AssistantQueryPanel } from './AssistantQueryPanel'
+import { AssistantQuerySessionProvider } from './AssistantQuerySession'
 import { LocalizationProvider } from './localization'
 
 const answer = {
   status: 'ANSWER', intent: 'PENDING_COMMITMENTS', scope: 'PERSONAL', answerText: 'There are 1 overdue open commitments assigned to you.',
-  asOfUtc: '2026-11-15T12:00:00Z', items: [{ recordType: 'COMMITMENT', recordId: 'shared-commitment-id', title: 'Send fictional offer', detail: 'Due 2026-11-14', dueDate: '2026-11-14', startsAtUtc: null, status: 'OPEN', href: '/commitments' }],
+  asOfUtc: '2026-11-15T12:00:00Z', items: [{ recordType: 'COMMITMENT', recordId: 'shared-commitment-id', title: 'Send fictional offer', detail: 'Due 2026-11-14', dueDate: '2026-11-14', startsAtUtc: null, status: 'OPEN', href: '/commitments', customerId: null }],
   total: 1, hasMore: false, clarificationCode: null, transcribedQueryText: null,
+  conversationContext: { intent: 'PENDING_COMMITMENTS', scope: 'PERSONAL', fromDate: '2026-11-09', toDate: '2026-11-15', activityType: null, customerReferences: [] },
+}
+
+function render(ui: ReactNode) {
+  return testingRender(<AssistantQuerySessionProvider>{ui}</AssistantQuerySessionProvider>)
+}
+
+function AssistantPanelRouteHarness() {
+  const [home, setHome] = useState(true)
+  return home
+    ? <><button type="button" onClick={() => setHome(false)}>Go to customers</button><AssistantQueryPanel /></>
+    : <><p>Customer area</p><button type="button" onClick={() => setHome(true)}>Return Home</button></>
 }
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
+let restoreScrollIntoView: (() => void) | null = null
+
 afterEach(() => {
   cleanup()
+  restoreScrollIntoView?.()
+  restoreScrollIntoView = null
   window.localStorage.clear()
   window.sessionStorage.clear()
   vi.restoreAllMocks()
@@ -42,6 +61,133 @@ describe('AssistantQueryPanel', () => {
     expect(requests[1].path).toBe('/api/v1/assistant/queries')
     expect(JSON.parse(String(requests[1].init?.body))).toEqual({ queryText: 'What are my overdue commitments?', timeZoneId: expect.any(String) })
     expect((requests[1].init?.headers as Record<string, string>)['X-CSRF-TOKEN']).toBe('csrf-assistant')
+    expect(screen.getByRole('log', { name: 'Conversation' })).toHaveTextContent('You')
+    expect(screen.getByRole('log', { name: 'Conversation' })).toHaveTextContent('CRM assistant')
+  })
+
+  it('keeps only successful recent questions in memory, sends them as context, and resets the conversation', async () => {
+    const requestBodies: Array<Record<string, unknown>> = []
+    let queryCount = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/api/v1/auth/csrf') return jsonResponse({ token: 'csrf-conversation' })
+      if (path === '/api/v1/assistant/queries') {
+        requestBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        queryCount++
+        return queryCount === 1 ? jsonResponse({ code: 'assistant_query_provider_failure' }, 502) : jsonResponse(answer)
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    const scrollIntoView = vi.fn()
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView })
+    restoreScrollIntoView = () => {
+      if (originalScrollIntoView) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: originalScrollIntoView })
+      else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView
+    }
+    render(<AssistantQueryPanel />)
+
+    const textbox = screen.getByLabelText('Your question')
+    fireEvent.change(textbox, { target: { value: 'What commitments do I have this week?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The assistant could not answer that request. Please try again.')
+
+    fireEvent.change(textbox, { target: { value: 'And next week?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    expect(await screen.findByText('Open commitments assigned to you: 1.')).toBeInTheDocument()
+    expect(requestBodies[1]).not.toHaveProperty('priorQuestions')
+
+    fireEvent.change(textbox, { target: { value: 'What about activities?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    await waitFor(() => expect(requestBodies).toHaveLength(3))
+    expect(requestBodies[2].conversationContext).toEqual(answer.conversationContext)
+    expect(scrollIntoView).toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
+    expect(screen.queryByRole('log', { name: 'Conversation' })).not.toBeInTheDocument()
+    fireEvent.change(textbox, { target: { value: 'Fresh question' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    await waitFor(() => expect(requestBodies).toHaveLength(4))
+    expect(requestBodies[3]).not.toHaveProperty('conversationContext')
+  })
+
+  it('preserves the visible transcript and semantic context while navigating between routes', async () => {
+    const bodies: Record<string, unknown>[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/api/v1/auth/csrf') return jsonResponse({ token: 'csrf-route-context' })
+      if (path === '/api/v1/assistant/queries') {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        return jsonResponse(answer)
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    render(<AssistantPanelRouteHarness />)
+    fireEvent.change(screen.getByLabelText('Your question'), { target: { value: 'What commitments do I have this week?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    expect(await screen.findByText('Open commitments assigned to you: 1.')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Go to customers' }))
+    expect(screen.getByText('Customer area')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Return Home' }))
+    expect(screen.getByRole('log', { name: 'Conversation' })).toHaveTextContent('What commitments do I have this week?')
+    expect(screen.getByRole('log', { name: 'Conversation' })).toHaveTextContent('Send fictional offer')
+
+    fireEvent.change(screen.getByLabelText('Your question'), { target: { value: 'And next week?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    await waitFor(() => expect(bodies).toHaveLength(2))
+    expect(bodies[1].conversationContext).toEqual(answer.conversationContext)
+  })
+
+  it('answers capability discovery locally in Spanish without a CRM request', async () => {
+    window.localStorage.setItem('dictatia.preferredLanguage', 'es-ES')
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Capability discovery must remain local.'))
+    render(<LocalizationProvider><AssistantQueryPanel /></LocalizationProvider>)
+
+    fireEvent.click(screen.getByRole('button', { name: '¿Qué puedo preguntarte?' }))
+
+    expect(await screen.findByText(/Puedo responder preguntas sobre compromisos abiertos/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '¿Qué llamadas ha completado el equipo esta semana?' })).toBeInTheDocument()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('answers English capability discovery locally without an API request', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Capability discovery must remain local.'))
+    render(<AssistantQueryPanel />)
+    fireEvent.change(screen.getByLabelText('Your question'), { target: { value: 'What can I ask?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+
+    expect(await screen.findByText(/I can answer questions about open commitments/)).toBeInTheDocument()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('does not focus the question field on mobile or when another interaction owns focus', () => {
+    const originalWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 })
+    const view = render(<AssistantQueryPanel />)
+    expect(screen.getByLabelText('Your question')).not.toHaveFocus()
+    view.unmount()
+
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 })
+    const focusedButton = document.createElement('button')
+    document.body.append(focusedButton)
+    focusedButton.focus()
+    const focusedView = render(<AssistantQueryPanel />)
+    expect(screen.getByLabelText('Your question')).not.toHaveFocus()
+    focusedView.unmount()
+    focusedButton.remove()
+
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    document.body.append(dialog)
+    const dialogView = render(<AssistantQueryPanel />)
+    expect(screen.getByLabelText('Your question')).not.toHaveFocus()
+    dialogView.unmount()
+    dialog.remove()
+
+    render(<AssistantQueryPanel />)
+    expect(screen.getByLabelText('Your question')).toHaveFocus()
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth })
   })
 
   it('submits a text question with Enter while Shift+Enter does not submit', async () => {

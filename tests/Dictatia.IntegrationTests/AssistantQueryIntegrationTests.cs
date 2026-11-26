@@ -2,6 +2,8 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Dictatia.Api.AIProcessing.Application;
 using Dictatia.Api.Activities.Domain;
 using Dictatia.Api.AssistantQueries.Application;
@@ -22,6 +24,11 @@ namespace Dictatia.IntegrationTests;
 
 public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postgres) : IClassFixture<IdentityPostgresFixture>
 {
+    private static readonly JsonSerializerOptions RequestJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() }
+    };
+
     [Fact]
     public async Task Pending_commitment_query_uses_actor_and_timezone_for_overdue_filter()
     {
@@ -148,6 +155,96 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
     }
 
     [Fact]
+    public async Task Recent_call_follow_up_resolves_customer_ordinal_and_returns_compact_revalidated_context()
+    {
+        await postgres.ResetAsync();
+        var interpreter = new FixedInterpreter(new AssistantQueryInterpretation(
+            AssistantQueryIntent.CUSTOMER_LAST_CALL, AssistantQueryScope.TEAM, CustomerReferenceOrdinal: 2));
+        using var factory = CreateFactory(interpreter);
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var userId = await GetUserIdAsync(client);
+        var firstCustomerId = await SeedCustomerAsync(factory, userId, "First Fictional Customer");
+        var secondCustomerId = await SeedCustomerAsync(factory, userId, "Second Fictional Customer");
+        var now = DateTime.UtcNow;
+        await SeedActivityAsync(factory, firstCustomerId, userId, userId, "First customer call", now.AddDays(-2), now, type: ActivityType.CALL);
+        await SeedActivityAsync(factory, secondCustomerId, userId, userId, "Second customer call", now.AddDays(-1), now, type: ActivityType.CALL);
+        var csrf = await GetCsrfAsync(client);
+        var context = new AssistantQueryConversationContext(AssistantQueryIntent.CUSTOMER_ACTIVITY_GAPS, AssistantQueryScope.TEAM,
+            null, null, null, [new(1, firstCustomerId), new(2, secondCustomerId)]);
+
+        var response = await QueryAsync(client, "When was the last call with the second customer?", csrf, "UTC", conversationContext: context);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = (await response.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal("CUSTOMER_LAST_CALL", result.Intent);
+        Assert.Equal("Second customer call", Assert.Single(result.Items).Title);
+        Assert.Equal(secondCustomerId, result.Items[0].CustomerId);
+        Assert.Equal("CALL", result.ConversationContext!.ActivityType);
+        Assert.Equal(secondCustomerId, Assert.Single(result.ConversationContext.CustomerReferences).CustomerId);
+
+        var staleContext = context with { CustomerReferences = [new(2, Guid.NewGuid())] };
+        var stale = await QueryAsync(client, "When was the last call with the second customer?", csrf, "UTC", conversationContext: staleContext);
+        var staleResult = (await stale.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal(HttpStatusCode.OK, stale.StatusCode);
+        Assert.Equal("CLARIFICATION", staleResult.Status);
+        Assert.Equal("AMBIGUOUS_CUSTOMER", staleResult.ClarificationCode);
+        Assert.Empty(staleResult.Items);
+    }
+
+    [Fact]
+    public async Task Recent_call_query_requires_activity_read_scope()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory(new FixedInterpreter(
+            new AssistantQueryInterpretation(AssistantQueryIntent.RECENT_CALLS, AssistantQueryScope.TEAM)));
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+        var secret = await CreateIntegrationCredentialAsync(admin, "assistant-customer-only-call", "customers.read", "assistant-call-scope-0001");
+        using var integration = factory.CreateClient();
+        integration.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+
+        var denied = await QueryAsync(integration, "What calls did the team make?", csrf: null);
+
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+    }
+
+    [Fact]
+    public async Task Follow_up_can_change_from_visits_to_calls_while_preserving_the_resolved_date_range()
+    {
+        await postgres.ResetAsync();
+        var now = DateTimeOffset.Parse("2026-11-25T12:00:00Z");
+        using var factory = CreateFactory(new FakeAssistantQueryIntentInterpreter(), new FixedTimeProvider(now));
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var userId = await GetUserIdAsync(client);
+        var customerId = await SeedCustomerAsync(factory, userId, "Fictional Follow-up Customer");
+        await SeedActivityAsync(factory, customerId, userId, userId, "This week visit", DateTime.Parse("2026-11-24T10:00:00Z").ToUniversalTime(), now.UtcDateTime);
+        await SeedActivityAsync(factory, customerId, userId, userId, "Last week visit", DateTime.Parse("2026-11-20T10:00:00Z").ToUniversalTime(), now.UtcDateTime);
+        await SeedActivityAsync(factory, customerId, userId, userId, "This week call", DateTime.Parse("2026-11-24T11:00:00Z").ToUniversalTime(), now.UtcDateTime, type: ActivityType.CALL);
+        await SeedActivityAsync(factory, customerId, userId, userId, "Last week call", DateTime.Parse("2026-11-20T11:00:00Z").ToUniversalTime(), now.UtcDateTime, type: ActivityType.CALL);
+        var csrf = await GetCsrfAsync(client);
+
+        var first = await QueryAsync(client, "Show completed visits the team made this week", csrf, "UTC");
+        var firstResult = (await first.Content.ReadFromJsonAsync<QueryResponse>())!;
+        var responseContext = firstResult.ConversationContext!;
+        var semanticContext = new AssistantQueryConversationContext(
+            Enum.Parse<AssistantQueryIntent>(responseContext.Intent), Enum.Parse<AssistantQueryScope>(responseContext.Scope),
+            responseContext.FromDate, responseContext.ToDate,
+            responseContext.ActivityType is null ? null : Enum.Parse<AssistantQueryActivityType>(responseContext.ActivityType),
+            responseContext.CustomerReferences.Select(reference => new AssistantQueryCustomerReference(reference.Ordinal, reference.CustomerId)).ToArray());
+
+        var followUp = await QueryAsync(client, "And calls?", csrf, "UTC", conversationContext: semanticContext);
+
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, followUp.StatusCode);
+        var result = (await followUp.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal("RECENT_CALLS", result.Intent);
+        Assert.Equal(1, result.Total);
+        Assert.Equal("This week call", Assert.Single(result.Items).Title);
+    }
+
+    [Fact]
     public async Task Customer_gaps_are_computed_from_completed_activity_and_named_customer_ambiguity_never_selects_one()
     {
         await postgres.ResetAsync();
@@ -207,6 +304,114 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
         Assert.Equal("Deterministic simulated voice query.", voiceResult.TranscribedQueryText);
         Assert.Equal(before, await CountSharedRecordsAsync(factory));
         Assert.Equal(0, await CountAiJobsAsync(factory));
+    }
+
+    [Fact]
+    public async Task Text_query_accepts_bounded_semantic_context_and_rejects_excessive_references()
+    {
+        await postgres.ResetAsync();
+        var interpreter = new CapturingInterpreter(new AssistantQueryInterpretation(
+            AssistantQueryIntent.PENDING_COMMITMENTS, AssistantQueryScope.TEAM));
+        using var factory = CreateFactory(interpreter);
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var adminId = await GetUserIdAsync(client);
+        await SeedCommitmentAsync(factory, adminId, "Authorized team commitment", new DateOnly(2026, 11, 27), DateTime.UtcNow);
+
+        var conversationContext = new AssistantQueryConversationContext(AssistantQueryIntent.PENDING_COMMITMENTS,
+            AssistantQueryScope.TEAM, new DateOnly(2026, 11, 23), new DateOnly(2026, 11, 29), null, []);
+        var response = await QueryAsync(client, "Show the team's open commitments", csrf, conversationContext: conversationContext);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = (await response.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal(1, result.Total);
+        Assert.Equal("Authorized team commitment", Assert.Single(result.Items).Title);
+        Assert.Equal("Show the team's open commitments", interpreter.CurrentQuestion);
+        Assert.Equal(conversationContext.Intent, interpreter.ConversationContext!.Intent);
+        Assert.Equal(conversationContext.FromDate, interpreter.ConversationContext.FromDate);
+        var callsAfterValidQuery = interpreter.CallCount;
+
+        var excessiveReferences = conversationContext with
+        {
+            CustomerReferences = Enumerable.Range(1, 11).Select(index => new AssistantQueryCustomerReference(index, Guid.NewGuid())).ToArray()
+        };
+        var tooMany = await QueryAsync(client, "Show team commitments", csrf, conversationContext: excessiveReferences);
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, tooMany.StatusCode);
+        Assert.Equal(callsAfterValidQuery, interpreter.CallCount);
+    }
+
+    [Fact]
+    public async Task Follow_up_revalidates_personal_scope_for_the_current_actor_and_integration()
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory(new FakeAssistantQueryIntentInterpreter());
+        using var admin = factory.CreateClient();
+        await BootstrapAsync(admin);
+        var csrf = await GetCsrfAsync(admin);
+        const string personalQuestion = "What are my commitments due this week?";
+
+        var first = await QueryAsync(admin, personalQuestion, csrf);
+        var firstContext = (await first.Content.ReadFromJsonAsync<QueryResponse>())!.ConversationContext!;
+        var conversationContext = ToApplicationContext(firstContext);
+        var followUp = await QueryAsync(admin, "And next week?", csrf, conversationContext: conversationContext);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, followUp.StatusCode);
+        Assert.Equal("PERSONAL", (await followUp.Content.ReadFromJsonAsync<QueryResponse>())!.Scope);
+
+        var secret = await CreateIntegrationCredentialAsync(admin, "assistant-follow-up", "commitments.read", "assistant-follow-up-0001");
+        using var integration = factory.CreateClient();
+        integration.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+        var denied = await QueryAsync(integration, "And next week?", csrf: null, conversationContext: conversationContext);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+
+        var explicitTeam = await QueryAsync(integration, "And the team next week?", csrf: null, conversationContext: conversationContext);
+        Assert.Equal(HttpStatusCode.OK, explicitTeam.StatusCode);
+        Assert.Equal("TEAM", (await explicitTeam.Content.ReadFromJsonAsync<QueryResponse>())!.Scope);
+    }
+
+    [Fact]
+    public async Task Voice_query_forwards_structured_context_and_rejects_excessive_context_before_transcription()
+    {
+        await postgres.ResetAsync();
+        var interpreter = new CapturingInterpreter(new AssistantQueryInterpretation(
+            AssistantQueryIntent.AMBIGUOUS, AssistantQueryScope.TEAM));
+        using var factory = CreateFactory(interpreter);
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var csrf = await GetCsrfAsync(client);
+
+        using (var content = new MultipartFormDataContent())
+        {
+            content.Add(new ByteArrayContent(CreateWaveAudio()), "audio", "voice-query.wav");
+            var conversationContext = new AssistantQueryConversationContext(AssistantQueryIntent.PENDING_COMMITMENTS,
+                AssistantQueryScope.TEAM, new DateOnly(2026, 11, 23), new DateOnly(2026, 11, 29), null, []);
+            var serializedContext = JsonSerializer.Serialize(conversationContext, RequestJsonOptions);
+            Assert.True(serializedContext.Length < 8_192, serializedContext.Length.ToString());
+            content.Add(new StringContent(serializedContext), "conversationContext");
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/assistant/queries/voice") { Content = content };
+            request.Headers.Add("X-CSRF-TOKEN", csrf);
+            using var response = await client.SendAsync(request);
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            Assert.Equal(AssistantQueryIntent.PENDING_COMMITMENTS, interpreter.ConversationContext!.Intent);
+            Assert.Equal(new DateOnly(2026, 11, 29), interpreter.ConversationContext.ToDate);
+        }
+
+        var callsAfterValidVoice = interpreter.CallCount;
+        using (var content = new MultipartFormDataContent())
+        {
+            content.Add(new ByteArrayContent(CreateWaveAudio()), "audio", "voice-query.wav");
+            var excessiveReferences = new AssistantQueryConversationContext(AssistantQueryIntent.CUSTOMER_ACTIVITY_GAPS,
+                AssistantQueryScope.TEAM, null, null, null,
+                Enumerable.Range(1, 11).Select(index => new AssistantQueryCustomerReference(index, Guid.NewGuid())).ToArray());
+            content.Add(new StringContent(JsonSerializer.Serialize(excessiveReferences, RequestJsonOptions)), "conversationContext");
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/assistant/queries/voice") { Content = content };
+            request.Headers.Add("X-CSRF-TOKEN", csrf);
+            using var response = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        }
+        Assert.Equal(callsAfterValidVoice, interpreter.CallCount);
     }
     [Fact]
     public async Task Bearer_query_requires_each_intent_read_scope_and_cookie_query_requires_csrf()
@@ -300,6 +505,9 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
         var audioSchema = voiceSchema.GetProperty("properties").GetProperty("audio");
         Assert.True(audioSchema.TryGetProperty("format", out var audioFormat), audioSchema.GetRawText());
         Assert.Equal("binary", audioFormat.GetString());
+        var voiceContext = voiceSchema.GetProperty("properties").GetProperty("conversationContext");
+        Assert.Equal("string", voiceContext.GetProperty("type").GetString());
+        Assert.Equal(8_192, voiceContext.GetProperty("maxLength").GetInt32());
         Assert.Equal("no-store", voice.GetProperty("responses").GetProperty("200").GetProperty("headers").GetProperty("Cache-Control").GetProperty("schema").GetProperty("enum")[0].GetString());
     }
     private WebApplicationFactory<Program> CreateFactory(IAssistantQueryIntentInterpreter? interpreter = null, TimeProvider? timeProvider = null) =>
@@ -343,15 +551,23 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
     private static async Task<string> GetCsrfAsync(HttpClient client) =>
         (await (await client.GetAsync("/api/v1/auth/csrf")).Content.ReadFromJsonAsync<CsrfToken>())!.Token;
 
-    private static async Task<HttpResponseMessage> QueryAsync(HttpClient client, string text, string? csrf, string? timeZoneId = null)
+    private static async Task<HttpResponseMessage> QueryAsync(HttpClient client, string text, string? csrf, string? timeZoneId = null,
+        AssistantQueryConversationContext? conversationContext = null)
     {
+        var body = new Dictionary<string, object?> { ["queryText"] = text, ["timeZoneId"] = timeZoneId };
+        if (conversationContext is not null) body["conversationContext"] = conversationContext;
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/assistant/queries")
         {
-            Content = JsonContent.Create(new { queryText = text, timeZoneId })
+            Content = JsonContent.Create(body, options: RequestJsonOptions)
         };
         if (csrf is not null) request.Headers.Add("X-CSRF-TOKEN", csrf);
         return await client.SendAsync(request);
     }
+
+    private static AssistantQueryConversationContext ToApplicationContext(ConversationContextResponse response) => new(
+        Enum.Parse<AssistantQueryIntent>(response.Intent), Enum.Parse<AssistantQueryScope>(response.Scope), response.FromDate, response.ToDate,
+        response.ActivityType is null ? null : Enum.Parse<AssistantQueryActivityType>(response.ActivityType),
+        response.CustomerReferences.Select(reference => new AssistantQueryCustomerReference(reference.Ordinal, reference.CustomerId)).ToArray());
 
     private static async Task<Guid> SeedCustomerAsync(WebApplicationFactory<Program> factory, Guid userId, string legalName)
     {
@@ -376,9 +592,9 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
 
     private static async Task SeedActivityAsync(WebApplicationFactory<Program> factory, Guid customerId,
         Guid responsibleUserId, Guid creatorUserId, string title, DateTime startsAtUtc, DateTime nowUtc,
-        ActivityStatus status = ActivityStatus.COMPLETED)
+        ActivityStatus status = ActivityStatus.COMPLETED, ActivityType type = ActivityType.VISIT)
     {
-        var activity = new Activity(customerId, title, ActivityType.VISIT, status,
+        var activity = new Activity(customerId, title, type, status,
             DateTime.SpecifyKind(startsAtUtc, DateTimeKind.Utc), null, null, null, null,
             responsibleUserId, DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc), creatorUserId, null);
         await using var scope = factory.Services.CreateAsyncScope();
@@ -461,6 +677,31 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
             return Task.FromResult(result);
         }
     }
+    private sealed class CapturingInterpreter(AssistantQueryInterpretation result) : IAssistantQueryIntentInterpreter
+    {
+        public string? CurrentQuestion { get; private set; }
+        public AssistantQueryConversationContext? ConversationContext { get; private set; }
+        public int CallCount { get; private set; }
+
+        public Task<AssistantQueryInterpretation> InterpretAsync(string queryText, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CurrentQuestion = queryText;
+            ConversationContext = null;
+            CallCount++;
+            return Task.FromResult(result);
+        }
+
+        public Task<AssistantQueryInterpretation> InterpretAsync(string queryText, AssistantQueryConversationContext? conversationContext,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CurrentQuestion = queryText;
+            ConversationContext = conversationContext;
+            CallCount++;
+            return Task.FromResult(result);
+        }
+    }
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
@@ -478,7 +719,11 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
     private sealed record CsrfToken(string Token);
     private sealed record CredentialSecret(string Secret);
     private sealed record QueryResponse(string Status, string Intent, string? Scope, string AnswerText, DateTime AsOfUtc,
-        QueryItem[] Items, int Total, bool HasMore, string? ClarificationCode, string? TranscribedQueryText);
+        QueryItem[] Items, int Total, bool HasMore, string? ClarificationCode, string? TranscribedQueryText,
+        ConversationContextResponse? ConversationContext);
     private sealed record QueryItem(string RecordType, Guid RecordId, string Title, string? Detail,
-        DateOnly? DueDate, DateTime? StartsAtUtc, string? Status, string Href);
+        DateOnly? DueDate, DateTime? StartsAtUtc, string? Status, string Href, Guid? CustomerId);
+    private sealed record ConversationContextResponse(string Intent, string Scope, DateOnly? FromDate, DateOnly? ToDate,
+        string? ActivityType, CustomerReferenceResponse[] CustomerReferences);
+    private sealed record CustomerReferenceResponse(int Ordinal, Guid CustomerId);
 }
