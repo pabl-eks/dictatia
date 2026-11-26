@@ -212,12 +212,21 @@ The initial `demo-v1` implementation checks on 2026-11-22 passed 283 unit, 259 P
 - Frontend tests: **280 passed**; `npm run lint` and `npm run build` passed. The main Vite bundle remains above the 500 kB advisory threshold (733.17 kB in Home, 728.89 kB in Login).
 - Login/App focused tests: **112 passed**; Login worktree TypeScript lint and production build passed.
 - Redocly OpenAPI lint passed with two pre-existing warnings in `CommitmentMergePatch` `allOf` schemas. Runtime OpenAPI tests confirm the voice context is one JSON text form field.
-- `dotnet list ... package --vulnerable --include-transitive`: no vulnerable NuGet packages. `npm audit --audit-level=high`: no high/critical vulnerabilities; one moderate Vite 6.4.4 advisory remains with an available dependency fix, outside this implementation's scope.
+- `dotnet list ... package --vulnerable --include-transitive`: no vulnerable NuGet packages. `npm audit --audit-level=high`: no high/critical vulnerabilities; one moderate Vite 6.4.4 advisory remains, and the current audit reports no fix available. Dependency updates are outside this implementation's scope.
 - Credential-pattern scan found no matches in tracked files. Compose configuration validation passed; an isolated Compose project built and passed API readiness plus frontend HTTP 200 checks, then its own containers, network and volumes were removed.
-- Root worktree `git diff --check` passed. Its `.gitignore` and `InvitationIntegrationTests.cs` changes remain unstaged and separate. The Invitation test determinism change replaces a timing delay with an explicit second-delivery-start signal; its focused integration suite passed **25/25**. This is an independent test reliability improvement and remains uncommitted for later review.
+- The Invitation test determinism change replaces a timing delay with an explicit second-delivery-start signal; its focused integration suite passed **25/25**. It was independently committed as `3d17b99` and cherry-picked into the integration branch. The local `.gitignore` addition remains unstaged; a verified backup is retained in `stash@{0}`. The commercial PowerPoint remains ignored and untracked at `presentations/Dictatia-presentacion-comercial-ES.pptx` and is not included in any commit.
 
 ### Integration state and remaining review
 
-- Both Home and Login worktrees are based on `ac79d08`, one commit behind `origin/main` after PR #28. PR #27 rate-limit hardening and PR #28 localization/AI retry corrections are already merged in `origin/main`.
-- No branch, worktree, merge, rebase, commit or push was created. The future integration must start from updated `origin/main`, apply Home first and then Login, reconcile `App.tsx`/`localization.tsx`, and run one integrated functional validation.
-- MVP-015.3 remains PLANNED. The moderate Vite audit advisory and large-bundle warning remain visible risks; no dependency upgrade or bundle-splitting change was added.
+- PR #27 rate-limit hardening and PR #28 localization/AI retry corrections are included in the `origin/main` base at `526bcdc`. The local `integration/mvp-015-final-validation` branch starts from that commit and contains the Home, Login and Invitation test commits in that order. Home/Login feature branches and worktrees remain intact; no push or pull request was created.
+- The Home/Login `App.tsx` and localization changes now coexist with PR #28 behavior. The authenticated session-scoped assistant context survives route navigation and clears with session/user changes; both English and Spanish catalogs retain the assistant and Login Experience copy. The app retains the existing auth callbacks, Private Notes flow and Visit/Call queries.
+- MVP-015.3 remains PLANNED and has not started. Its review items are: the moderate Vite 6.4.4 advisory (npm audit currently reports no fix available), the frontend main bundle exceeding 500 kB (739.34 kB in the integrated build), and two Redocly `CommitmentMergePatch` `allOf` warnings for `category` and `status`. No dependency upgrade or bundle optimization was made.
+
+### Integrated validation (2026-11-26)
+
+- Release build: passed with 0 warnings and 0 errors. `.NET` format verification passed.
+- VSTest TRX: 311/311 unit tests, 273/273 PostgreSQL/Testcontainers integration tests and 24/24 contract tests passed. The integration TRX is `tests/Dictatia.IntegrationTests/TestResults/integration-postgres.trx`; unit and contract TRX files are under their respective `TestResults` directories.
+- Frontend: 290/290 tests across 23 files, lint and production build passed. Vite reports the 739.34 kB main chunk advisory.
+- OpenAPI: Redocly validation passed with the two `CommitmentMergePatch` warnings listed above. NuGet audit found no vulnerable API dependencies. npm audit found no high/critical vulnerabilities and one moderate Vite 6.4.4 advisory with no fix available.
+- The CI-pattern credential scan and isolated Compose configuration validation passed. The full stack built; API readiness and frontend returned HTTP 200. Only the test project's containers, network and volumes were removed afterward.
+- Manual functional validation remains pending; the implementation has not been declared functionally accepted.
