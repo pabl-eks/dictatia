@@ -155,7 +155,8 @@ public sealed class ActivityQueryService(
         DateTime toUtc,
         Guid? responsibleUserId,
         ActivityType? type,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? customerId = null)
     {
         if (fromUtc > toUtc) return Task.FromResult(0);
         var query = db.Activities.AsNoTracking()
@@ -163,6 +164,7 @@ public sealed class ActivityQueryService(
                 activity.StartsAtUtc >= fromUtc && activity.StartsAtUtc <= toUtc);
         if (type is { } activityType) query = query.Where(activity => activity.Type == activityType);
         if (responsibleUserId is { } ownerId) query = query.Where(activity => activity.ResponsibleUserId == ownerId);
+        if (customerId is { } targetCustomerId) query = query.Where(activity => activity.CustomerId == targetCustomerId);
         return query.CountAsync(cancellationToken);
     }
 

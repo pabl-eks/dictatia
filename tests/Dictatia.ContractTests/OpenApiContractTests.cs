@@ -1016,11 +1016,16 @@ public sealed class OpenApiContractTests
         var semanticContextReference = Assert.IsType<YamlMappingNode>(Sequence(semanticContext, "allOf").Children.Single());
         Assert.Equal("#/components/schemas/AssistantQueryConversationContext", Scalar(semanticContextReference, "$ref"));
         var semanticContextSchema = Mapping(schemas, "AssistantQueryConversationContext");
-        var customerReferences = Mapping(Mapping(semanticContextSchema, "properties"), "customerReferences");
+        var contextProperties = Mapping(semanticContextSchema, "properties");
+        foreach (var property in new[] { "overdueOnly", "customerFilterId", "rangeKind", "rangeDirection", "rangeUnit", "rangeAmount" })
+            Assert.Contains(contextProperties.Children.Keys, key => key.ToString() == property);
+        var customerReferences = Mapping(contextProperties, "customerReferences");
         Assert.Equal("10", Scalar(customerReferences, "maxItems"));
         Assert.Equal("#/components/schemas/AssistantQueryCustomerReference", Scalar(Mapping(customerReferences, "items"), "$ref"));
         var response = Mapping(schemas, "AssistantQueryResponse");
         Assert.Equal(2, Sequence(Mapping(Mapping(response, "properties"), "conversationContext"), "oneOf").Children.Count);
+        Assert.Equal(2, Sequence(Mapping(Mapping(response, "properties"), "appliedPeriod"), "oneOf").Children.Count);
+        Assert.Contains("CAPABILITY_DISCOVERY", Sequence(Mapping(Mapping(response, "properties"), "intent"), "enum").Children.Select(node => node.ToString()));
         Assert.Contains("UPCOMING_ACTIVITIES", Sequence(Mapping(Mapping(response, "properties"), "intent"), "enum").Children.Select(node => node.ToString()));
         Assert.Contains("RECENT_CALLS", Sequence(Mapping(Mapping(response, "properties"), "intent"), "enum").Children.Select(node => node.ToString()));
         Assert.Contains("CUSTOMER_LAST_CALL", Sequence(Mapping(Mapping(response, "properties"), "intent"), "enum").Children.Select(node => node.ToString()));
@@ -1042,6 +1047,14 @@ public sealed class OpenApiContractTests
         var voiceSemanticContext = Mapping(voiceProperties, "conversationContext");
         Assert.Equal("string", Scalar(voiceSemanticContext, "type"));
         Assert.Equal("application/json", Scalar(voiceSemanticContext, "contentMediaType"));
+        var voiceResponses = Mapping(voice, "responses");
+        foreach (var status in new[] { "422", "502", "503", "504" }) AssertNoStoreHeader(voice, status);
+        var transcriptError = Mapping(Mapping(Mapping(Mapping(voiceResponses, "502"), "content"), "application/problem+json"), "schema");
+        Assert.Equal("#/components/schemas/ProblemDetails", Scalar(transcriptError, "$ref"));
+        var problemDetails = Mapping(schemas, "ProblemDetails");
+        var problemTranscript = Mapping(Mapping(problemDetails, "properties"), "transcribedQueryText");
+        Assert.Equal("2000", Scalar(problemTranscript, "maxLength"));
+        Assert.Contains("never stored or logged", Scalar(problemTranscript, "description") ?? string.Empty, StringComparison.OrdinalIgnoreCase);
         var voiceContent = Mapping(Mapping(Mapping(voice, "responses"), "200"), "content");
         var voiceResponse = Mapping(Mapping(voiceContent, "application/json"), "schema");
         Assert.Equal("#/components/schemas/AssistantQueryResponse", Scalar(voiceResponse, "$ref"));

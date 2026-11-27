@@ -8,6 +8,39 @@ public sealed class FakeAssistantQueryIntentInterpreter : IAssistantQueryIntentI
 {
     private static readonly Regex NumberOfDays = new(@"\b(?<days>\d{1,4})\s*(?:days?|dias?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex FollowUp = new(@"^[\p{P}\s]*(?:and|what about|how about|y|que hay de|y que|tambien|also|those|them|that|it|eso|esa|ese|ellos|ellas)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly IReadOnlyDictionary<string, int> NumberWords = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["one"] = 1,
+        ["two"] = 2,
+        ["three"] = 3,
+        ["four"] = 4,
+        ["five"] = 5,
+        ["six"] = 6,
+        ["seven"] = 7,
+        ["eight"] = 8,
+        ["nine"] = 9,
+        ["ten"] = 10,
+        ["eleven"] = 11,
+        ["twelve"] = 12,
+        ["quince"] = 15,
+        ["veinte"] = 20,
+        ["treinta"] = 30,
+        ["sesenta"] = 60,
+        ["noventa"] = 90,
+        ["uno"] = 1,
+        ["una"] = 1,
+        ["dos"] = 2,
+        ["tres"] = 3,
+        ["cuatro"] = 4,
+        ["cinco"] = 5,
+        ["seis"] = 6,
+        ["siete"] = 7,
+        ["ocho"] = 8,
+        ["nueve"] = 9,
+        ["diez"] = 10,
+        ["once"] = 11,
+        ["doce"] = 12
+    };
 
     public Task<AssistantQueryInterpretation> InterpretAsync(string queryText, CancellationToken cancellationToken)
         => InterpretCoreAsync(queryText, null, cancellationToken);
@@ -21,7 +54,8 @@ public sealed class FakeAssistantQueryIntentInterpreter : IAssistantQueryIntentI
         cancellationToken.ThrowIfCancellationRequested();
         var text = queryText.Trim();
         var current = Normalize(text);
-        var isFollowUp = conversationContext is not null && FollowUp.IsMatch(current);
+        var isFollowUp = conversationContext is not null && (FollowUp.IsMatch(current) || ContainsAny(current,
+            "include team", "include the team", "solo los vencidos", "only overdue", "amplia la busqueda", "expand the search", "increase the search", "increase the searching period", "reduce la busqueda"));
         var currentPersonal = Regex.IsMatch(current, @"\b(my|mine|i|me|mis|mias|mios|tengo|asignados\s+a\s+mi)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         var currentTeam = Regex.IsMatch(current, @"\b(team|our|we|us|equipo|nuestro|nuestra|tenemos)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         var priorPersonal = isFollowUp && conversationContext?.Scope == AssistantQueryScope.PERSONAL;
@@ -29,11 +63,13 @@ public sealed class FakeAssistantQueryIntentInterpreter : IAssistantQueryIntentI
         var days = int.TryParse(NumberOfDays.Match(current).Groups["days"].Value, out var parsedDays) ? parsedDays : (int?)null;
         var hasTemporalCue = AssistantQueryDateRangeResolver.HasTemporalCue(current);
         var pastPeriod = ContainsAny(current, "last ", "past ", "previous ", "ultimos ", "ultimas ", "hace ", "ayer", "yesterday", "semana pasada", "mes pasado", "trimestre pasado", "ano pasado");
-        var calls = ContainsAny(current, "call", "calls", "phone", "llamada", "llamadas");
-        var visits = ContainsAny(current, "visit", "visits", "visita", "visitas");
+        var calls = Regex.IsMatch(current, @"\b(?:calls?|phone|llamadas?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var visits = Regex.IsMatch(current, @"\b(?:visits?|visitas?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         AssistantQueryIntent intent;
-        if (ContainsAny(current, "create", "record", "add", "log", "crear", "grabar", "registrar", "anadir", "anotar", "guarda"))
+        if (ContainsAny(current, "what can i ask", "what can i do", "what can you do", "how can you help", "que puedes hacer", "que puedo hacer", "que puedo pregunt", "que puedo consultar", "para que sirves"))
+            intent = AssistantQueryIntent.CAPABILITY_DISCOVERY;
+        else if (ContainsAny(current, "create", "record", "add", "log", "crear", "grabar", "registrar", "anadir", "anotar", "guarda"))
             intent = AssistantQueryIntent.RECORD_INSTRUCTION;
         else if (ContainsAny(current, "commitment", "commitments", "task", "tasks", "compromiso", "compromisos", "tarea", "tareas") &&
                  (ContainsAny(current, "pending", "open", "overdue", "pendiente", "pendientes", "vencid", "abierto", "abiertos", "due", "vence") || currentPersonal || hasTemporalCue))
@@ -81,7 +117,130 @@ public sealed class FakeAssistantQueryIntentInterpreter : IAssistantQueryIntentI
             }
         }
 
-        return Task.FromResult(new AssistantQueryInterpretation(intent, scope, days, customerName, overdueOnly, activityType, referenceOrdinal));
+        var temporal = ParseTemporal(current, text, conversationContext, isFollowUp);
+        var scopeAction = isFollowUp && !currentPersonal && !currentTeam
+            ? AssistantQueryScopeAction.PRESERVE : AssistantQueryScopeAction.SET;
+        if (isFollowUp && !currentPersonal && !currentTeam && conversationContext is not null)
+            scope = conversationContext.Scope;
+        var overdueAction = overdueOnly ? AssistantQueryOverdueAction.SET
+            : isFollowUp ? AssistantQueryOverdueAction.PRESERVE : AssistantQueryOverdueAction.SET;
+        var activityAction = calls || visits ? AssistantQueryActivityAction.SET
+            : isFollowUp ? AssistantQueryActivityAction.PRESERVE : AssistantQueryActivityAction.SET;
+        var customerFilterAction = AssistantQueryCustomerFilterAction.NONE;
+        var filterName = ExtractCustomerFilterName(text);
+        if (filterName is not null && AssistantQueryDateRangeResolver.HasTemporalCue(Normalize(filterName)))
+            filterName = null;
+        if (filterName is not null)
+        {
+            customerFilterAction = AssistantQueryCustomerFilterAction.SET_NAME;
+            customerName = filterName;
+        }
+        else if (isFollowUp && conversationContext?.CustomerFilterId is not null)
+            customerFilterAction = AssistantQueryCustomerFilterAction.PRESERVE;
+        else if (ContainsAny(current, "without customer", "all customers", "todos los clientes"))
+            customerFilterAction = AssistantQueryCustomerFilterAction.CLEAR;
+
+        return Task.FromResult(new AssistantQueryInterpretation(intent, scope, days, customerName, overdueOnly, activityType, referenceOrdinal,
+            Continuity: isFollowUp ? AssistantQueryContinuity.REFINEMENT : AssistantQueryContinuity.NEW_QUERY,
+            ScopeAction: scopeAction, OverdueAction: overdueAction, ActivityAction: activityAction,
+            CustomerFilterAction: customerFilterAction, Temporal: temporal));
+    }
+
+    private static AssistantQueryTemporalIntent ParseTemporal(string normalized, string original,
+        AssistantQueryConversationContext? context, bool isFollowUp)
+    {
+        var number = @"(?<count>\d{1,4}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|quince|veinte|treinta|sesenta|noventa|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)";
+        var unitPattern = @"(?<unit>days?|weeks?|months?|quarters?|years?|dias?|semanas?|mes(?:es)?|trimestres?|anos?)";
+        var modification = Regex.Match(normalized, $@"\b(?<operation>expand|increase|amplia|amplie|aumenta|shrink|reduce|limita|narrow|shift|move|desplaza|mueve)\b.*?{number}\s+{unitPattern}\b", RegexOptions.CultureInvariant);
+        if (modification.Success && context is not null && TryNumber(modification.Groups["count"].Value, out var modifiedAmount) && TryUnit(modification.Groups["unit"].Value, out var modifiedUnit))
+        {
+            var operationText = modification.Groups["operation"].Value;
+            var operation = ContainsAny(operationText, "expand", "increase", "amplia", "amplie", "aumenta")
+                ? AssistantQueryTemporalOperation.EXPAND
+                : ContainsAny(operationText, "shrink", "reduce", "limita", "narrow")
+                    ? AssistantQueryTemporalOperation.SHRINK : AssistantQueryTemporalOperation.SHIFT;
+            var direction = ContainsAny(normalized, "back", "backward", "ago", "hacia atras")
+                ? AssistantQueryTemporalDirection.PAST
+                : context.RangeDirection == AssistantQueryTemporalDirection.PAST
+                    ? AssistantQueryTemporalDirection.PAST : AssistantQueryTemporalDirection.FUTURE;
+            return new(AssistantQueryTemporalKind.MODIFY_PREVIOUS, direction, modifiedUnit, modifiedAmount,
+                Operation: operation, Edge: operation == AssistantQueryTemporalOperation.SHIFT ? AssistantQueryTemporalEdge.BOTH : null);
+        }
+
+        var rolling = Regex.Match(normalized, $@"\b(?<direction>last|past|previous|next|upcoming|ultimos?|ultimas?|proximos?|proximas?|siguientes?)\s+{number}\s+{unitPattern}\b", RegexOptions.CultureInvariant);
+        if (rolling.Success && TryNumber(rolling.Groups["count"].Value, out var amount) && TryUnit(rolling.Groups["unit"].Value, out var unit))
+        {
+            var direction = ContainsAny(rolling.Groups["direction"].Value, "next", "upcoming", "proxim")
+                ? AssistantQueryTemporalDirection.FUTURE : AssistantQueryTemporalDirection.PAST;
+            return new(AssistantQueryTemporalKind.ROLLING_WINDOW, direction, unit, amount);
+        }
+
+        var calendar = Regex.Match(normalized,
+            @"\b(?<direction>this|current|next|last|previous|esta|este|actual|proxima|proximo|siguiente|pasada|pasado|anterior)\s+(?<unit>week|semana|month|mes|quarter|trimestre|year|ano)\b|\b(?<unit2>week|semana|month|mes|quarter|trimestre|year|ano)\s+(?<direction2>que viene|pasado|pasada|anterior|siguiente)\b",
+            RegexOptions.CultureInvariant);
+        if (calendar.Success)
+        {
+            var unitText = calendar.Groups["unit"].Success ? calendar.Groups["unit"].Value : calendar.Groups["unit2"].Value;
+            var directionText = calendar.Groups["direction"].Success ? calendar.Groups["direction"].Value : calendar.Groups["direction2"].Value;
+            if (TryUnit(unitText, out var calendarUnit))
+            {
+                var direction = ContainsAny(directionText, "next", "proxim", "siguiente", "que viene") ? AssistantQueryTemporalDirection.NEXT
+                    : ContainsAny(directionText, "last", "previous", "pasad", "anterior") ? AssistantQueryTemporalDirection.PREVIOUS
+                    : AssistantQueryTemporalDirection.CURRENT;
+                return new(AssistantQueryTemporalKind.CALENDAR_PERIOD, direction, calendarUnit, 1);
+            }
+        }
+
+        var explicitDates = Regex.Matches(original, @"\b\d{4}-\d{2}-\d{2}\b").Select(match =>
+            DateOnly.TryParseExact(match.Value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? date : (DateOnly?)null)
+            .Where(date => date is not null).Select(date => date!.Value).Take(2).ToArray();
+        if (explicitDates.Length > 0)
+            return new(AssistantQueryTemporalKind.ABSOLUTE_RANGE, FromDate: explicitDates[0], ToDate: explicitDates.Length > 1 ? explicitDates[1] : explicitDates[0]);
+
+        var relative = Regex.Match(normalized, $@"\b(?:in|within|en|dentro de|hace)\s+{number}\s+{unitPattern}\b", RegexOptions.CultureInvariant);
+        var isAgo = false;
+        if (!relative.Success)
+        {
+            relative = Regex.Match(normalized, $@"\b{number}\s+{unitPattern}\s+ago\b", RegexOptions.CultureInvariant);
+            isAgo = relative.Success;
+        }
+        if (relative.Success && TryNumber(relative.Groups["count"].Value, out var pointAmount) &&
+            TryUnit(relative.Groups["unit"].Value, out var pointUnit))
+        {
+            var past = isAgo || ContainsAny(relative.Value, "hace");
+            return new(AssistantQueryTemporalKind.RELATIVE_POINT, past ? AssistantQueryTemporalDirection.PAST : AssistantQueryTemporalDirection.FUTURE, pointUnit, pointAmount);
+        }
+        return new(AssistantQueryTemporalKind.NONE);
+    }
+
+    private static string? ExtractCustomerFilterName(string original)
+    {
+        var match = Regex.Match(original,
+            @"\b(?:de|for|of|para)\s+(?<name>[\p{L}\p{N}][\p{L}\p{N} .&'-]{0,98}?)(?=\s+(?:this|next|last|past|upcoming|esta|este|proxima|proximo|pasada|pasado|siguiente)\s+(?:week|semana|month|mes|quarter|trimestre|year|ano)\b|[?.!]*$)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (!match.Success) return null;
+        var offset = match.Groups["name"].Index;
+        var value = original[offset..].Trim().TrimEnd('?', '.', '!', ' ');
+        return value.Length is > 0 and <= 100 ? value : null;
+    }
+
+    private static bool TryNumber(string value, out int number) =>
+        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out number) ||
+        NumberWords.TryGetValue(value, out number);
+
+    private static bool TryUnit(string value, out AssistantQueryTemporalUnit unit)
+    {
+        var parsed = Normalize(value) switch
+        {
+            "day" or "days" or "dia" or "dias" => (AssistantQueryTemporalUnit?)AssistantQueryTemporalUnit.DAY,
+            "week" or "weeks" or "semana" or "semanas" => AssistantQueryTemporalUnit.WEEK,
+            "month" or "months" or "mes" or "meses" => AssistantQueryTemporalUnit.MONTH,
+            "quarter" or "quarters" or "trimestre" or "trimestres" => AssistantQueryTemporalUnit.QUARTER,
+            "year" or "years" or "ano" or "anos" => AssistantQueryTemporalUnit.YEAR,
+            _ => null
+        };
+        unit = parsed ?? default;
+        return parsed is not null;
     }
 
     private static int? ParseOrdinal(string value)

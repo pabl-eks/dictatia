@@ -370,7 +370,7 @@ describe('App', () => {
 
     render(<App />)
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Member' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByRole('navigation').length).toBeGreaterThan(0))
     expect(screen.getByRole('button', { name: 'Change password' }).parentElement).toHaveClass('session-actions')
     await screen.getByRole('button', { name: 'Change password' }).click()
     fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'Password123!' } })
@@ -390,7 +390,7 @@ describe('App', () => {
 
     render(<App />)
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Member' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByRole('navigation').length).toBeGreaterThan(0))
     await screen.getByRole('button', { name: 'Change password' }).click()
     fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'Password123!' } })
     fireEvent.change(screen.getByLabelText('New password'), { target: { value: 'NewPassword123!' } })
@@ -418,7 +418,7 @@ describe('App', () => {
     fireEvent.change(password, { target: { value: 'Password123!' } })
     fireEvent.keyDown(password, { key: 'Enter', code: 'Enter' })
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Member' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByRole('navigation').length).toBeGreaterThan(0))
     expect(fetchMock.mock.calls.some(([input]) => input === '/api/v1/auth/login')).toBe(true)
   })
 
@@ -543,7 +543,7 @@ describe('App', () => {
     })
 
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Member' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByRole('navigation').length).toBeGreaterThan(0))
     await screen.getByRole('button', { name: 'Customers' }).click()
     await waitFor(() => expect(screen.getByRole('button', { name: /Acme Services/ })).toBeInTheDocument())
     expect(fetchMock.mock.calls.some(([input]) => String(input).startsWith('/api/v1/customers?'))).toBe(true)
@@ -557,6 +557,39 @@ describe('App', () => {
     await openCustomerEditor()
     expect(screen.getByRole('button', { name: 'Save customer' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Delete customer' })).not.toBeInTheDocument()
+  })
+
+  it('localizes customer saving and hides ETag implementation notes', async () => {
+    const customerId = '00000000-0000-0000-0000-000000000020'
+    const customer = {
+      id: customerId, legalName: 'Acme Services', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES',
+      email: null, phone: null, website: null, notes: null, isActive: true, addresses: [],
+    }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
+      if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
+      if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER', preferredLanguage: 'es-ES' }), { status: 200 })
+      if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
+      if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ ...customer, updatedAtUtc: '2026-01-01T00:00:00Z' }], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+      if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
+      if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"customer-etag"' } })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    render(<App />)
+    await screen.findByRole('button', { name: 'Clientes' })
+    fireEvent.click(screen.getByRole('button', { name: 'Clientes' }))
+    await screen.findByRole('button', { name: /Acme Services/ })
+    fireEvent.click(screen.getByRole('button', { name: /Acme Services/ }))
+    await screen.findByRole('button', { name: 'Editar cliente' })
+    fireEvent.click(screen.getByRole('button', { name: 'Editar cliente' }))
+
+    expect(await screen.findByRole('button', { name: 'Guardar cliente' })).toBeInTheDocument()
+    expect(screen.queryByText(/ETag/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Te damos la bienvenida|Has iniciado sesión/i)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: /Direcciones/ }))
+    expect(screen.queryByText(/ETag/i)).not.toBeInTheDocument()
   })
 
   it('opens the customer Commitments tab with a server-side customer filter', async () => {
@@ -1369,7 +1402,7 @@ describe('App', () => {
 
     render(<App />)
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Admin' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getAllByRole('navigation').length).toBeGreaterThan(0));
     (await screen.findByRole('button', { name: 'Revoke invitation' })).click()
 
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke invitation' })).not.toBeInTheDocument())
@@ -1395,7 +1428,7 @@ describe('App', () => {
 
     render(<App />)
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Admin' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByRole('navigation').length).toBeGreaterThan(0))
     const resendButton = await screen.findByRole('button', { name: 'Resend invitation email' })
     expect(resendButton).toBeInTheDocument()
     await resendButton.click()
@@ -1419,7 +1452,7 @@ describe('App', () => {
 
     render(<App />)
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Admin' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByRole('navigation').length).toBeGreaterThan(0))
     await waitFor(() => expect(screen.getByRole('note')).toHaveTextContent('resending may produce a duplicate email'))
     expect(screen.getByRole('button', { name: 'Resend invitation email' })).toBeInTheDocument()
   })
@@ -1444,7 +1477,7 @@ describe('App', () => {
 
     render(<App />)
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Admin' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByRole('navigation').length).toBeGreaterThan(0))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Invitations' })).toBeInTheDocument())
     const emailInput = screen.getByLabelText('Invite email')
     fireEvent.change(emailInput, { target: { value: 'member@example.com' } })
@@ -1472,7 +1505,7 @@ describe('App', () => {
 
     render(<App />)
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Admin' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByRole('navigation').length).toBeGreaterThan(0))
     const action = await screen.findByRole('button', { name: 'Deactivate' })
     expect(action).toHaveClass('admin-list-action')
     expect(action.closest('li')).toHaveClass('admin-list-item')
@@ -1642,7 +1675,7 @@ describe('App', () => {
     })
 
     render(<App />)
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Member' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByRole('navigation').length).toBeGreaterThan(0))
     const sessionIcons = [['Change password', 'key-round'], ['Sign out', 'log-out']] as const
     for (const [label, icon] of sessionIcons) {
       const button = screen.getByRole('button', { name: label })
@@ -1667,7 +1700,7 @@ describe('App', () => {
     await screen.getByRole('button', { name: 'Change password' }).click()
     expect(screen.getByRole('heading', { name: 'Change your password' })).toBeInTheDocument()
     await screen.getByRole('button', { name: 'Back' }).click()
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Welcome, Member' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByRole('navigation').length).toBeGreaterThan(0))
     await screen.getByRole('button', { name: 'Sign out' }).click()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in to Dictatia' })).toBeInTheDocument())
     expect(fetchMock.mock.calls.some(([input, init]) => String(input) === '/api/v1/auth/logout' && init?.method === 'POST')).toBe(true)

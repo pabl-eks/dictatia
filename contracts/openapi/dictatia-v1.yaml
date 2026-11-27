@@ -2889,8 +2889,13 @@ paths:
         team scope only. Responses are private to the authenticated caller and
         are never cached. OpenAI is used only when explicitly configured; Fake
         remains the development default. A small structured conversationContext
-        may be supplied as one JSON form field. Context is not stored and never replaces per-request validation,
-        authorization or CRM access.
+        may be supplied as one JSON form field. The browser submits one voice
+        operation; transcription is not exposed as a separate request. Context
+        is not stored and never replaces per-request validation, authorization
+        or CRM access. If a failure occurs after a transcript is available, the
+        bounded transcript may be returned only to the authenticated caller in
+        the non-cacheable Problem Details response so the client can preserve
+        the user's turn; it is never logged or stored.
       security:
         - cookieAuth: []
         - bearerAuth: []
@@ -2925,23 +2930,47 @@ paths:
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
-          $ref: '#/components/responses/ValidationProblem'
+          description: Validation failed. If voice transcription succeeded before a later validation failure, the bounded transcript may be included in Problem Details for the authenticated caller only; the response is not cacheable.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '429':
           $ref: '#/components/responses/RateLimited'
         '502':
-          description: The transcription or configured intent interpreter failed. No CRM data was changed.
+          description: The transcription or configured intent interpreter failed. No CRM data was changed. If transcription succeeded, the authenticated caller may receive the bounded transient transcript as `transcribedQueryText`.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '503':
-          description: No transcription or query intent interpreter is available.
+          description: No transcription or query intent interpreter is available. If transcription succeeded, the authenticated caller may receive the bounded transient transcript as `transcribedQueryText`.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '504':
-          description: Transcription or intent interpretation exceeded its bounded timeout. No CRM data was changed.
+          description: Transcription or intent interpretation exceeded its bounded timeout. No CRM data was changed. If transcription succeeded, the authenticated caller may receive the bounded transient transcript as `transcribedQueryText`.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
           content:
             application/problem+json:
               schema:
@@ -5153,7 +5182,7 @@ components:
           enum: [ANSWER, CLARIFICATION, PROPOSAL_REQUIRED]
         intent:
           type: string
-          enum: [PENDING_COMMITMENTS, RECENT_VISITS, RECENT_CALLS, UPCOMING_ACTIVITIES, CUSTOMER_LAST_VISIT, CUSTOMER_LAST_CALL, CUSTOMER_ACTIVITY_GAPS, RECORD_INSTRUCTION, UNSUPPORTED]
+          enum: [CAPABILITY_DISCOVERY, PENDING_COMMITMENTS, RECENT_VISITS, RECENT_CALLS, UPCOMING_ACTIVITIES, CUSTOMER_LAST_VISIT, CUSTOMER_LAST_CALL, CUSTOMER_ACTIVITY_GAPS, RECORD_INSTRUCTION, UNSUPPORTED]
         scope:
           type: [string, 'null']
           enum: [PERSONAL, TEAM, null]
@@ -5181,6 +5210,11 @@ components:
           type: [string, 'null']
           maxLength: 2000
           description: Transient transcript returned only to the caller of the voice operation; it is not stored.
+        appliedPeriod:
+          oneOf:
+            - $ref: '#/components/schemas/AssistantQueryAppliedPeriod'
+            - type: 'null'
+          description: Validated date period actually applied by the backend. Used to produce a localized summary; null when the query has no date filter.
         conversationContext:
           oneOf:
             - $ref: '#/components/schemas/AssistantQueryConversationContext'
@@ -5206,12 +5240,58 @@ components:
         activityType:
           type: [string, 'null']
           enum: [VISIT, CALL, null]
+        overdueOnly:
+          type: boolean
+          description: Whether the previous pending-commitment query was limited to overdue items.
+        customerFilterId:
+          type: [string, 'null']
+          format: uuid
+          description: Optional Customer filter resolved by the server. The identifier is untrusted and revalidated against the current workspace and permissions on each request; it is never sent to the intent provider.
+        rangeKind:
+          type: string
+          enum: [NONE, CALENDAR_PERIOD, ROLLING_WINDOW, ABSOLUTE_RANGE, RELATIVE_POINT, MODIFIED_RANGE]
+          description: Semantic form of the last validated date range, used only to interpret follow-up modifications.
+        rangeDirection:
+          type: [string, 'null']
+          enum: [CURRENT, PAST, FUTURE, null]
+          description: Direction of the last validated date range when applicable.
+        rangeUnit:
+          type: [string, 'null']
+          enum: [DAY, WEEK, MONTH, QUARTER, YEAR, null]
+        rangeAmount:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 3660
         customerReferences:
           type: array
           maxItems: 10
           description: Ordered customer IDs from the previous result page. The server validates every selected reference against current workspace records before using it.
           items:
             $ref: '#/components/schemas/AssistantQueryCustomerReference'
+    AssistantQueryAppliedPeriod:
+      type: object
+      additionalProperties: false
+      required: [kind, direction, unit, amount, fromDate, toDate]
+      properties:
+        kind:
+          type: string
+          enum: [CALENDAR_PERIOD, ROLLING_WINDOW, ABSOLUTE_RANGE, RELATIVE_POINT, MODIFIED_RANGE]
+        direction:
+          type: [string, 'null']
+          enum: [CURRENT, PAST, FUTURE, null]
+        unit:
+          type: [string, 'null']
+          enum: [DAY, WEEK, MONTH, QUARTER, YEAR, null]
+        amount:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 3660
+        fromDate:
+          type: [string, 'null']
+          format: date
+        toDate:
+          type: [string, 'null']
+          format: date
     AssistantQueryCustomerReference:
       type: object
       additionalProperties: false
@@ -8635,3 +8715,7 @@ components:
         correlationId:
           type: string
           description: Identifier used to correlate the response with safe server logs.
+        transcribedQueryText:
+          type: string
+          maxLength: 2000
+          description: Optional transient voice transcript included only in an assistant voice Problem Details response after successful transcription and a later failure. Returned only to the authenticated caller, bounded to 2000 characters, non-cacheable, never stored or logged, and omitted from other errors.

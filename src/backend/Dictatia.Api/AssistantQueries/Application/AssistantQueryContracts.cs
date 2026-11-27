@@ -2,6 +2,7 @@ namespace Dictatia.Api.AssistantQueries.Application;
 
 public enum AssistantQueryIntent
 {
+    CAPABILITY_DISCOVERY,
     PENDING_COMMITMENTS,
     RECENT_VISITS,
     RECENT_CALLS,
@@ -11,6 +12,13 @@ public enum AssistantQueryIntent
     CUSTOMER_ACTIVITY_GAPS,
     RECORD_INSTRUCTION,
     UNSUPPORTED,
+    AMBIGUOUS
+}
+
+public enum AssistantQueryContinuity
+{
+    NEW_QUERY,
+    REFINEMENT,
     AMBIGUOUS
 }
 
@@ -26,7 +34,97 @@ public enum AssistantQueryActivityType
     CALL
 }
 
+public enum AssistantQueryScopeAction
+{
+    SET,
+    PRESERVE
+}
+
+public enum AssistantQueryOverdueAction
+{
+    SET,
+    PRESERVE
+}
+
+public enum AssistantQueryActivityAction
+{
+    SET,
+    PRESERVE
+}
+
+public enum AssistantQueryCustomerFilterAction
+{
+    NONE,
+    PRESERVE,
+    SET_NAME,
+    SET_REFERENCE,
+    CLEAR
+}
+
+public enum AssistantQueryTemporalKind
+{
+    NONE,
+    CALENDAR_PERIOD,
+    ROLLING_WINDOW,
+    ABSOLUTE_RANGE,
+    RELATIVE_POINT,
+    MODIFY_PREVIOUS,
+    AMBIGUOUS
+}
+
+public enum AssistantQueryTemporalUnit
+{
+    DAY,
+    WEEK,
+    MONTH,
+    QUARTER,
+    YEAR
+}
+
+public enum AssistantQueryTemporalDirection
+{
+    CURRENT,
+    PAST,
+    FUTURE,
+    PREVIOUS,
+    NEXT
+}
+
+public enum AssistantQueryTemporalOperation
+{
+    EXPAND,
+    SHRINK,
+    SHIFT
+}
+
+public enum AssistantQueryTemporalEdge
+{
+    START,
+    END,
+    BOTH
+}
+
+public enum AssistantQueryRangeKind
+{
+    NONE,
+    CALENDAR_PERIOD,
+    ROLLING_WINDOW,
+    ABSOLUTE_RANGE,
+    RELATIVE_POINT,
+    MODIFIED_RANGE
+}
+
 public sealed record AssistantQueryCustomerReference(int Ordinal, Guid CustomerId);
+
+public sealed record AssistantQueryTemporalIntent(
+    AssistantQueryTemporalKind Kind,
+    AssistantQueryTemporalDirection? Direction = null,
+    AssistantQueryTemporalUnit? Unit = null,
+    int? Amount = null,
+    DateOnly? FromDate = null,
+    DateOnly? ToDate = null,
+    AssistantQueryTemporalOperation? Operation = null,
+    AssistantQueryTemporalEdge? Edge = null);
 
 /// <summary>Small, untrusted follow-up context. CRM identifiers are never sent to the intent provider.</summary>
 public sealed record AssistantQueryConversationContext(
@@ -35,7 +133,13 @@ public sealed record AssistantQueryConversationContext(
     DateOnly? FromDate,
     DateOnly? ToDate,
     AssistantQueryActivityType? ActivityType,
-    IReadOnlyList<AssistantQueryCustomerReference> CustomerReferences);
+    IReadOnlyList<AssistantQueryCustomerReference> CustomerReferences,
+    bool OverdueOnly = false,
+    Guid? CustomerFilterId = null,
+    AssistantQueryRangeKind RangeKind = AssistantQueryRangeKind.NONE,
+    AssistantQueryTemporalDirection? RangeDirection = null,
+    AssistantQueryTemporalUnit? RangeUnit = null,
+    int? RangeAmount = null);
 
 public sealed record AssistantQueryInterpretation(
     AssistantQueryIntent Intent,
@@ -45,7 +149,13 @@ public sealed record AssistantQueryInterpretation(
     bool OverdueOnly = false,
     AssistantQueryActivityType? ActivityType = null,
     int? CustomerReferenceOrdinal = null,
-    Guid? ResolvedCustomerId = null);
+    Guid? ResolvedCustomerId = null,
+    AssistantQueryContinuity Continuity = AssistantQueryContinuity.NEW_QUERY,
+    AssistantQueryScopeAction ScopeAction = AssistantQueryScopeAction.SET,
+    AssistantQueryOverdueAction OverdueAction = AssistantQueryOverdueAction.SET,
+    AssistantQueryActivityAction ActivityAction = AssistantQueryActivityAction.SET,
+    AssistantQueryCustomerFilterAction CustomerFilterAction = AssistantQueryCustomerFilterAction.NONE,
+    AssistantQueryTemporalIntent? Temporal = null);
 
 public interface IAssistantQueryIntentInterpreter
 {
@@ -53,6 +163,9 @@ public interface IAssistantQueryIntentInterpreter
 
     Task<AssistantQueryInterpretation> InterpretAsync(string queryText, AssistantQueryConversationContext? conversationContext, CancellationToken cancellationToken) =>
         InterpretAsync(queryText, cancellationToken);
+
+    Task<AssistantQueryInterpretation> InterpretAsync(string queryText, AssistantQueryConversationContext? conversationContext,
+        string correlationId, CancellationToken cancellationToken) => InterpretAsync(queryText, conversationContext, cancellationToken);
 }
 
 public sealed class AssistantQueryInterpreterException : Exception
@@ -97,4 +210,13 @@ public sealed record AssistantQueryAnswer(
     bool HasMore,
     string? ClarificationCode,
     string? TranscribedQueryText = null,
-    AssistantQueryConversationContext? ConversationContext = null);
+    AssistantQueryConversationContext? ConversationContext = null,
+    AssistantQueryAppliedPeriod? AppliedPeriod = null);
+
+public sealed record AssistantQueryAppliedPeriod(
+    AssistantQueryRangeKind Kind,
+    AssistantQueryTemporalDirection? Direction,
+    AssistantQueryTemporalUnit? Unit,
+    int? Amount,
+    DateOnly? FromDate,
+    DateOnly? ToDate);

@@ -20,6 +20,21 @@ export type AssistantQueryConversationContext = {
   toDate: string | null
   activityType: 'VISIT' | 'CALL' | null
   customerReferences: { ordinal: number; customerId: string }[]
+  overdueOnly: boolean
+  customerFilterId: string | null
+  rangeKind: 'NONE' | 'CALENDAR_PERIOD' | 'ROLLING_WINDOW' | 'ABSOLUTE_RANGE' | 'RELATIVE_POINT' | 'MODIFIED_RANGE'
+  rangeDirection: 'CURRENT' | 'PAST' | 'FUTURE' | null
+  rangeUnit: 'DAY' | 'WEEK' | 'MONTH' | 'QUARTER' | 'YEAR' | null
+  rangeAmount: number | null
+}
+
+export type AssistantQueryAppliedPeriod = {
+  kind: 'CALENDAR_PERIOD' | 'ROLLING_WINDOW' | 'ABSOLUTE_RANGE' | 'RELATIVE_POINT' | 'MODIFIED_RANGE'
+  direction: 'CURRENT' | 'PAST' | 'FUTURE' | null
+  unit: 'DAY' | 'WEEK' | 'MONTH' | 'QUARTER' | 'YEAR' | null
+  amount: number | null
+  fromDate: string | null
+  toDate: string | null
 }
 
 export type AssistantQueryResponse = {
@@ -34,6 +49,7 @@ export type AssistantQueryResponse = {
   clarificationCode: string | null
   transcribedQueryText: string | null
   conversationContext: AssistantQueryConversationContext | null
+  appliedPeriod?: AssistantQueryAppliedPeriod | null
 }
 
 export type AssistantConversationTurn = {
@@ -42,7 +58,8 @@ export type AssistantConversationTurn = {
   answer?: AssistantQueryResponse
   state: 'pending' | 'answered' | 'error'
   error?: string
-  localCapabilities?: boolean
+  retryable?: boolean
+  retryContext?: AssistantQueryConversationContext | null
 }
 
 type AssistantQuerySessionValue = {

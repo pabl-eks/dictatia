@@ -10,7 +10,11 @@ const answer = {
   status: 'ANSWER', intent: 'PENDING_COMMITMENTS', scope: 'PERSONAL', answerText: 'There are 1 overdue open commitments assigned to you.',
   asOfUtc: '2026-11-15T12:00:00Z', items: [{ recordType: 'COMMITMENT', recordId: 'shared-commitment-id', title: 'Send fictional offer', detail: 'Due 2026-11-14', dueDate: '2026-11-14', startsAtUtc: null, status: 'OPEN', href: '/commitments', customerId: null }],
   total: 1, hasMore: false, clarificationCode: null, transcribedQueryText: null,
-  conversationContext: { intent: 'PENDING_COMMITMENTS', scope: 'PERSONAL', fromDate: '2026-11-09', toDate: '2026-11-15', activityType: null, customerReferences: [] },
+  conversationContext: {
+    intent: 'PENDING_COMMITMENTS', scope: 'PERSONAL', fromDate: '2026-11-09', toDate: '2026-11-15', activityType: null,
+    customerReferences: [], overdueOnly: false, customerFilterId: null, rangeKind: 'ABSOLUTE_RANGE',
+    rangeDirection: null, rangeUnit: null, rangeAmount: null,
+  },
 }
 
 function render(ui: ReactNode) {
@@ -65,6 +69,24 @@ describe('AssistantQueryPanel', () => {
     expect(screen.getByRole('log', { name: 'Conversation' })).toHaveTextContent('CRM assistant')
   })
 
+  it('keeps the conversation history above the composer and clears the field after submission', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (String(input) === '/api/v1/auth/csrf') return jsonResponse({ token: 'csrf-layout' })
+      if (String(input) === '/api/v1/assistant/queries') return jsonResponse(answer)
+      throw new Error(`Unexpected request: ${String(input)}`)
+    })
+    const { container } = render(<AssistantQueryPanel />)
+    const textbox = screen.getByLabelText('Your question')
+    fireEvent.change(textbox, { target: { value: 'What commitments do I have this week?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    await screen.findByText('Open commitments assigned to you: 1.')
+
+    const history = screen.getByRole('log', { name: 'Conversation' })
+    const composer = container.querySelector('.assistant-query-form')!
+    expect(history.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(textbox).toHaveValue('')
+  })
+
   it('keeps only successful recent questions in memory, sends them as context, and resets the conversation', async () => {
     const requestBodies: Array<Record<string, unknown>> = []
     let queryCount = 0
@@ -74,7 +96,7 @@ describe('AssistantQueryPanel', () => {
       if (path === '/api/v1/assistant/queries') {
         requestBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
         queryCount++
-        return queryCount === 1 ? jsonResponse({ code: 'assistant_query_provider_failure' }, 502) : jsonResponse(answer)
+        return queryCount === 2 ? jsonResponse({ code: 'assistant_query_provider_failure' }, 502) : jsonResponse(answer)
       }
       throw new Error(`Unexpected request: ${path}`)
     })
@@ -90,15 +112,16 @@ describe('AssistantQueryPanel', () => {
     const textbox = screen.getByLabelText('Your question')
     fireEvent.change(textbox, { target: { value: 'What commitments do I have this week?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('The assistant could not answer that request. Please try again.')
+    expect(await screen.findByText('Open commitments assigned to you: 1.')).toBeInTheDocument()
 
     fireEvent.change(textbox, { target: { value: 'And next week?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
-    expect(await screen.findByText('Open commitments assigned to you: 1.')).toBeInTheDocument()
-    expect(requestBodies[1]).not.toHaveProperty('priorQuestions')
+    expect(await screen.findByRole('alert')).toHaveTextContent('The assistant could not answer that request. Please try again.')
+    expect(requestBodies[1].conversationContext).toEqual(answer.conversationContext)
 
-    fireEvent.change(textbox, { target: { value: 'What about activities?' } })
+    fireEvent.change(textbox, { target: { value: 'What about commitments for Acme?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    expect(await screen.findByText('Open commitments assigned to you: 1.')).toBeInTheDocument()
     await waitFor(() => expect(requestBodies).toHaveLength(3))
     expect(requestBodies[2].conversationContext).toEqual(answer.conversationContext)
     expect(scrollIntoView).toHaveBeenCalled()
@@ -139,26 +162,44 @@ describe('AssistantQueryPanel', () => {
     expect(bodies[1].conversationContext).toEqual(answer.conversationContext)
   })
 
-  it('answers capability discovery locally in Spanish without a CRM request', async () => {
+  it('sends Spanish capability discovery through the same assistant route', async () => {
     window.localStorage.setItem('dictatia.preferredLanguage', 'es-ES')
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Capability discovery must remain local.'))
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (String(input) === '/api/v1/auth/csrf') return jsonResponse({ token: 'csrf-capability-es' })
+      if (String(input) === '/api/v1/assistant/queries') return jsonResponse({
+        ...answer, status: 'ANSWER', intent: 'CAPABILITY_DISCOVERY', scope: null,
+        answerText: 'Capability information is available in the localized interface.', items: [], total: 0,
+        conversationContext: answer.conversationContext,
+      })
+      throw new Error(`Unexpected request: ${String(input)}`)
+    })
     render(<LocalizationProvider><AssistantQueryPanel /></LocalizationProvider>)
 
     fireEvent.click(screen.getByRole('button', { name: '¿Qué puedo preguntarte?' }))
 
     expect(await screen.findByText(/Puedo responder preguntas sobre compromisos abiertos/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '¿Qué llamadas ha completado el equipo esta semana?' })).toBeInTheDocument()
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('log')).toHaveTextContent('¿Qué puedo preguntarte?')
   })
 
-  it('answers English capability discovery locally without an API request', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Capability discovery must remain local.'))
+  it('sends a natural English capability question through the assistant route', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (String(input) === '/api/v1/auth/csrf') return jsonResponse({ token: 'csrf-capability-en' })
+      if (String(input) === '/api/v1/assistant/queries') return jsonResponse({
+        ...answer, status: 'ANSWER', intent: 'CAPABILITY_DISCOVERY', scope: null,
+        answerText: 'Capability information is available in the localized interface.', items: [], total: 0,
+        conversationContext: answer.conversationContext,
+      })
+      throw new Error(`Unexpected request: ${String(input)}`)
+    })
     render(<AssistantQueryPanel />)
     fireEvent.change(screen.getByLabelText('Your question'), { target: { value: 'What can I ask?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
 
     expect(await screen.findByText(/I can answer questions about open commitments/)).toBeInTheDocument()
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(screen.getByLabelText('Your question')).toHaveValue('')
   })
 
   it('does not focus the question field on mobile or when another interaction owns focus', () => {
@@ -241,6 +282,23 @@ describe('AssistantQueryPanel', () => {
     expect(JSON.parse(requests[0])).toEqual({ queryText: 'qué compromisos tengo para esta semana', timeZoneId: expect.any(String) })
   })
 
+  it('summarizes the backend-applied relative period in the selected locale', async () => {
+    window.localStorage.setItem('dictatia.preferredLanguage', 'es-ES')
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (String(input) === '/api/v1/auth/csrf') return jsonResponse({ token: 'csrf-period-es' })
+      if (String(input) === '/api/v1/assistant/queries') return jsonResponse({
+        ...answer, total: 0, items: [],
+        appliedPeriod: { kind: 'ROLLING_WINDOW', direction: 'FUTURE', unit: 'WEEK', amount: 8, fromDate: '2026-11-26', toDate: '2027-01-20' },
+      })
+      throw new Error(`Unexpected request: ${String(input)}`)
+    })
+    render(<LocalizationProvider><AssistantQueryPanel /></LocalizationProvider>)
+    fireEvent.change(screen.getByLabelText('Tu pregunta'), { target: { value: '¿Qué compromisos tengo durante las próximas ocho semanas?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Preguntar' }))
+
+    expect(await screen.findByText('No tienes compromisos abiertos durante las próximas 8 semanas.')).toBeInTheDocument()
+  })
+
   it('localizes an unresolved temporal-reference clarification in Spanish', async () => {
     window.localStorage.setItem('dictatia.preferredLanguage', 'es-ES')
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
@@ -261,23 +319,42 @@ describe('AssistantQueryPanel', () => {
   })
 
   it('shows an actionable ambiguity response and candidate Customer cards', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const candidateContext = {
+      ...answer.conversationContext,
+      intent: 'CUSTOMER_LAST_VISIT',
+      scope: 'TEAM' as const,
+      customerReferences: [{ ordinal: 1, customerId: 'shared-customer-id' }],
+    }
+    const requestBodies: Array<Record<string, unknown>> = []
+    let queryCount = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       if (String(input) === '/api/v1/auth/csrf') return jsonResponse({ token: 'csrf-assistant' })
-      if (String(input) === '/api/v1/assistant/queries') return jsonResponse({
-        ...answer, status: 'CLARIFICATION', intent: 'CUSTOMER_LAST_VISIT', scope: 'TEAM',
-        answerText: 'Please use the exact Customer name. No Customer was selected.', clarificationCode: 'AMBIGUOUS_CUSTOMER',
-        items: [{ recordType: 'CUSTOMER', recordId: 'shared-customer-id', title: 'Fictional Acme Ltd', detail: null, dueDate: null, startsAtUtc: null, status: 'ACTIVE', href: '/customers/shared-customer-id' }],
-      })
+      if (String(input) === '/api/v1/assistant/queries') {
+        requestBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        queryCount++
+        if (queryCount === 1) return jsonResponse({
+          ...answer, status: 'CLARIFICATION', intent: 'CUSTOMER_LAST_VISIT', scope: 'TEAM',
+          answerText: 'Please select a Customer to continue.', clarificationCode: 'AMBIGUOUS_CUSTOMER',
+          conversationContext: candidateContext,
+          items: [{ recordType: 'CUSTOMER', recordId: 'shared-customer-id', title: 'Fictional Acme Ltd', detail: null, dueDate: null, startsAtUtc: null, status: 'ACTIVE', href: '/customers/shared-customer-id' }],
+        })
+        return jsonResponse({ ...answer, intent: 'CUSTOMER_LAST_VISIT', scope: 'TEAM', conversationContext: candidateContext })
+      }
       throw new Error(`Unexpected request: ${String(input)}`)
     })
     render(<AssistantQueryPanel />)
     fireEvent.change(screen.getByLabelText('Your question'), { target: { value: 'When did we last visit Acme?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
-    expect(await screen.findByText('I found more than one possible Customer. Use the exact full legal or trade name. No Customer was selected.')).toBeInTheDocument()
+    expect(await screen.findByText('Choose a relevant Customer to continue your original question.')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Fictional Acme Ltd' })).toHaveAttribute('href', '/customers/shared-customer-id')
+    fireEvent.click(screen.getByRole('button', { name: 'Select Fictional Acme Ltd' }))
+    await waitFor(() => expect(requestBodies).toHaveLength(2))
+    expect(requestBodies[1].queryText).toBe('Use customer number 1 from the candidates to answer my previous question.')
+    expect(requestBodies[1].conversationContext).toEqual(candidateContext)
+    expect(screen.getByText('When did we last visit Acme?')).toBeInTheDocument()
   })
 
-  it('transcribes a short microphone recording transiently and places its transcript back in the editor', async () => {
+  it('shows a successful voice transcript once as the user turn without copying it to the composer', async () => {
     const trackStop = vi.fn()
     const stream = { getTracks: () => [{ stop: trackStop }] } as unknown as MediaStream
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn().mockResolvedValue(stream) } })
@@ -310,14 +387,55 @@ describe('AssistantQueryPanel', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Stop recording' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }))
 
-    await waitFor(() => expect(screen.getByLabelText('Your question')).toHaveValue('Show my recent visits.'))
-    expect(screen.getByText('Recognized question:')).toBeInTheDocument()
-    expect(screen.getByText('Recognized question:').parentElement).toHaveTextContent('Show my recent visits.')
+    expect(await screen.findByText('Show my recent visits.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Your question')).toHaveValue('')
+    expect(screen.queryByText('Recognized question:')).not.toBeInTheDocument()
+    expect(screen.getAllByText('Show my recent visits.')).toHaveLength(1)
     const voiceBody = voiceBodies.at(-1)!
     expect(voiceBody.get('audio')).toBeInstanceOf(Blob)
     expect(voiceBody.get('privateNoteId')).toBeNull()
     expect(voiceBody.get('clipId')).toBeNull()
     expect(trackStop).toHaveBeenCalled()
+  })
+
+  it('preserves a returned voice transcript when intent processing fails after transcription', async () => {
+    const stream = { getTracks: () => [{ stop: vi.fn() }] } as unknown as MediaStream
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn().mockResolvedValue(stream) } })
+    class FakeMediaRecorder extends EventTarget {
+      static isTypeSupported = () => true
+      state: RecordingState = 'inactive'
+      mimeType = 'audio/webm'
+      start() { this.state = 'recording' }
+      stop() {
+        this.state = 'inactive'
+        const available = new Event('dataavailable')
+        Object.defineProperty(available, 'data', { value: new Blob(['synthetic audio'], { type: 'audio/webm' }) })
+        this.dispatchEvent(available)
+        this.dispatchEvent(new Event('stop'))
+      }
+    }
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder)
+    let voiceRequests = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (String(input) === '/api/v1/auth/csrf') return jsonResponse({ token: 'csrf-voice-failure' })
+      if (String(input) === '/api/v1/assistant/queries/voice') {
+        voiceRequests++
+        return jsonResponse({ code: 'assistant_query_provider_failure', transcribedQueryText: 'Show my recent visits.' }, 502)
+      }
+      throw new Error(`Unexpected request: ${String(input)}`)
+    })
+    render(<AssistantQueryPanel />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask by voice' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Stop recording' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }))
+
+    const transcript = await screen.findByText('Show my recent visits.')
+    expect(screen.getByLabelText('Your question')).toHaveValue('')
+    expect(screen.getAllByText('Show my recent visits.')).toHaveLength(1)
+    expect(screen.getByRole('alert')).toHaveTextContent('The assistant could not answer that request. Please try again.')
+    expect(screen.getByRole('button', { name: 'Retry this question' })).toBeInTheDocument()
+    expect(voiceRequests).toBe(1)
+    expect(transcript).toBeInTheDocument()
   })
 
   it('stops voice recording after speech is followed by sustained silence', async () => {
@@ -384,7 +502,8 @@ describe('AssistantQueryPanel', () => {
       await Promise.resolve()
     })
 
-    expect(screen.getByText('Recognized question:')).toBeInTheDocument()
+    expect(screen.getByText('Show my recent visits.')).toBeInTheDocument()
+    expect(screen.queryByText('Recognized question:')).not.toBeInTheDocument()
     expect(voiceBodies).toHaveLength(1)
     expect(trackStop).toHaveBeenCalled()
     expect(audioContextClose).toHaveBeenCalled()
@@ -419,14 +538,72 @@ describe('AssistantQueryPanel', () => {
     expect(trackStop).toHaveBeenCalled()
   })
   it('shows safe error text for a failed provider response', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const requestBodies: string[] = []
+    let queryCount = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       if (String(input) === '/api/v1/auth/csrf') return jsonResponse({ token: 'csrf-fail' })
-      if (String(input) === '/api/v1/assistant/queries') return jsonResponse({ code: 'assistant_query_provider_failure' }, 502)
+      if (String(input) === '/api/v1/assistant/queries') {
+        requestBodies.push(String(init?.body))
+        queryCount++
+        return queryCount === 1 ? jsonResponse({ code: 'assistant_query_provider_failure' }, 502) : jsonResponse(answer)
+      }
       throw new Error(`Unexpected request: ${String(input)}`)
     })
     render(<AssistantQueryPanel />)
     fireEvent.change(screen.getByLabelText('Your question'), { target: { value: 'What happened?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('The assistant could not answer that request. Please try again.')
+    const retry = screen.getByRole('button', { name: 'Retry this question' })
+    const log = screen.getByRole('log', { name: 'Conversation' })
+    expect(log.querySelectorAll('.assistant-query-user-message')).toHaveLength(1)
+    fireEvent.click(retry)
+    expect(await screen.findByText('Open commitments assigned to you: 1.')).toBeInTheDocument()
+    expect(log.querySelectorAll('.assistant-query-user-message')).toHaveLength(1)
+    expect(requestBodies).toHaveLength(2)
+    expect(requestBodies[0]).toBe(requestBodies[1])
+  })
+
+  it('localizes a backend CSRF rejection without retrying automatically', async () => {
+    const paths: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      paths.push(path)
+      if (path === '/api/v1/auth/csrf') return jsonResponse({ token: 'csrf-rejected' })
+      if (path === '/api/v1/assistant/queries') return jsonResponse({ code: 'csrf_validation_failed' }, 403)
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    render(<AssistantQueryPanel />)
+    fireEvent.change(screen.getByLabelText('Your question'), { target: { value: 'What commitments do I have?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Your security token could not be verified. Refresh the page and try again.')
+    expect(paths).toEqual(['/api/v1/auth/csrf', '/api/v1/assistant/queries'])
+    expect(screen.getByRole('button', { name: 'Retry this question' })).toBeInTheDocument()
+  })
+
+  it('clears in-memory conversation context and surfaces an error when the session expires', async () => {
+    const paths: string[] = []
+    let csrfRequests = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      paths.push(path)
+      if (path === '/api/v1/auth/csrf') {
+        csrfRequests++
+        return csrfRequests === 1 ? jsonResponse({ token: 'csrf-session-valid' }) : jsonResponse({}, 401)
+      }
+      if (path === '/api/v1/assistant/queries') return jsonResponse(answer)
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    render(<AssistantQueryPanel />)
+    const textbox = screen.getByLabelText('Your question')
+    fireEvent.change(textbox, { target: { value: 'What commitments do I have this week?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    expect(await screen.findByText('Open commitments assigned to you: 1.')).toBeInTheDocument()
+
+    fireEvent.change(textbox, { target: { value: 'And next week?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The session could not be verified.')
+    expect(screen.queryByRole('log', { name: 'Conversation' })).not.toBeInTheDocument()
+    expect(paths).toEqual(['/api/v1/auth/csrf', '/api/v1/assistant/queries', '/api/v1/auth/csrf'])
   })
 })
