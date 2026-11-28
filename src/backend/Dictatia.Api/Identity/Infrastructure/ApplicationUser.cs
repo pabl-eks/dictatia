@@ -1,6 +1,6 @@
 using Microsoft.AspNetCore.Identity;
 
-namespace Dictatia.Api.Identity.Domain;
+namespace Dictatia.Api.Identity.Infrastructure;
 
 public sealed class ApplicationUser : IdentityUser<Guid>
 {

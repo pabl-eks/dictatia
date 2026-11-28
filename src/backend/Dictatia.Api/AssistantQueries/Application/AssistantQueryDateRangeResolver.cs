@@ -15,17 +15,27 @@ public sealed record AssistantQueryDateRange(DateOnly? FromInclusive, DateOnly? 
 
 public sealed record AssistantQueryDateRangeResolution(
     AssistantQueryDateRangeState State,
-    AssistantQueryDateRange? Range)
+    AssistantQueryDateRange? Range,
+    AssistantQueryAppliedPeriod? AppliedPeriod = null)
 {
     public static AssistantQueryDateRangeResolution None { get; } = new(AssistantQueryDateRangeState.None, null);
+    public static AssistantQueryDateRangeResolution Cleared { get; } = new(AssistantQueryDateRangeState.Resolved, new(null, null));
     public static AssistantQueryDateRangeResolution Unresolved { get; } = new(AssistantQueryDateRangeState.Unresolved, null);
     public static AssistantQueryDateRangeResolution Resolved(DateOnly? fromInclusive, DateOnly? toInclusive) =>
-        new(AssistantQueryDateRangeState.Resolved, new(fromInclusive, toInclusive));
+        Resolved(fromInclusive, toInclusive, new AssistantQueryAppliedPeriod(
+            AssistantQueryRangeKind.ABSOLUTE_RANGE, null, null, null, fromInclusive, toInclusive));
+    public static AssistantQueryDateRangeResolution Resolved(DateOnly? fromInclusive, DateOnly? toInclusive,
+        AssistantQueryAppliedPeriod appliedPeriod) =>
+        new(AssistantQueryDateRangeState.Resolved, new(fromInclusive, toInclusive), appliedPeriod);
+    public static AssistantQueryDateRangeResolution Resolved(AssistantQueryDateRange range,
+        AssistantQueryAppliedPeriod appliedPeriod) =>
+        new(AssistantQueryDateRangeState.Resolved, range, appliedPeriod);
 }
 
 /// <summary>
-/// Resolves a deliberately bounded set of common date phrases against the
-/// caller's local calendar. It never guesses when the wording is ambiguous.
+/// Resolves validated structured temporal intent against the caller's local
+/// calendar. A bounded phrase parser remains a fallback for interpreters that
+/// return no temporal intent; ambiguous wording is never guessed.
 /// </summary>
 public static class AssistantQueryDateRangeResolver
 {
@@ -36,10 +46,10 @@ public static class AssistantQueryDateRangeResolver
     private static readonly Regex IsoDate = new(@"\b\d{4}-\d{1,2}-\d{1,2}\b", RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex NumericDate = new(@"\b\d{1,2}[/.]\d{1,2}[/.]\d{4}\b", RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex NamedDate = new($@"\b(?:\d{{1,2}}\s+(?:de\s+)?{MonthPattern}\s+(?:de\s+)?\d{{4}}|{MonthPattern}\s+\d{{1,2}},?\s+\d{{4}}|{MonthPattern}\s+(?:de\s+)?\d{{4}})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly Regex RollingWindow = new(@"\b(?<direction>last|past|previous|next|upcoming|ultimos?|ultimas?|proximos?|proximas?|siguientes?)\s+(?<count>\d{1,4}|one|two|three|four|five|six|seven|ten|fifteen|twenty|thirty|sixty|ninety|hundred|un|una|uno|dos|tres|cuatro|cinco|seis|siete|diez|quince|veinte|treinta|sesenta|noventa|cien)\s+(?<unit>days?|weeks?|months?|years?|dias?|semanas?|mes(?:es)?|anos?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly Regex RelativePoint = new(@"\b(?:in|within|dentro\s+de|en|hace)\s+(?<count>\d{1,4}|one|two|three|four|five|six|seven|ten|fifteen|twenty|thirty|sixty|ninety|un|una|uno|dos|tres|cuatro|cinco|seis|siete|diez|quince|veinte|treinta|sesenta|noventa)\s+(?<unit>days?|weeks?|months?|years?|dias?|semanas?|mes(?:es)?|anos?)\b|\b(?<count2>\d{1,4})\s+(?<unit2>days?|weeks?|months?|years?)\s+ago\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex RollingWindow = new(@"\b(?<direction>last|past|previous|next|upcoming|ultimos?|ultimas?|proximos?|proximas?|siguientes?)\s+(?<count>\d{1,4}|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|sixty|ninety|hundred|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|quince|veinte|treinta|sesenta|noventa|cien)\s+(?<unit>days?|weeks?|months?|years?|dias?|semanas?|mes(?:es)?|anos?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex RelativePoint = new(@"\b(?:in|within|dentro\s+de|en|hace)\s+(?<count>\d{1,4}|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|sixty|ninety|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|quince|veinte|treinta|sesenta|noventa)\s+(?<unit>days?|weeks?|months?|years?|dias?|semanas?|mes(?:es)?|anos?)\b|\b(?<count2>\d{1,4})\s+(?<unit2>days?|weeks?|months?|years?)\s+ago\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex TemporalCue = new(@"\b(today|hoy|yesterday|ayer|tomorrow|manana|week|weeks|semana|semanas|month|months|mes|meses|quarter|quarters|trimestre|trimestres|year|years|ano|anos|day|days|dia|dias|weekend|fin\s+de\s+semana)\b|\b(?:next|last|past|previous|upcoming|this|current|proximo|proxima|siguiente|pasado|pasada|anterior|este|esta)\s+(?:friday|monday|tuesday|wednesday|thursday|saturday|sunday|viernes|lunes|martes|miercoles|jueves|sabado|domingo)\b|\b(?:en|during|during\s+the|in|entre|desde|hasta|del|para)\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)\b|\b\d{1,2}[/.]\d{1,2}[/.]\d{4}\b|\b\d{4}-\d{1,2}-\d{1,2}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly Regex TemporalPeriodPhrase = new(@"\b(?:today|hoy|yesterday|ayer|tomorrow|manana|(?:this|current|next|last|previous|past|upcoming|esta|este|actual|siguiente|proximo|proxima|pasado|pasada|anterior|ultimo|ultima)\s+(?:week|semana|month|mes|quarter|trimestre|year|ano|weekend)|(?:week|semana|month|mes|quarter|trimestre|year|ano)\s+(?:que\s+viene|pasado|pasada|anterior|siguiente)|(?:last|past|previous|next|upcoming|ultimos?|ultimas?|proximos?|proximas?|siguientes?|hace|in|within|dentro\s+de|en)\s+(?:\d{1,4}|one|two|three|four|five|six|seven|ten|fifteen|twenty|thirty|sixty|ninety|un|uno|una|dos|tres|cuatro|cinco|seis|siete|diez|quince|veinte|treinta|sesenta|noventa)\s+(?:days?|weeks?|months?|years?|dias?|semanas?|mes(?:es)?|anos?)|day\s+(?:after\s+tomorrow|before\s+yesterday))\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex TemporalPeriodPhrase = new(@"\b(?:today|hoy|yesterday|ayer|tomorrow|manana|(?:this|current|next|last|previous|past|upcoming|esta|este|actual|siguiente|proximo|proxima|pasado|pasada|anterior|ultimo|ultima)\s+(?:week|semana|month|mes|quarter|trimestre|year|ano|weekend)|(?:week|semana|month|mes|quarter|trimestre|year|ano)\s+(?:que\s+viene|pasado|pasada|anterior|siguiente)|(?:last|past|previous|next|upcoming|ultimos?|ultimas?|proximos?|proximas?|siguientes?|hace|in|within|dentro\s+de|en)\s+(?:\d{1,4}|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|sixty|ninety|un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|quince|veinte|treinta|sesenta|noventa)\s+(?:days?|weeks?|months?|years?|dias?|semanas?|mes(?:es)?|anos?)|day\s+(?:after\s+tomorrow|before\s+yesterday))\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex BetweenRange = new(@"\bbetween\b.*\band\b|\bentre\b.*\by\b|\bfrom\b.*\bto\b|\bdesde\b.*\bhasta\b|\bdel\b.*\bal\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex BeforeDate = new(@"\b(before|prior\s+to|antes\s+de)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex AfterDate = new(@"\b(after|following|despues\s+de|posterior\s+a)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -57,6 +67,10 @@ public static class AssistantQueryDateRangeResolver
         ["five"] = 5,
         ["six"] = 6,
         ["seven"] = 7,
+        ["eight"] = 8,
+        ["nine"] = 9,
+        ["eleven"] = 11,
+        ["twelve"] = 12,
         ["ten"] = 10,
         ["fifteen"] = 15,
         ["twenty"] = 20,
@@ -73,6 +87,10 @@ public static class AssistantQueryDateRangeResolver
         ["cinco"] = 5,
         ["seis"] = 6,
         ["siete"] = 7,
+        ["ocho"] = 8,
+        ["nueve"] = 9,
+        ["once"] = 11,
+        ["doce"] = 12,
         ["diez"] = 10,
         ["quince"] = 15,
         ["veinte"] = 20,
@@ -132,6 +150,76 @@ public static class AssistantQueryDateRangeResolver
                 : AssistantQueryDateRangeResolution.None;
         }
         catch (ArgumentOutOfRangeException)
+        {
+            return AssistantQueryDateRangeResolution.Unresolved;
+        }
+    }
+
+    public static AssistantQueryDateRangeResolution Resolve(
+        AssistantQueryTemporalIntent temporal,
+        AssistantQueryConversationContext? previous,
+        TimeZoneInfo timeZone,
+        DateTime nowUtc)
+    {
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(
+            DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc), timeZone));
+        try
+        {
+            switch (temporal.Kind)
+            {
+                case AssistantQueryTemporalKind.NONE:
+                    return AssistantQueryDateRangeResolution.None;
+                case AssistantQueryTemporalKind.CLEAR:
+                    return AssistantQueryDateRangeResolution.Cleared;
+                case AssistantQueryTemporalKind.AMBIGUOUS:
+                    return AssistantQueryDateRangeResolution.Unresolved;
+                case AssistantQueryTemporalKind.CALENDAR_PERIOD:
+                    if (temporal.Unit is not { } calendarUnit || temporal.Direction is not { } calendarDirection ||
+                        temporal.Amount is not (null or 1))
+                        return AssistantQueryDateRangeResolution.Unresolved;
+                    var calendarRange = ResolveCalendarPeriod(calendarUnit, calendarDirection, today);
+                    return calendarRange is { } calendar && IsValidRange(calendar, today)
+                        ? Resolved(calendar, new AssistantQueryAppliedPeriod(AssistantQueryRangeKind.CALENDAR_PERIOD,
+                            ContextDirection(calendarDirection), calendarUnit, 1, calendar.FromInclusive, calendar.ToInclusive))
+                        : AssistantQueryDateRangeResolution.Unresolved;
+                case AssistantQueryTemporalKind.ROLLING_WINDOW:
+                    if (temporal.Unit is not { } rollingUnit || temporal.Direction is not (AssistantQueryTemporalDirection.PAST or AssistantQueryTemporalDirection.FUTURE) ||
+                        temporal.Amount is not { } rollingAmount || !IsValidAmount(rollingUnit, rollingAmount))
+                        return AssistantQueryDateRangeResolution.Unresolved;
+                    var rollingRange = ResolveRollingWindow(rollingUnit, temporal.Direction.Value, rollingAmount, today);
+                    return IsValidRange(rollingRange, today)
+                        ? Resolved(rollingRange, new AssistantQueryAppliedPeriod(AssistantQueryRangeKind.ROLLING_WINDOW,
+                            temporal.Direction, rollingUnit, rollingAmount, rollingRange.FromInclusive, rollingRange.ToInclusive))
+                        : AssistantQueryDateRangeResolution.Unresolved;
+                case AssistantQueryTemporalKind.ABSOLUTE_RANGE:
+                    if (temporal.FromDate is null && temporal.ToDate is null)
+                        return AssistantQueryDateRangeResolution.Unresolved;
+                    var absoluteRange = new AssistantQueryDateRange(temporal.FromDate, temporal.ToDate);
+                    return IsValidRange(absoluteRange, today)
+                        ? Resolved(absoluteRange, new AssistantQueryAppliedPeriod(AssistantQueryRangeKind.ABSOLUTE_RANGE,
+                            null, null, null, absoluteRange.FromInclusive, absoluteRange.ToInclusive))
+                        : AssistantQueryDateRangeResolution.Unresolved;
+                case AssistantQueryTemporalKind.RELATIVE_POINT:
+                    if (temporal.Unit is not { } pointUnit || temporal.Direction is not (AssistantQueryTemporalDirection.PAST or AssistantQueryTemporalDirection.FUTURE) ||
+                        temporal.Amount is not { } pointAmount || !IsValidAmount(pointUnit, pointAmount))
+                        return AssistantQueryDateRangeResolution.Unresolved;
+                    var pointDate = AddUnits(today, pointUnit, temporal.Direction == AssistantQueryTemporalDirection.PAST ? -pointAmount : pointAmount);
+                    var pointRange = new AssistantQueryDateRange(pointDate, pointDate);
+                    return IsValidRange(pointRange, today)
+                        ? Resolved(pointRange, new AssistantQueryAppliedPeriod(AssistantQueryRangeKind.RELATIVE_POINT,
+                            temporal.Direction, pointUnit, pointAmount, pointDate, pointDate))
+                        : AssistantQueryDateRangeResolution.Unresolved;
+                case AssistantQueryTemporalKind.MODIFY_PREVIOUS:
+                    return ResolveModification(temporal, previous, today);
+                default:
+                    return AssistantQueryDateRangeResolution.Unresolved;
+            }
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return AssistantQueryDateRangeResolution.Unresolved;
+        }
+        catch (OverflowException)
         {
             return AssistantQueryDateRangeResolution.Unresolved;
         }
@@ -492,6 +580,193 @@ public static class AssistantQueryDateRangeResolver
     private static DateOnly LastOfMonth(DateOnly date) => FirstOfMonth(date).AddMonths(1).AddDays(-1);
     private static DateOnly FirstOfQuarter(DateOnly date) => new(date.Year, ((date.Month - 1) / 3 * 3) + 1, 1);
 
+    private static AssistantQueryDateRange? ResolveCalendarPeriod(
+        AssistantQueryTemporalUnit unit,
+        AssistantQueryTemporalDirection direction,
+        DateOnly today)
+    {
+        if (direction is not (AssistantQueryTemporalDirection.CURRENT or AssistantQueryTemporalDirection.PREVIOUS or AssistantQueryTemporalDirection.NEXT))
+            return null;
+        var offset = direction switch
+        {
+            AssistantQueryTemporalDirection.PREVIOUS => -1,
+            AssistantQueryTemporalDirection.NEXT => 1,
+            _ => 0
+        };
+        return unit switch
+        {
+            AssistantQueryTemporalUnit.DAY => new(today.AddDays(offset), today.AddDays(offset)),
+            AssistantQueryTemporalUnit.WEEK => CalendarWeek(today, offset),
+            AssistantQueryTemporalUnit.MONTH => CalendarMonth(today, offset),
+            AssistantQueryTemporalUnit.QUARTER => CalendarQuarter(today, offset),
+            AssistantQueryTemporalUnit.YEAR => CalendarYear(today, offset),
+            _ => null
+        };
+    }
+
+    private static AssistantQueryDateRange CalendarWeek(DateOnly today, int offset)
+    {
+        var first = StartOfWeek(today).AddDays(offset * 7);
+        return new(first, first.AddDays(6));
+    }
+
+    private static AssistantQueryDateRange CalendarMonth(DateOnly today, int offset)
+    {
+        var first = FirstOfMonth(today).AddMonths(offset);
+        return new(first, LastOfMonth(first));
+    }
+
+    private static AssistantQueryDateRange CalendarQuarter(DateOnly today, int offset)
+    {
+        var first = FirstOfQuarter(today).AddMonths(offset * 3);
+        return new(first, first.AddMonths(3).AddDays(-1));
+    }
+
+    private static AssistantQueryDateRange CalendarYear(DateOnly today, int offset)
+    {
+        var year = today.Year + offset;
+        return new(new DateOnly(year, 1, 1), new DateOnly(year, 12, 31));
+    }
+
+    private static AssistantQueryDateRange ResolveRollingWindow(
+        AssistantQueryTemporalUnit unit,
+        AssistantQueryTemporalDirection direction,
+        int amount,
+        DateOnly today)
+    {
+        var isFuture = direction == AssistantQueryTemporalDirection.FUTURE;
+        var from = unit switch
+        {
+            AssistantQueryTemporalUnit.DAY => isFuture ? today.AddDays(1) : today.AddDays(1 - amount),
+            AssistantQueryTemporalUnit.WEEK => isFuture ? today.AddDays(1) : today.AddDays(1 - checked(amount * 7)),
+            AssistantQueryTemporalUnit.MONTH => isFuture ? today.AddDays(1) : today.AddMonths(-amount),
+            AssistantQueryTemporalUnit.QUARTER => isFuture ? today.AddDays(1) : today.AddMonths(-checked(amount * 3)),
+            AssistantQueryTemporalUnit.YEAR => isFuture ? today.AddDays(1) : today.AddYears(-amount),
+            _ => throw new ArgumentOutOfRangeException(nameof(unit))
+        };
+        var to = unit switch
+        {
+            AssistantQueryTemporalUnit.DAY => isFuture ? today.AddDays(amount) : today,
+            AssistantQueryTemporalUnit.WEEK => isFuture ? today.AddDays(checked(amount * 7)) : today,
+            AssistantQueryTemporalUnit.MONTH => isFuture ? today.AddMonths(amount) : today,
+            AssistantQueryTemporalUnit.QUARTER => isFuture ? today.AddMonths(checked(amount * 3)) : today,
+            AssistantQueryTemporalUnit.YEAR => isFuture ? today.AddYears(amount) : today,
+            _ => throw new ArgumentOutOfRangeException(nameof(unit))
+        };
+        return new(from, to);
+    }
+
+    private static AssistantQueryDateRangeResolution ResolveModification(
+        AssistantQueryTemporalIntent temporal,
+        AssistantQueryConversationContext? previous,
+        DateOnly today)
+    {
+        if (previous is null || previous.RangeKind == AssistantQueryRangeKind.NONE ||
+            temporal.Operation is not { } operation || temporal.Unit is not { } unit ||
+            temporal.Amount is not { } amount || !IsValidAmount(unit, amount))
+            return AssistantQueryDateRangeResolution.Unresolved;
+
+        var direction = temporal.Direction switch
+        {
+            AssistantQueryTemporalDirection.PAST => AssistantQueryTemporalDirection.PAST,
+            AssistantQueryTemporalDirection.FUTURE => AssistantQueryTemporalDirection.FUTURE,
+            _ => previous.RangeDirection is AssistantQueryTemporalDirection.PAST or AssistantQueryTemporalDirection.FUTURE
+                ? previous.RangeDirection
+                : previous.Intent is AssistantQueryIntent.PENDING_COMMITMENTS or AssistantQueryIntent.UPCOMING_ACTIVITIES
+                    ? AssistantQueryTemporalDirection.FUTURE
+                    : AssistantQueryTemporalDirection.PAST
+        };
+
+        if (operation == AssistantQueryTemporalOperation.SHIFT)
+        {
+            var delta = direction == AssistantQueryTemporalDirection.PAST ? -amount : amount;
+            var shifted = new AssistantQueryDateRange(
+                previous.FromDate is { } oldFrom ? AddUnits(oldFrom, unit, delta) : null,
+                previous.ToDate is { } oldTo ? AddUnits(oldTo, unit, delta) : null);
+            return IsValidRange(shifted, today)
+                ? Resolved(shifted, new AssistantQueryAppliedPeriod(AssistantQueryRangeKind.MODIFIED_RANGE,
+                    direction, unit, amount, shifted.FromInclusive, shifted.ToInclusive))
+                : AssistantQueryDateRangeResolution.Unresolved;
+        }
+
+        var edge = temporal.Edge ?? (operation == AssistantQueryTemporalOperation.SET_END || direction == AssistantQueryTemporalDirection.FUTURE
+            ? AssistantQueryTemporalEdge.END
+            : AssistantQueryTemporalEdge.START);
+        if (edge == AssistantQueryTemporalEdge.BOTH ||
+            operation == AssistantQueryTemporalOperation.SET_END && edge != AssistantQueryTemporalEdge.END)
+            return AssistantQueryDateRangeResolution.Unresolved;
+
+        DateOnly? from = previous.FromDate;
+        DateOnly? to = previous.ToDate;
+        if (operation == AssistantQueryTemporalOperation.SET_END)
+        {
+            to = AddUnits(today, unit, direction == AssistantQueryTemporalDirection.PAST ? -amount : amount);
+        }
+        else if (operation is AssistantQueryTemporalOperation.EXPAND_BY or AssistantQueryTemporalOperation.SHRINK_BY)
+        {
+            var change = operation == AssistantQueryTemporalOperation.EXPAND_BY ? amount : -amount;
+            if (edge == AssistantQueryTemporalEdge.END && to is { } end)
+                to = AddUnits(end, unit, change);
+            else if (edge == AssistantQueryTemporalEdge.START && from is { } start)
+                from = AddUnits(start, unit, -change);
+            else
+                return AssistantQueryDateRangeResolution.Unresolved;
+        }
+        else if (edge == AssistantQueryTemporalEdge.END)
+        {
+            if (from is null) return AssistantQueryDateRangeResolution.Unresolved;
+            var requestedEnd = AddUnits(from.Value, unit, amount).AddDays(-1);
+            to = operation == AssistantQueryTemporalOperation.EXPAND
+                ? to is { } oldEnd ? (oldEnd > requestedEnd ? oldEnd : requestedEnd) : requestedEnd
+                : to is { } currentEnd ? (currentEnd < requestedEnd ? currentEnd : requestedEnd) : requestedEnd;
+        }
+        else
+        {
+            if (to is null) return AssistantQueryDateRangeResolution.Unresolved;
+            var requestedStart = AddUnits(to.Value, unit, -amount).AddDays(1);
+            from = operation == AssistantQueryTemporalOperation.EXPAND
+                ? from is { } oldStart ? (oldStart < requestedStart ? oldStart : requestedStart) : requestedStart
+                : from is { } currentStart ? (currentStart > requestedStart ? currentStart : requestedStart) : requestedStart;
+        }
+
+        var modified = new AssistantQueryDateRange(from, to);
+        var resultingDirection = edge == AssistantQueryTemporalEdge.END
+            ? AssistantQueryTemporalDirection.FUTURE
+            : AssistantQueryTemporalDirection.PAST;
+        return IsValidRange(modified, today)
+            ? Resolved(modified, new AssistantQueryAppliedPeriod(AssistantQueryRangeKind.MODIFIED_RANGE,
+                resultingDirection, unit, amount, modified.FromInclusive, modified.ToInclusive))
+            : AssistantQueryDateRangeResolution.Unresolved;
+    }
+
+    private static bool IsValidAmount(AssistantQueryTemporalUnit unit, int amount) => amount > 0 && (unit switch
+    {
+        AssistantQueryTemporalUnit.DAY => amount <= MaximumRollingDays,
+        AssistantQueryTemporalUnit.WEEK => amount <= 520,
+        AssistantQueryTemporalUnit.MONTH => amount <= 120,
+        AssistantQueryTemporalUnit.QUARTER => amount <= 40,
+        AssistantQueryTemporalUnit.YEAR => amount <= 10,
+        _ => false
+    });
+
+    private static DateOnly AddUnits(DateOnly date, AssistantQueryTemporalUnit unit, int amount) => unit switch
+    {
+        AssistantQueryTemporalUnit.DAY => date.AddDays(amount),
+        AssistantQueryTemporalUnit.WEEK => date.AddDays(checked(amount * 7)),
+        AssistantQueryTemporalUnit.MONTH => date.AddMonths(amount),
+        AssistantQueryTemporalUnit.QUARTER => date.AddMonths(checked(amount * 3)),
+        AssistantQueryTemporalUnit.YEAR => date.AddYears(amount),
+        _ => throw new ArgumentOutOfRangeException(nameof(unit))
+    };
+
+    private static AssistantQueryTemporalDirection? ContextDirection(AssistantQueryTemporalDirection direction) => direction switch
+    {
+        AssistantQueryTemporalDirection.CURRENT => AssistantQueryTemporalDirection.CURRENT,
+        AssistantQueryTemporalDirection.PREVIOUS or AssistantQueryTemporalDirection.PAST => AssistantQueryTemporalDirection.PAST,
+        AssistantQueryTemporalDirection.NEXT or AssistantQueryTemporalDirection.FUTURE => AssistantQueryTemporalDirection.FUTURE,
+        _ => null
+    };
+
     private static bool IsValidRange(AssistantQueryDateRange range, DateOnly today)
     {
         if (range.FromInclusive is { Year: < 1900 or > 9998 } || range.ToInclusive is { Year: < 1900 or > 9998 }) return false;
@@ -504,6 +779,9 @@ public static class AssistantQueryDateRangeResolver
 
     private static AssistantQueryDateRangeResolution Resolved(AssistantQueryDateRange range) =>
         AssistantQueryDateRangeResolution.Resolved(range.FromInclusive, range.ToInclusive);
+
+    private static AssistantQueryDateRangeResolution Resolved(AssistantQueryDateRange range, AssistantQueryAppliedPeriod appliedPeriod) =>
+        AssistantQueryDateRangeResolution.Resolved(range, appliedPeriod);
 
     private static bool Set(DateOnly? from, DateOnly? to, out AssistantQueryDateRange range, bool result = true)
     {

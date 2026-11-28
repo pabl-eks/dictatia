@@ -1,3 +1,4 @@
+import { useSelectedRecordFocus } from './assistantNavigation'
 import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ConfirmationDialog } from './ConfirmationDialog'
 import { DurationInput } from './DurationInput'
@@ -206,7 +207,7 @@ function ActivityCard({ activity, section, customer, customerLoading, responsibl
   </li>
 }
 
-export function ActivityTimelinePage({ scope, customerId, customerName, groupId, groupName, currentUserId, role = 'MEMBER', readProblem, onEditingChange, onOperationPendingChange, onCreationLockChange, customerFilterId, directActivity, creationSeed, navigationError }: {
+export function ActivityTimelinePage({ scope, customerId, customerName, groupId, groupName, currentUserId, role = 'MEMBER', readProblem, onEditingChange, onOperationPendingChange, onCreationLockChange, customerFilterId, directActivity, onDismissActivity, creationSeed, onCancelCreation, navigationError }: {
   scope: Scope
   customerId?: string
   customerName?: string
@@ -220,7 +221,9 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   onCreationLockChange?: (locked: boolean) => void
   customerFilterId?: string
   directActivity?: ActivityReference | null
+  onDismissActivity?: () => boolean
   creationSeed?: ActivityCreationSeed | null
+  onCancelCreation?: () => void
   navigationError?: string | null
 }) {
   const { t, phrase, formatDate } = useLocalization()
@@ -279,6 +282,9 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   const [focusedActivityLoading, setFocusedActivityLoading] = useState(false)
   const [focusedActivityError, setFocusedActivityError] = useState<string | null>(null)
   const [focusedActivityAttempt, setFocusedActivityAttempt] = useState(0)
+  const focusedActivityHeading = useSelectedRecordFocus(focusedActivity?.id)
+  const directProblemReader = useRef(readProblem)
+  directProblemReader.current = readProblem
   const [etagById, setEtagById] = useState<Record<string, string>>({})
   const createIdempotencyKey = useRef<string | null>(null)
   const createIdempotencyFingerprint = useRef<string | null>(null)
@@ -306,6 +312,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   const summaryContext = useRef(0)
   const focusedActivityRequest = useRef(0)
   const appliedCreationSeed = useRef<string | null>(null)
+  const formOpenedFromSeed = useRef(false)
   const draftRef = useRef(draft)
   const summaryLengthRef = useRef(summaryLength)
 
@@ -695,6 +702,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   }, [cancelSummaryGeneration])
 
   const openCreate = (trigger?: HTMLElement | null, seed?: ActivityCreationSeed | null) => {
+    formOpenedFromSeed.current = Boolean(seed)
     onEditingChange(true)
     setCoordinatesInputValid(true)
     resetSummaryState()
@@ -766,7 +774,11 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
       credentials: 'include', cache: 'no-store', signal: controller.signal
     })
       .then(async response => {
-        if (!response.ok) throw new Error(await readProblem(response))
+        if (controller.signal.aborted) return
+        if (!response.ok) {
+          if (response.status === 403 || response.status === 404) throw new Error(t('assistant.recordUnavailable'))
+          throw new Error(await directProblemReader.current(response))
+        }
         const activity = await response.json() as Activity
         if (activity.customerId !== directActivity.customerId || activity.id !== directActivity.activityId) {
           throw new Error(t('error.activityResponseMismatch'))
@@ -788,7 +800,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
       controller.abort()
       focusedActivityRequest.current += 1
     }
-  }, [directActivity?.customerId, directActivity?.activityId, focusedActivityAttempt, readProblem])
+  }, [directActivity?.customerId, directActivity?.activityId, focusedActivityAttempt])
   const closeSummaryDialog = () => {
     if (summaryGenerating) return
     setSummaryDialogOpen(false)
@@ -810,6 +822,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   }
   const closeForm = (force = false) => {
     if (formSubmitting && !force) return
+    formOpenedFromSeed.current = false
     resetSummaryState()
     setDiscardFormOpen(false)
     onEditingChange(false)
@@ -820,10 +833,15 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     setFormError(null)
   }
   const draftIsDirty = () => JSON.stringify(draft) !== JSON.stringify(initialDraft.current) || Boolean(summaryProposal)
+  const discardForm = () => {
+    const returnToOrigin = !editingActivity && formOpenedFromSeed.current ? onCancelCreation : undefined
+    closeForm(true)
+    returnToOrigin?.()
+  }
   const cancelForm = (trigger: HTMLElement | null) => {
     if (formSubmitting) return
     if (summaryGenerating) cancelSummaryGeneration()
-    if (!draftIsDirty()) { closeForm(); return }
+    if (!draftIsDirty()) { discardForm(); return }
     discardTrigger.current = trigger instanceof HTMLButtonElement ? trigger : null
     setDiscardFormOpen(true)
   }
@@ -1033,6 +1051,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
         setDeleteDependenciesChecked(false)
         return
       }
+      if (directActivity?.activityId === deleteTarget.id) setFocusedActivityError(t('assistant.recordUnavailable'))
       setFocusedActivity(current => current?.id === deleteTarget.id ? null : current)
       setDeleteTarget(null); setDeleteDependenciesChecked(false); setDeleteDependencyMessage(null); serverStateCache.invalidate(buildCacheKey(cacheContext, 'activities:')); serverStateCache.invalidate(buildCacheKey(cacheContext, 'activity:detail')); restartTimeline()
     } catch (reason) { setTimelineError(localizedFailureMessage(reason, t)) }
@@ -1074,7 +1093,10 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
         else void loadSection(section, generation.current, undefined, timelineReference)
       }}>{t('activity.section.retry', { section: sectionLabel.toLowerCase() })}</button></p>}
       {!state.loading && visibleItems.length === 0 && !state.error && <p role="status" className="empty-state">{t('activity.section.empty', { section: sectionLabel.toLowerCase() })}</p>}
-      {visibleItems.length > 0 && <ul className="record-list">{visibleItems.map(activity => <ActivityCard key={activity.id} activity={activity} section={section} customer={customers.find(item => item.id === activity.customerId) ?? (customerId === activity.customerId && customerName ? { id: activity.customerId, legalName: customerName, tradeName: null } : undefined)} customerLoading={!customers.some(item => item.id === activity.customerId) && !customerName && customerCatalogueLoading} responsible={activeUsers.find(user => user.id === activity.responsibleUserId)} contactNames={activityContactNames} contactNamesLoading={activityContactNamesLoading} expanded={expandedId === activity.id} onToggle={() => setExpandedId(current => current === activity.id ? null : activity.id)} onEdit={trigger => openEdit(activity, trigger)} onDelete={() => openDelete(activity)} currentUserId={currentUserId} role={role} activeUsers={activeUsers} activeUserSearchOptions={activeUserSearchOptions} onSearchUsers={searchResponsibleUsers} readProblem={readProblem} onEditingChange={onEditingChange} onOperationPendingChange={onOperationPendingChange} />)}</ul>}
+      {visibleItems.length > 0 && <ul className="record-list">{visibleItems.map(activity => <ActivityCard key={activity.id} activity={activity} section={section} customer={customers.find(item => item.id === activity.customerId) ?? (customerId === activity.customerId && customerName ? { id: activity.customerId, legalName: customerName, tradeName: null } : undefined)} customerLoading={!customers.some(item => item.id === activity.customerId) && !customerName && customerCatalogueLoading} responsible={activeUsers.find(user => user.id === activity.responsibleUserId)} contactNames={activityContactNames} contactNamesLoading={activityContactNamesLoading} expanded={expandedId === activity.id} onToggle={() => {
+        if (directActivity && onDismissActivity?.() === false) return
+        setExpandedId(current => current === activity.id ? null : activity.id)
+      }} onEdit={trigger => openEdit(activity, trigger)} onDelete={() => openDelete(activity)} currentUserId={currentUserId} role={role} activeUsers={activeUsers} activeUserSearchOptions={activeUserSearchOptions} onSearchUsers={searchResponsibleUsers} readProblem={readProblem} onEditingChange={onEditingChange} onOperationPendingChange={onOperationPendingChange} />)}</ul>}
       <div ref={sentinel} aria-hidden="true" className="activity-load-sentinel" />
       {state.hasMore && <button type="button" className="secondary-button activity-load-more" disabled={state.loading} onClick={() => loadMore(section)}>{t('activity.section.loadMore', { section: sectionLabel.toLowerCase() })}</button>}
     </section>
@@ -1104,7 +1126,10 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     {focusedActivityLoading && <p role="status">{phrase('Loading the selected Activity…')}</p>}
     {focusedActivityError && <p role="alert" className="feedback error-feedback">{focusedActivityError} <button type="button" className="link-button inline-action" onClick={() => setFocusedActivityAttempt(value => value + 1)}>{phrase('Retry selected Activity')}</button></p>}
     {focusedActivity && <section className="focused-activity" aria-labelledby="focused-activity-title">
-      <h3 id="focused-activity-title">{phrase('Selected Activity')}</h3>
+      <div className="selected-record-heading">
+        <h3 id="focused-activity-title" tabIndex={-1} ref={focusedActivityHeading}>{phrase('Selected Activity')}</h3>
+        {onDismissActivity && <button type="button" className="link-button" onClick={onDismissActivity}>{t('assistant.clearSelection')}</button>}
+      </div>
       <ul className="record-list"><ActivityCard activity={focusedActivity} section={focusedActivitySection} customer={customers.find(item => item.id === focusedActivity.customerId)} customerLoading={!customers.some(item => item.id === focusedActivity.customerId) && customerCatalogueLoading} responsible={activeUsers.find(user => user.id === focusedActivity.responsibleUserId)} contactNames={activityContactNames} contactNamesLoading={activityContactNamesLoading} expanded={expandedId === focusedActivity.id} onToggle={() => setExpandedId(current => current === focusedActivity.id ? null : focusedActivity.id)} onEdit={trigger => openEdit(focusedActivity, trigger)} onDelete={() => openDelete(focusedActivity)} currentUserId={currentUserId} role={role} activeUsers={activeUsers} activeUserSearchOptions={activeUserSearchOptions} onSearchUsers={searchResponsibleUsers} readProblem={readProblem} onEditingChange={onEditingChange} onOperationPendingChange={onOperationPendingChange} /></ul>
     </section>}
     <div className="activity-timeline-columns">{renderSection('upcoming', upcoming, sentinelUpcoming)}{renderSection('history', history, sentinelHistory)}</div>
@@ -1174,6 +1199,6 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
       onConfirm={() => void confirmDelete()}
     />}
     {replaceSummaryOpen && <ConfirmationDialog title={t('activity.replaceTitle')} description={t('activity.replaceDescription')} confirmLabel={t('activity.replaceSummary')} returnFocus={null} onCancel={() => setReplaceSummaryOpen(false)} onConfirm={applySummaryProposal} />}
-    {discardFormOpen && <ConfirmationDialog title={t('activity.discardTitle')} description={t('activity.discardDescription')} confirmLabel={t('common.discardChanges')} returnFocus={discardTrigger.current} onCancel={() => setDiscardFormOpen(false)} onConfirm={() => closeForm(true)} />}
+    {discardFormOpen && <ConfirmationDialog title={t('activity.discardTitle')} description={t('activity.discardDescription')} confirmLabel={t('common.discardChanges')} returnFocus={discardTrigger.current} onCancel={() => setDiscardFormOpen(false)} onConfirm={discardForm} />}
   </section>
 }

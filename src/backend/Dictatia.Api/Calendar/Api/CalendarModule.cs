@@ -53,7 +53,7 @@ public static class CalendarModule
         HttpContext context,
         AuthenticationService authentication,
         ActivityCalendarQueryService queryService,
-        ActivityResponsibleUserLookup responsibleUsers,
+        UserDisplayNameLookup responsibleUsers,
         CancellationToken cancellationToken)
     {
         context.Response.Headers.CacheControl = "no-store";
@@ -84,7 +84,7 @@ public static class CalendarModule
         HttpContext context,
         AuthenticationService authentication,
         CommitmentCalendarQueryService queryService,
-        CommitmentAssignedUserLookup assignedUsers,
+        UserDisplayNameLookup assignedUsers,
         CancellationToken cancellationToken)
     {
         context.Response.Headers.CacheControl = "no-store";
@@ -120,7 +120,7 @@ public static class CalendarModule
             return false;
         }
 
-        if (await authentication.GetActiveIdentityAsync(context.User, cancellationToken) is not null) return true;
+        if (await authentication.GetActiveUserIdAsync(context.User, cancellationToken) is not null) return true;
         await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
         return false;
     }

@@ -406,13 +406,11 @@ public sealed class DemoDataIntegrationTests(IdentityPostgresFixture postgres) :
             new CreateCustomerCommand("Human confirmed fictional customer", null, null, "ES", null, null,
                 null, null, null, []), admin!.Id, CancellationToken.None);
 
-        Assert.NotNull(result.Customer);
+        Assert.NotNull(result.Id);
         Assert.Empty(result.Errors);
-        Assert.Equal(CustomerCreationOrigin.HUMAN_CONFIRMED_AI_PROPOSAL, result.Customer!.CreationOrigin);
-        Assert.Equal(admin.Id, result.Customer.CreatedByUserId);
         await transaction.CommitAsync();
 
-        var reloaded = await db.Customers.SingleAsync(customer => customer.Id == result.Customer.Id);
+        var reloaded = await db.Customers.SingleAsync(customer => customer.Id == result.Id);
         Assert.Equal(CustomerCreationOrigin.HUMAN_CONFIRMED_AI_PROPOSAL, reloaded.CreationOrigin);
         Assert.Equal(admin.Id, reloaded.CreatedByUserId);
     }

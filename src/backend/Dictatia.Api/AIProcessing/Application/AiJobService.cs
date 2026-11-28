@@ -1,3 +1,4 @@
+using Dictatia.Api.Shared.Application;
 using System.Security.Cryptography;
 using System.Text;
 using Dictatia.Api.AIProcessing.Domain;
@@ -27,12 +28,18 @@ public sealed record AiJobRetryResult(AiJob? Job, bool Replayed, string? Conflic
 
 public sealed class AiJobService(
     DictatiaDbContext db,
+    IdempotencyStore idempotency,
     IPrivateNoteJobSource privateNoteJobSource,
     TimeProvider timeProvider,
     ActiveMembershipService memberships,
     AiJobResultValidator resultValidator,
     IOptions<AiJobResultLimitsOptions> resultLimits)
 {
+
+    internal async Task<bool> HasWorkspaceDataAsync(CancellationToken cancellationToken) =>
+        await db.AiJobs.AnyAsync(cancellationToken) ||
+        await db.AiProposals.AnyAsync(cancellationToken);
+
     private const string RetryOperation = "ai-job.retry";
 
     public async Task<AiJobCreateResult> CreateAsync(
@@ -143,7 +150,7 @@ public sealed class AiJobService(
 
         if (existingOperation is not null)
         {
-            db.CustomerCreationOperations.Remove(existingOperation);
+            idempotency.Remove(existingOperation);
             await db.SaveChangesAsync(cancellationToken);
         }
 
@@ -173,7 +180,7 @@ public sealed class AiJobService(
         }
         if (existingOperation is not null)
         {
-            db.CustomerCreationOperations.Remove(existingOperation);
+            idempotency.Remove(existingOperation);
             await db.SaveChangesAsync(cancellationToken);
         }
 
@@ -194,7 +201,7 @@ public sealed class AiJobService(
             .AsNoTracking()
             .SingleOrDefaultAsync(cancellationToken);
         if (job is null) return AiJobRetryResult.Conflict("not_found");
-        if (await memberships.GetForUserAsync(ownerUserId, cancellationToken) is null)
+        if (!await memberships.IsActiveAsync(ownerUserId, cancellationToken))
             return AiJobRetryResult.Conflict("owner_inactive");
         if (job.ExecutionNumber != expectedExecutionNumber)
             return AiJobRetryResult.Conflict("execution_conflict");
@@ -252,9 +259,9 @@ public sealed class AiJobService(
             """, cancellationToken);
         if (updated != 1) return AiJobRetryResult.Conflict("retry_not_allowed");
 
-        db.CustomerCreationOperations.Add(new CustomerCreationOperation(
+        idempotency.Record(
             "user", ownerUserId, RetryOperation, idempotencyKey, requestFingerprint,
-            customerId: null, targetCustomerId: jobId, addressId: null, now));
+            customerId: null, targetCustomerId: jobId, addressId: null, now);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
@@ -294,15 +301,12 @@ public sealed class AiJobService(
         return AiJobSourceFingerprint.Compute(privateNoteId, clipIds);
     }
 
-    private Task<CustomerCreationOperation?> FindRetryOperationAsync(
+    private Task<StoredIdempotencyOperation?> FindRetryOperationAsync(
         Guid ownerUserId,
         Guid jobId,
         string idempotencyKey,
         CancellationToken cancellationToken) =>
-        db.CustomerCreationOperations.SingleOrDefaultAsync(operation =>
-            operation.ActorKind == "user" && operation.ActorId == ownerUserId &&
-            operation.Operation == RetryOperation && operation.TargetCustomerId == jobId &&
-            operation.IdempotencyKey == idempotencyKey, cancellationToken);
+        idempotency.FindAsync("user", ownerUserId, RetryOperation, jobId, idempotencyKey, cancellationToken);
 
     private async Task MarkRetrySourceFailureAsync(AiJob job, string failureCode, CancellationToken cancellationToken)
     {

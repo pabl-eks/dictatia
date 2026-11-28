@@ -1,3 +1,4 @@
+using Dictatia.Api.Shared.Infrastructure;
 using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Customers.Domain;
 using Dictatia.Api.AIProcessing.Domain;

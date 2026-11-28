@@ -1,3 +1,5 @@
+using Dictatia.Api.AIProcessing.Application;
+using Dictatia.Api.Recordings.Application;
 using System.Data;
 using System.Reflection;
 using System.Text.Json;
@@ -34,6 +36,8 @@ public sealed record DemoDataSeedOutcome(DemoDataSeedResult? Result, string? Con
 
 public sealed class DemoDataSeedService(
     DictatiaDbContext db,
+    AiJobService jobs,
+    PrivateNoteService recordings,
     CommercialGroupService commercialGroups,
     CustomerService customers,
     ContactService contacts,
@@ -87,18 +91,18 @@ public sealed class DemoDataSeedService(
                 var fixture = LoadFixture();
                 var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
                 var dateBasedRandom = new Random(DateOnly.FromDateTime(nowUtc).DayNumber);
-                var createdGroups = new Dictionary<string, CommercialGroup>(StringComparer.Ordinal);
+                var createdGroups = new Dictionary<string, Guid>(StringComparer.Ordinal);
                 foreach (var groupFixture in fixture.Groups)
                 {
                     var created = await commercialGroups.CreateForDemoDataInTransactionAsync(
                         groupFixture.Name, groupFixture.Description, administratorUserId, nowUtc, cancellationToken);
-                    if (created.Group is null)
+                    if (created is not { } createdGroupId)
                         throw new InvalidOperationException("The versioned demo fixture contains invalid CommercialGroup data.");
-                    createdGroups.Add(groupFixture.Key, created.Group);
+                    createdGroups.Add(groupFixture.Key, createdGroupId);
                 }
                 await db.SaveChangesAsync(cancellationToken);
 
-                var createdCustomers = new List<(DemoCustomer Fixture, Dictatia.Api.Customers.Domain.Customer Customer)>(fixture.Customers.Count);
+                var createdCustomers = new List<(DemoCustomer Fixture, Guid CustomerId)>(fixture.Customers.Count);
                 foreach (var customerFixture in fixture.Customers)
                 {
                     Guid? commercialGroupId = null;
@@ -106,7 +110,7 @@ public sealed class DemoDataSeedService(
                     {
                         if (!createdGroups.TryGetValue(groupKey, out var group))
                             throw new InvalidOperationException("The versioned demo fixture references an unknown CommercialGroup.");
-                        commercialGroupId = group.Id;
+                        commercialGroupId = group;
                     }
                     var command = new CreateCustomerCommand(
                         customerFixture.LegalName, null, null, "ES", null, null, null, null, commercialGroupId,
@@ -115,9 +119,9 @@ public sealed class DemoDataSeedService(
                             customerFixture.Latitude, customerFixture.Longitude)]);
                     var created = await customers.CreateForDemoDataInTransactionAsync(
                         command, administratorUserId, nowUtc, cancellationToken);
-                    if (created.Customer is null)
+                    if (created.Id is not { } createdCustomerId)
                         throw new InvalidOperationException("The versioned demo fixture contains invalid Customer data.");
-                    createdCustomers.Add((customerFixture, created.Customer));
+                    createdCustomers.Add((customerFixture, createdCustomerId));
                 }
 
                 // Persist Customers first so ActivityService can apply its normal customer lock and reference checks.
@@ -127,7 +131,7 @@ public sealed class DemoDataSeedService(
                 var visitIdsByCustomer = new Dictionary<Guid, Guid>();
                 for (var customerIndex = 0; customerIndex < createdCustomers.Count; customerIndex++)
                 {
-                    var (customerFixture, customer) = createdCustomers[customerIndex];
+                    var (customerFixture, customerId) = createdCustomers[customerIndex];
                     for (var activityIndex = 0; activityIndex < fixture.Activities.Count; activityIndex++)
                     {
                         var template = fixture.Activities[activityIndex];
@@ -158,12 +162,12 @@ public sealed class DemoDataSeedService(
                                 status == ActivityStatus.COMPLETED ? startsAtUtc.AddMinutes(45) : null,
                                 null, summary, location, null, [], latitude, longitude);
                             var created = await activities.CreateForDemoDataInTransactionAsync(
-                                customer.Id, command, administratorUserId, nowUtc, cancellationToken);
-                            if (created.Activity is null)
+                                customerId, command, administratorUserId, nowUtc, cancellationToken);
+                            if (created.Id is not { } createdActivityId)
                                 throw new InvalidOperationException("The versioned demo fixture contains invalid Activity data.");
                             counts[template.Type]++;
                             if (type == ActivityType.VISIT && status == ActivityStatus.COMPLETED)
-                                visitIdsByCustomer[customer.Id] = created.Activity.Id;
+                                visitIdsByCustomer[customerId] = createdActivityId;
                         }
                     }
                 }
@@ -175,18 +179,18 @@ public sealed class DemoDataSeedService(
                 var commitmentCount = 0;
                 for (var customerIndex = 0; customerIndex < createdCustomers.Count; customerIndex++)
                 {
-                    var (customerFixture, customer) = createdCustomers[customerIndex];
+                    var (customerFixture, customerId) = createdCustomers[customerIndex];
                     foreach (var contactFixture in fixture.Contacts)
                     {
                         var created = await contacts.CreateForDemoDataInTransactionAsync(
-                            customer.Id, contactFixture.Name, contactFixture.Role, null, null,
+                            customerId, contactFixture.Name, contactFixture.Role, null, null,
                             administratorUserId, nowUtc, cancellationToken);
-                        if (created.Contact is null)
+                        if (created is null)
                             throw new InvalidOperationException("The versioned demo fixture contains invalid Contact data.");
                         contactCount++;
                     }
 
-                    if (!visitIdsByCustomer.TryGetValue(customer.Id, out var visitId))
+                    if (!visitIdsByCustomer.TryGetValue(customerId, out var visitId))
                         throw new InvalidOperationException("The versioned demo fixture did not produce a visit Activity for a Customer.");
                     foreach (var commitmentFixture in fixture.Commitments)
                     {
@@ -199,10 +203,10 @@ public sealed class DemoDataSeedService(
                         var dueDate = ToBusinessDay(DateOnly.FromDateTime(nowUtc.AddDays(dueOffsetDays)), dueOffsetDays > 0);
                         var command = new CommitmentService.CreateCommitmentCommand(
                             RenderDemoText(commitmentFixture.Description, customerFixture), category,
-                            administratorUserId, dueDate, visitId, customer.Id);
+                            administratorUserId, dueDate, visitId, customerId);
                         var created = await commitments.CreateForDemoDataInTransactionAsync(
-                            command, customer.Id, visitId, administratorUserId, nowUtc, cancellationToken);
-                        if (created.Commitment is null)
+                            command, customerId, visitId, administratorUserId, nowUtc, cancellationToken);
+                        if (created.Id is null)
                             throw new InvalidOperationException("The versioned demo fixture contains invalid Commitment data.");
                         commitmentCount++;
                     }
@@ -240,18 +244,12 @@ public sealed class DemoDataSeedService(
     }
 
     private async Task<bool> IsBusinessWorkspaceEmptyAsync(CancellationToken cancellationToken) =>
-        !await db.Customers.AnyAsync(cancellationToken) &&
-        !await db.CustomerAddresses.AnyAsync(cancellationToken) &&
-        !await db.CommercialGroups.AnyAsync(cancellationToken) &&
-        !await db.Contacts.AnyAsync(cancellationToken) &&
-        !await db.Activities.AnyAsync(cancellationToken) &&
-        !await db.ActivityContacts.AnyAsync(cancellationToken) &&
-        !await db.Commitments.AnyAsync(cancellationToken) &&
-        !await db.PrivateNotes.AnyAsync(cancellationToken) &&
-        !await db.PrivateNoteAudioClips.AnyAsync(cancellationToken) &&
-        !await db.AiJobs.AnyAsync(cancellationToken) &&
-        !await db.AiProposals.AnyAsync(cancellationToken) &&
-        !await db.CustomerDeletionAudits.AnyAsync(cancellationToken);
+        !await customers.HasWorkspaceDataAsync(cancellationToken) &&
+        !await contacts.HasWorkspaceDataAsync(cancellationToken) &&
+        !await activities.HasWorkspaceDataAsync(cancellationToken) &&
+        !await commitments.HasWorkspaceDataAsync(cancellationToken) &&
+        !await recordings.HasWorkspaceDataAsync(cancellationToken) &&
+        !await jobs.HasWorkspaceDataAsync(cancellationToken);
 
     private static DemoDataFixture LoadFixture()
     {

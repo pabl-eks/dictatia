@@ -154,10 +154,6 @@ button:disabled { cursor: wait; opacity: .65; }
 .collapse-toggle, .menu-toggle { margin: 0; padding: .45rem .6rem; color: #c4d1da; background: transparent; }
 .menu-toggle { display: none; }
 .app-content { width: min(100%, 78rem); margin: 0 auto; padding: clamp(1rem, 3vw, 2.5rem); }
-.workspace-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: .35rem 1rem; margin-bottom: 1.5rem; }
-.workspace-heading .eyebrow { flex-basis: 100%; margin: 0; }
-.workspace-heading h1 { margin: 0; font-size: clamp(1.6rem, 4vw, 2.35rem); }
-.workspace-heading .lead { margin: 0; font-size: .95rem; }
 .page-section { width: 100%; }
 .page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem; }
 .page-header h2 { margin: .3rem 0; font-size: clamp(1.5rem, 3vw, 2.1rem); }
@@ -269,6 +265,11 @@ button:disabled { cursor: wait; opacity: .65; }
 .activity-card-details { display: grid; gap: .35rem; padding-top: .65rem; border-top: 1px solid #294453; color: #d6e0e9; }
 .activity-card-details p { margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
 .focused-activity { margin-block: 1rem; padding: 1rem; border: 1px solid var(--accent, #74d1c3); border-radius: .75rem; }
+.selected-record { outline: 2px solid var(--accent, #74d1c3); outline-offset: 2px; }
+.selected-record-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: .5rem 1rem; }
+.selected-record-heading h3 { margin-block: 0 .25rem; }
+.selected-record-heading h3, .customer-detail-header h2 { scroll-margin-top: 5rem; }
+.assistant-return-link { display: inline-block; margin-block-end: .5rem; }
 .commitments-section { display: grid; gap: .75rem; margin-top: .65rem; padding-top: .75rem; border-top: 1px solid #294453; }
 .commitments-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; }
 .commitments-heading h4 { margin: 0; color: #78d5c5; }
@@ -394,7 +395,6 @@ button:disabled { cursor: wait; opacity: .65; }
 .detail-tabs button { margin: 0; padding: .7rem 1rem; border-radius: .45rem .45rem 0 0; color: #9db0bd; background: transparent; }
 .detail-tabs button.active { color: #102019; background: #78d5c5; }
 .tab-count { margin-left: .25rem; font-size: .8rem; }
-.concurrency-note { color: #9db0bd; font-size: .9rem; }
 .address-section, .admin-content { display: grid; gap: 1rem; }
 .section-heading h3 { margin: 0; }
 .record-list { display: grid; gap: .75rem; margin: 0; padding: 0; list-style: none; }

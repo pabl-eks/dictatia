@@ -87,12 +87,32 @@ public sealed class AuthRateLimiter(IMemoryCache cache)
             identityLimit);
 
     /// <summary>
-    /// AI job creation is bounded separately from retry so an owner can still
-    /// recover a failed job after reaching the new-job creation limit. The
-    /// authenticated identity is resolved before this method is called.
+    /// Assistant text and voice queries share the same per-identity minute
+    /// and hour quotas, in addition to the existing source-IP abuse limit.
+    /// The authenticated identity is resolved before this method is called.
     /// </summary>
-    public RateLimitDecision TryConsumeAssistantQuery(string remoteIp, string identity) =>
-        TryConsumeWindow("assistant-query", remoteIp, identity, TimeSpan.FromMinutes(1), ipLimit: 30, identityLimit: 5);
+    public RateLimitDecision TryConsumeAssistantQuery(string remoteIp, string identity)
+    {
+        var ipBucket = GetBucket($"auth:assistant-query:ip:{remoteIp}", TechnicalWindow);
+        var minuteIdentityBucket = GetBucket($"auth:assistant-query:identity:{identity}", TechnicalWindow);
+        var hourIdentityBucket = GetBucket($"auth:assistant-query:identity-hour:{identity}", TimeSpan.FromHours(1));
+
+        lock (ipBucket)
+        {
+            lock (minuteIdentityBucket)
+            {
+                lock (hourIdentityBucket)
+                {
+                    return ConsumeIfAvailable(
+                    [
+                        (ipBucket, 30, TechnicalWindow),
+                        (minuteIdentityBucket, 30, TechnicalWindow),
+                        (hourIdentityBucket, 600, TimeSpan.FromHours(1))
+                    ]);
+                }
+            }
+        }
+    }
     public RateLimitDecision TryConsumeAiJobCreation(string remoteIp, string identity) =>
         TryConsumeWindow(
             "ai-job-create",
@@ -168,12 +188,19 @@ public sealed class AuthRateLimiter(IMemoryCache cache)
             window = AdministrativeWindow;
         }
 
+        return ConsumeIfAvailable(buckets.Select(bucket => (bucket.Bucket, bucket.Limit, window)).ToArray());
+    }
+
+    private static RateLimitDecision ConsumeIfAvailable(
+        (Bucket Bucket, int Limit, TimeSpan Window)[] buckets)
+    {
+        var now = DateTime.UtcNow;
         var retryAfter = 0;
-        foreach (var (bucket, limit) in buckets)
+        foreach (var (bucket, limit, _) in buckets)
         {
             if (bucket.Count >= limit)
             {
-                retryAfter = Math.Max(retryAfter, Math.Max(1, (int)Math.Ceiling((bucket.ExpiresAtUtc - DateTime.UtcNow).TotalSeconds)));
+                retryAfter = Math.Max(retryAfter, Math.Max(1, (int)Math.Ceiling((bucket.ExpiresAtUtc - now).TotalSeconds)));
             }
         }
 
@@ -182,11 +209,10 @@ public sealed class AuthRateLimiter(IMemoryCache cache)
             return new RateLimitDecision(false, retryAfter);
         }
 
-        var expiresAtUtc = DateTime.UtcNow.Add(window);
-        foreach (var (bucket, _) in buckets)
+        foreach (var (bucket, _, window) in buckets)
         {
             bucket.Count++;
-            bucket.ExpiresAtUtc = bucket.ExpiresAtUtc == default ? expiresAtUtc : bucket.ExpiresAtUtc;
+            bucket.ExpiresAtUtc = bucket.ExpiresAtUtc == default ? now.Add(window) : bucket.ExpiresAtUtc;
         }
 
         return new RateLimitDecision(true, 0);

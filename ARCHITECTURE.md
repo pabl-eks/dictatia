@@ -87,6 +87,14 @@ Avoid binding business entities to EF Core types, HTTP request DTOs or provider-
 - No distributed events infrastructure in MVP. Introduce durable outbox/webhooks only when V1 integration requirements warrant it.
 - Keep read projections simple. Avoid cross-module SQL joins in business logic; add a documented read model if performance demands it.
 
+Shared operation idempotency is a technical application capability with a
+single scoped store. The existing PostgreSQL table keeps its physical name and
+schema. Coordinators share the scoped context and transaction with module-owned
+operations. Their internal results contain identifiers and explicit outcomes.
+Identity owns the membership lock used for guarded AI job updates and the
+ASP.NET Identity persistence model. [ADR-011](docs/adr/ADR-011-shared-idempotency-and-transaction-participation.md)
+records the lock order and replay guarantees.
+
 ## 6. Clean Architecture inside each module
 
 ```text
@@ -188,6 +196,13 @@ responsible member and an opaque concurrency token. Historical responsible
 references are resolved to display labels through a least-privilege lookup;
 unresolved labels never expose UUIDs. Commercial Group scope is resolved through the current Customer
 membership; no Activity-to-Group foreign key is introduced.
+
+Customers owns the timeline's existence lookup and Commercial Group membership
+projection. The projection exposes only customer IDs from the same scoped LINQ
+provider. Activities composes those IDs into its timeline filter, so PostgreSQL
+filters, sorts and applies the cursor limit in one command for the group page.
+Identity owns active-member validation and locks and historical user display-name
+lookups used by Activities and Commitments.
 
 The runtime API has a read-only global activity query plus nested Customer CRUD
 routes for the implemented MVP-007 subset. `activities.read` and `activities.write` are independent integration

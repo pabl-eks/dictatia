@@ -208,13 +208,13 @@ public static class ActivitySummaryEndpoints
             return new SummaryActor("integration", $"integration:{integrationId:D}");
         }
 
-        if (await authentication.GetActiveIdentityAsync(context.User, cancellationToken) is not { } identity)
+        if (await authentication.GetActiveUserIdAsync(context.User, cancellationToken) is not { } userId)
         {
             await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
             return null;
         }
 
-        return new SummaryActor("user", $"user:{identity.User.Id:D}");
+        return new SummaryActor("user", $"user:{userId:D}");
     }
 
     private static async Task<byte[]?> ReadBodyAsync(HttpContext context, CancellationToken cancellationToken)

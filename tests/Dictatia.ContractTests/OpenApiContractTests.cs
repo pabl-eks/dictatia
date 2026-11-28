@@ -1010,23 +1010,64 @@ public sealed class OpenApiContractTests
 
         var schemas = Mapping(Mapping(document, "components"), "schemas");
         var queryRequest = Mapping(schemas, "AssistantQueryRequest");
-        Assert.Equal("2000", Scalar(Mapping(Mapping(queryRequest, "properties"), "queryText"), "maxLength"));
+        var queryRequestProperties = Mapping(queryRequest, "properties");
+        Assert.Equal("2000", Scalar(Mapping(queryRequestProperties, "queryText"), "maxLength"));
+        var semanticContext = Mapping(queryRequestProperties, "conversationContext");
+        var semanticContextReference = Assert.IsType<YamlMappingNode>(Sequence(semanticContext, "allOf").Children.Single());
+        Assert.Equal("#/components/schemas/AssistantQueryConversationContext", Scalar(semanticContextReference, "$ref"));
+        var semanticContextSchema = Mapping(schemas, "AssistantQueryConversationContext");
+        var contextProperties = Mapping(semanticContextSchema, "properties");
+        foreach (var property in new[] { "overdueOnly", "customerFilterId", "rangeKind", "rangeDirection", "rangeUnit", "rangeAmount" })
+            Assert.Contains(contextProperties.Children.Keys, key => key.ToString() == property);
+        var customerReferences = Mapping(contextProperties, "customerReferences");
+        Assert.Equal("10", Scalar(customerReferences, "maxItems"));
+        Assert.Equal("#/components/schemas/AssistantQueryCustomerReference", Scalar(Mapping(customerReferences, "items"), "$ref"));
+        var recentExchanges = Mapping(contextProperties, "recentExchanges");
+        Assert.Equal("5", Scalar(recentExchanges, "maxItems"));
+        Assert.Equal("#/components/schemas/AssistantQueryExchangeSummary", Scalar(Mapping(recentExchanges, "items"), "$ref"));
+        var requiredContextFields = Sequence(semanticContextSchema, "required").Children.Select(node => node.ToString());
+        Assert.DoesNotContain("recentExchanges", requiredContextFields);
+        foreach (var field in new[] { "unrestrictedPeriod", "titleSearch", "resultLimit", "sortOrder" })
+        {
+            Assert.Contains(contextProperties.Children.Keys, key => key.ToString() == field);
+            Assert.DoesNotContain(field, requiredContextFields);
+        }
+        Assert.Equal("120", Scalar(Mapping(contextProperties, "titleSearch"), "maxLength"));
+        Assert.Equal("25", Scalar(Mapping(contextProperties, "resultLimit"), "maximum"));
+        Assert.DoesNotContain("pendingCustomerSelection", requiredContextFields);
         var response = Mapping(schemas, "AssistantQueryResponse");
+        Assert.Equal(2, Sequence(Mapping(Mapping(response, "properties"), "conversationContext"), "oneOf").Children.Count);
+        Assert.Equal(2, Sequence(Mapping(Mapping(response, "properties"), "appliedPeriod"), "oneOf").Children.Count);
+        Assert.Contains("CAPABILITY_DISCOVERY", Sequence(Mapping(Mapping(response, "properties"), "intent"), "enum").Children.Select(node => node.ToString()));
         Assert.Contains("UPCOMING_ACTIVITIES", Sequence(Mapping(Mapping(response, "properties"), "intent"), "enum").Children.Select(node => node.ToString()));
+        Assert.Contains("RECENT_CALLS", Sequence(Mapping(Mapping(response, "properties"), "intent"), "enum").Children.Select(node => node.ToString()));
+        Assert.Contains("CUSTOMER_LAST_CALL", Sequence(Mapping(Mapping(response, "properties"), "intent"), "enum").Children.Select(node => node.ToString()));
         Assert.Contains("TEMPORAL_REFERENCE_UNRESOLVED", Sequence(Mapping(Mapping(response, "properties"), "clarificationCode"), "enum").Children.Select(node => node.ToString()));
         Assert.Contains("CUSTOMER_LAST_VISIT", Sequence(Mapping(Mapping(response, "properties"), "intent"), "enum").Children.Select(node => node.ToString()));
         Assert.Contains("CUSTOMER_ACTIVITY_GAPS", Sequence(Mapping(Mapping(response, "properties"), "intent"), "enum").Children.Select(node => node.ToString()));
         var item = Mapping(schemas, "AssistantQueryItem");
         var itemProperties = Mapping(item, "properties");
         Assert.Contains("recordId", itemProperties.Children.Keys.Select(key => key.ToString()));
+        Assert.Contains("customerId", itemProperties.Children.Keys.Select(key => key.ToString()));
         Assert.DoesNotContain("privateNoteId", itemProperties.Children.Keys.Select(key => key.ToString()), StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("aiJobId", itemProperties.Children.Keys.Select(key => key.ToString()), StringComparer.OrdinalIgnoreCase);
 
         var voiceRequest = Mapping(Mapping(Mapping(voice, "requestBody"), "content"), "multipart/form-data");
         Assert.Equal("#/components/schemas/AssistantQueryVoiceRequest", Scalar(Mapping(voiceRequest, "schema"), "$ref"));
         var voiceSchema = Mapping(schemas, "AssistantQueryVoiceRequest");
-        var audio = Mapping(voiceSchema, "properties");
-        Assert.Equal("binary", Scalar(Mapping(audio, "audio"), "format"));
+        var voiceProperties = Mapping(voiceSchema, "properties");
+        Assert.Equal("binary", Scalar(Mapping(voiceProperties, "audio"), "format"));
+        var voiceSemanticContext = Mapping(voiceProperties, "conversationContext");
+        Assert.Equal("string", Scalar(voiceSemanticContext, "type"));
+        Assert.Equal("application/json", Scalar(voiceSemanticContext, "contentMediaType"));
+        var voiceResponses = Mapping(voice, "responses");
+        foreach (var status in new[] { "422", "502", "503", "504" }) AssertNoStoreHeader(voice, status);
+        var transcriptError = Mapping(Mapping(Mapping(Mapping(voiceResponses, "502"), "content"), "application/problem+json"), "schema");
+        Assert.Equal("#/components/schemas/ProblemDetails", Scalar(transcriptError, "$ref"));
+        var problemDetails = Mapping(schemas, "ProblemDetails");
+        var problemTranscript = Mapping(Mapping(problemDetails, "properties"), "transcribedQueryText");
+        Assert.Equal("2000", Scalar(problemTranscript, "maxLength"));
+        Assert.Contains("never stored or logged", Scalar(problemTranscript, "description") ?? string.Empty, StringComparison.OrdinalIgnoreCase);
         var voiceContent = Mapping(Mapping(Mapping(voice, "responses"), "200"), "content");
         var voiceResponse = Mapping(Mapping(voiceContent, "application/json"), "schema");
         Assert.Equal("#/components/schemas/AssistantQueryResponse", Scalar(voiceResponse, "$ref"));

@@ -237,4 +237,21 @@ describe('HomeDashboard', () => {
     expect(await screen.findByText('Assistant mounts here.')).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Assistant' })).toBeInTheDocument()
   })
+
+  it('routes the recording shortcut into the existing Private Notes create flow', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.startsWith('/api/v1/commitments?')) return jsonResponse({ items: [], total: 0 })
+      if (path.startsWith('/api/v1/ai-proposals?')) return jsonResponse({ items: [], total: 0 })
+      if (path === '/api/v1/activities?section=upcoming&limit=1') return jsonResponse({ items: [], timelineReference: 'record-shortcut' })
+      if (path.startsWith('/api/v1/activities?')) return jsonResponse({ items: [] })
+      throw new Error('Unexpected request: ' + path)
+    })
+    const navigate = vi.fn()
+    render(<HomeDashboard readProblem={async () => 'Request failed.'} navigate={navigate} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Record a private note' }))
+
+    expect(navigate).toHaveBeenCalledWith('/private-notes?new=record&start=recording')
+  })
 })

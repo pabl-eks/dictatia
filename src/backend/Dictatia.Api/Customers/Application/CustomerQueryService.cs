@@ -16,10 +16,16 @@ public sealed record CustomerListResult(IReadOnlyList<CustomerListItem> Items, i
 public sealed record DuplicateCandidate(Guid Id, string LegalName, string? TradeName, string? TaxIdentifier,
     string TaxCountryCode, bool IsActive, double Relevance);
 public sealed record ProposalCustomerMatchCandidate(Guid CustomerId, string DisplayName, bool IsExact);
+public sealed record CustomerActivityReference(Guid Id, string LegalName);
 
 public sealed class CustomerQueryService(DictatiaDbContext db)
 {
     private const double SimilarityThreshold = 0.30;
+
+    public Task<CustomerActivityReference?> FindActivityReferenceAsync(Guid id, CancellationToken cancellationToken) =>
+        db.Customers.AsNoTracking().Where(customer => customer.Id == id)
+            .Select(customer => new CustomerActivityReference(customer.Id, customer.LegalName))
+            .SingleOrDefaultAsync(cancellationToken);
 
     public async Task<CustomerListResult> ListAsync(CustomerListQuery request, CancellationToken cancellationToken)
     {

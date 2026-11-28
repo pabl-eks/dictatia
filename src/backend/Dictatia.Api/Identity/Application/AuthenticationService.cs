@@ -78,6 +78,13 @@ public sealed class AuthenticationService(
             : new AuthenticatedIdentity(user, membership.Role);
     }
 
+    public async Task<Guid?> GetActiveUserIdAsync(ClaimsPrincipal? principal, CancellationToken cancellationToken) =>
+        (await GetActiveIdentityAsync(principal, cancellationToken))?.User.Id;
+
+    public async Task<ActiveActor?> GetActiveActorAsync(ClaimsPrincipal? principal, CancellationToken cancellationToken) =>
+        await GetActiveIdentityAsync(principal, cancellationToken) is { } identity
+            ? new ActiveActor(identity.User.Id, identity.Role) : null;
+
     public async Task<bool> UpdatePreferredLanguageAsync(ApplicationUser user, string language)
     {
         if (!SupportedLanguage.IsSupported(language))
@@ -90,6 +97,8 @@ public sealed class AuthenticationService(
         return result.Succeeded;
     }
 }
+
+public sealed record ActiveActor(Guid UserId, WorkspaceRole Role);
 
 public sealed record AuthenticatedIdentity(ApplicationUser User, WorkspaceRole Role);
 

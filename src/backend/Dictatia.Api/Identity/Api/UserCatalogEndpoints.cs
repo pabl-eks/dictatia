@@ -1,9 +1,6 @@
 using Dictatia.Api.Identity.Application;
-using Dictatia.Api.Identity.Domain;
-using Dictatia.Api.Identity.Infrastructure;
 using Dictatia.Api.Identity.Infrastructure.Security;
 using Dictatia.Api.Infrastructure;
-using Microsoft.EntityFrameworkCore;
 
 namespace Dictatia.Api.Identity.Api;
 
@@ -26,7 +23,7 @@ public static class UserCatalogEndpoints
     private static async Task<IResult> ListActiveUsers(
         HttpContext context,
         AuthenticationService authentication,
-        DictatiaDbContext db,
+        UserDisplayNameLookup users,
         int page = 1,
         int pageSize = 25,
         string? q = null,
@@ -36,20 +33,10 @@ public static class UserCatalogEndpoints
         if (page < 1 || pageSize is < 1 or > 100 || q?.Length > 100)
             return await ProblemAsync(context, StatusCodes.Status422UnprocessableEntity, "Validation Failed", "validation_error");
 
-        var search = q?.Trim();
-        var query = from user in db.Users.AsNoTracking()
-                    join membership in db.Memberships.AsNoTracking()
-                        on user.Id equals membership.UserId
-                    where membership.InstanceId == Instance.SingletonId && membership.IsActive
-                    where string.IsNullOrWhiteSpace(search) ||
-                          user.DisplayName.ToUpper().Contains(search!.ToUpper()) ||
-                          user.Email!.ToUpper().Contains(search.ToUpper())
-                    orderby user.DisplayName, user.Email, user.Id
-                    select new ActiveUserResponse(user.Id, user.DisplayName, user.Email!);
-
-        var total = await query.CountAsync(cancellationToken);
-        var items = await query.Skip((page - 1) * pageSize).Take(pageSize).ToArrayAsync(cancellationToken);
-        return Results.Ok(new ActiveUserListResponse(items, page, pageSize, total));
+        var (items, total) = await users.ListActiveAsync(page, pageSize, q?.Trim(), cancellationToken);
+        return Results.Ok(new ActiveUserListResponse(
+            items.Select(item => new ActiveUserResponse(item.Id, item.DisplayName, item.Email)).ToArray(),
+            page, pageSize, total));
     }
 
     private static async Task<bool> IsAuthorizedAsync(

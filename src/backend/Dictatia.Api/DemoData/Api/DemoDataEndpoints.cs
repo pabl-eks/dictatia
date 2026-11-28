@@ -54,7 +54,7 @@ public static class DemoDataEndpoints
         if (!ActiveMembershipService.TryGetUserId(context.User, out var userId))
             return await ProblemAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
 
-        var identity = await authentication.GetActiveIdentityAsync(context.User, cancellationToken);
+        var identity = await authentication.GetActiveActorAsync(context.User, cancellationToken);
         if (identity is null)
             return await ProblemAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
         if (identity.Role != WorkspaceRole.ADMIN)

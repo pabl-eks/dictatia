@@ -1,3 +1,4 @@
+using Dictatia.Api.Shared.Application;
 using System.Net.Mail;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -39,8 +40,12 @@ public sealed record ContactMutationResult(
     public static ContactMutationResult Success(Contact contact) => new(contact, [], null);
 }
 
-public sealed class ContactService(DictatiaDbContext db, CustomerService customers, IContactActivityReferenceChecker activityReferences)
+public sealed class ContactService(DictatiaDbContext db, IdempotencyStore idempotency, CustomerService customers, IContactActivityReferenceChecker activityReferences)
 {
+
+    internal Task<bool> HasWorkspaceDataAsync(CancellationToken cancellationToken) =>
+        db.Contacts.AnyAsync(cancellationToken);
+
     private const string CreateOperation = "contact.create";
 
     public async Task<ContactCreateResult> CreateAsync(
@@ -64,14 +69,10 @@ public sealed class ContactService(DictatiaDbContext db, CustomerService custome
         }));
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        var customer = await customers.LockCustomerForContactAsync(customerId, cancellationToken);
-        if (customer is null) return ContactCreateResult.Conflict("not_found");
+        if (!await customers.LockCustomerReferenceAsync(customerId, cancellationToken)) return ContactCreateResult.Conflict("not_found");
 
         var now = DateTime.UtcNow;
-        var existing = await db.CustomerCreationOperations.SingleOrDefaultAsync(operation =>
-            operation.ActorKind == actor.Kind && operation.ActorId == actor.Id &&
-            operation.Operation == CreateOperation && operation.TargetCustomerId == customerId &&
-            operation.IdempotencyKey == idempotencyKey, cancellationToken);
+        var existing = await idempotency.FindAsync(actor.Kind, actor.Id, CreateOperation, customerId, idempotencyKey, cancellationToken);
         if (existing is not null && existing.ExpiresAtUtc > now)
         {
             if (!string.Equals(existing.RequestFingerprint, normalizedFingerprint, StringComparison.Ordinal))
@@ -85,12 +86,12 @@ public sealed class ContactService(DictatiaDbContext db, CustomerService custome
             return ContactCreateResult.Created(replay, true);
         }
 
-        if (existing is not null) db.CustomerCreationOperations.Remove(existing);
+        if (existing is not null) idempotency.Remove(existing);
         var contact = new Contact(customerId, normalized.Name!, normalized.Role, normalized.Email, normalized.Phone,
             now, actor.UserId, actor.IntegrationId);
         db.Contacts.Add(contact);
-        db.CustomerCreationOperations.Add(new CustomerCreationOperation(
-            actor.Kind, actor.Id, CreateOperation, idempotencyKey, normalizedFingerprint, contact.Id, customerId, null, now));
+        idempotency.Record(
+            actor.Kind, actor.Id, CreateOperation, idempotencyKey, normalizedFingerprint, contact.Id, customerId, null, now);
         try
         {
             await db.SaveChangesAsync(cancellationToken);
@@ -100,10 +101,7 @@ public sealed class ContactService(DictatiaDbContext db, CustomerService custome
         catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
             await transaction.RollbackAsync(cancellationToken);
-            var replayOperation = await db.CustomerCreationOperations.SingleOrDefaultAsync(operation =>
-                operation.ActorKind == actor.Kind && operation.ActorId == actor.Id &&
-                operation.Operation == CreateOperation && operation.TargetCustomerId == customerId &&
-                operation.IdempotencyKey == idempotencyKey, cancellationToken);
+            var replayOperation = await idempotency.FindAsync(actor.Kind, actor.Id, CreateOperation, customerId, idempotencyKey, cancellationToken);
             if (replayOperation is not null && string.Equals(replayOperation.RequestFingerprint, normalizedFingerprint, StringComparison.Ordinal) && replayOperation.CustomerId is { } replayId)
             {
                 var replay = await db.Contacts.SingleOrDefaultAsync(item => item.Id == replayId && item.CustomerId == customerId, cancellationToken);
@@ -113,24 +111,24 @@ public sealed class ContactService(DictatiaDbContext db, CustomerService custome
         }
     }
 
-    internal async Task<ContactCreateResult> CreateForDemoDataInTransactionAsync(
+    internal async Task<Guid?> CreateForDemoDataInTransactionAsync(
         Guid customerId, string? name, string? role, string? email, string? phone,
         Guid administratorUserId, DateTime nowUtc, CancellationToken cancellationToken)
     {
         if (db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("Demo Contact creation requires the seed transaction.");
         if (administratorUserId == Guid.Empty)
-            return ContactCreateResult.Conflict("contact_reference_not_found");
+            return null;
 
         var errors = Validate(name, role, email, phone, out var normalized);
-        if (errors.Count > 0) return ContactCreateResult.Validation(errors);
-        if (await customers.LockCustomerForContactAsync(customerId, cancellationToken) is null)
-            return ContactCreateResult.Conflict("not_found");
+        if (errors.Count > 0) return null;
+        if (!await customers.LockCustomerReferenceAsync(customerId, cancellationToken))
+            return null;
 
         var contact = new Contact(customerId, normalized.Name!, normalized.Role, normalized.Email, normalized.Phone,
             nowUtc, administratorUserId, integrationId: null);
         db.Contacts.Add(contact);
-        return ContactCreateResult.Created(contact, replayed: false);
+        return contact.Id;
     }
 
     public async Task<ContactListResult> ListAsync(Guid customerId, ContactListQuery request, CancellationToken cancellationToken)
@@ -162,7 +160,7 @@ public sealed class ContactService(DictatiaDbContext db, CustomerService custome
     {
         if (string.IsNullOrWhiteSpace(ifMatch)) return ContactMutationResult.PreconditionRequired;
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        if (await customers.LockCustomerForContactAsync(customerId, cancellationToken) is null)
+        if (!await customers.LockCustomerReferenceAsync(customerId, cancellationToken))
             return ContactMutationResult.NotFound;
         var contact = await db.Contacts.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"Contacts\" WHERE \"Id\" = {contactId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
         if (contact is null || contact.CustomerId != customerId) return ContactMutationResult.NotFound;
@@ -199,7 +197,7 @@ public sealed class ContactService(DictatiaDbContext db, CustomerService custome
     {
         if (string.IsNullOrWhiteSpace(ifMatch)) return ContactMutationResult.PreconditionRequired;
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        if (await customers.LockCustomerForContactAsync(customerId, cancellationToken) is null)
+        if (!await customers.LockCustomerReferenceAsync(customerId, cancellationToken))
             return ContactMutationResult.NotFound;
         var contact = await db.Contacts.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"Contacts\" WHERE \"Id\" = {contactId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
         if (contact is null || contact.CustomerId != customerId) return ContactMutationResult.NotFound;

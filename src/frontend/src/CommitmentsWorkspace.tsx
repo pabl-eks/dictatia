@@ -1,4 +1,6 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useSelectedRecordFocus } from './assistantNavigation'
+import { isRecordId } from './activityNavigation'
 import { ConfirmationDialog } from './ConfirmationDialog'
 import { EntityFormDialog } from './EntityFormDialog'
 import { ReferenceLabel, referenceOption } from './ReferenceLabel'
@@ -193,6 +195,8 @@ export function CommitmentsWorkspace({
   onOperationPendingChange,
   navigate,
   customerContext,
+  directCommitmentId,
+  onDismissCommitment,
 }: {
   currentUserId: string
   role?: 'ADMIN' | 'MEMBER'
@@ -201,6 +205,8 @@ export function CommitmentsWorkspace({
   onOperationPendingChange: (pending: boolean) => void
   navigate: (path: string) => boolean
   customerContext?: CommitmentCustomerContext
+  directCommitmentId?: string | null
+  onDismissCommitment?: () => boolean
 }) {
   const { t, phrase, formatDate, formatNumber } = useLocalization()
   const statusLabel = (status: Commitment['status']) => t(status === 'COMPLETED' ? 'commitment.status.completed' : status === 'CANCELLED' ? 'commitment.status.cancelled' : 'commitment.status.open')
@@ -219,6 +225,48 @@ export function CommitmentsWorkspace({
   const [pageSize, setPageSize] = useState(PAGE_SIZE)
   const [total, setTotal] = useState(0)
   const [filters, setFilters] = useState<Filters>(() => customerContext ? { ...EMPTY_FILTERS, customerId: customerContext.id } : EMPTY_FILTERS)
+  const [selectedCommitment, setSelectedCommitment] = useState<Commitment | null>(null)
+  const [selectionState, setSelectionState] = useState<'loading' | 'unavailable' | 'failed' | null>(null)
+  const [selectionAttempt, setSelectionAttempt] = useState(0)
+  const problemReader = useRef(readProblem)
+  problemReader.current = readProblem
+  const focusedCommitment = selectedCommitment?.id === directCommitmentId ? selectedCommitment : null
+  const selectedHeading = useSelectedRecordFocus(focusedCommitment?.id)
+  const displayedItems = useMemo(() => {
+    const remaining = items.filter(item => item.id !== directCommitmentId)
+    return focusedCommitment ? [focusedCommitment, ...remaining] : remaining
+  }, [directCommitmentId, focusedCommitment, items])
+
+  useEffect(() => {
+    setSelectedCommitment(current => current?.id === directCommitmentId ? current : null)
+    setSelectionState(null)
+    if (directCommitmentId == null) return
+    if (!isRecordId(directCommitmentId)) { setSelectionState('unavailable'); return }
+    const controller = new AbortController()
+    setSelectionState('loading')
+    void fetch(`/api/v1/commitments/${directCommitmentId}`, {
+      credentials: 'include', cache: 'no-store', signal: controller.signal,
+    }).then(async response => {
+      if (controller.signal.aborted) return
+      if (!response.ok) {
+        if (response.status === 401) await problemReader.current(response)
+        if (!controller.signal.aborted) {
+          setSelectedCommitment(null)
+          setSelectionState([401, 403, 404].includes(response.status) ? 'unavailable' : 'failed')
+        }
+        return
+      }
+      const result = await response.json() as Commitment
+      if (controller.signal.aborted) return
+      if (result.id !== directCommitmentId) { setSelectedCommitment(null); setSelectionState('unavailable'); return }
+      setSelectedCommitment(result)
+      setSelectionState(null)
+    }).catch(() => {
+      if (!controller.signal.aborted) { setSelectedCommitment(null); setSelectionState('failed') }
+    })
+    return () => controller.abort()
+  }, [directCommitmentId, selectionAttempt])
+
   const [loading, setLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -452,10 +500,10 @@ export function CommitmentsWorkspace({
 
   useEffect(() => {
     const requestId = ++labelsRequest.current
-    if (items.length === 0) { setLabels({}); return }
+    if (displayedItems.length === 0) { setLabels({}); return }
     let cancelled = false
-    const uniqueCustomers = [...new Set(items.flatMap(item => item.customerId ? [item.customerId] : []))]
-    const uniqueActivities = [...new Set(items.flatMap(item => item.activityId ? [item.activityId] : []))]
+    const uniqueCustomers = [...new Set(displayedItems.flatMap(item => item.customerId ? [item.customerId] : []))]
+    const uniqueActivities = [...new Set(displayedItems.flatMap(item => item.activityId ? [item.activityId] : []))]
     const known = labelsRef.current
     const customerIdsToLoad = uniqueCustomers.filter(id => !Object.prototype.hasOwnProperty.call(known[id] ?? {}, 'customer'))
     const activityIdsToLoad = uniqueActivities.filter(id => !Object.prototype.hasOwnProperty.call(known[id] ?? {}, 'activity'))
@@ -478,7 +526,7 @@ export function CommitmentsWorkspace({
         .then(value => applyLabel(id, 'customer', value))
     })
     activityIdsToLoad.forEach(id => {
-      const customerId = items.find(item => item.activityId === id)?.customerId
+      const customerId = displayedItems.find(item => item.activityId === id)?.customerId
       if (!customerId) { applyLabel(id, 'activity', undefined); return }
       const key = buildCacheKey(cacheContext, 'activity:detail', { id, customerId })
       void serverStateCache.ensure(key, async signal => {
@@ -491,7 +539,7 @@ export function CommitmentsWorkspace({
         .then(value => applyLabel(id, 'activity', value))
     })
     return () => { cancelled = true }
-  }, [cacheContext, items, t])
+  }, [cacheContext, displayedItems, t])
 
   const searchCustomers = useCallback((query: string) => {
     const request = ++searchGeneration.current
@@ -569,6 +617,7 @@ export function CommitmentsWorkspace({
       if (!response.ok) { setFormError(commitmentErrorMessage(response, await readProblem(response))); return }
       const etag = response.headers.get('ETag'); if (editing && etag) etags.current[editing.id] = etag
       serverStateCache.invalidate(buildCacheKey(cacheContext, 'commitments:list'))
+      if (editing?.id === directCommitmentId) setSelectionAttempt(value => value + 1)
       closeForm(true); await loadPage(page)
     } catch (reason) { setFormError(localizedFailureMessage(reason, t)) }
     finally { setSubmitting(false); onOperationPendingChange(false) }
@@ -585,6 +634,8 @@ export function CommitmentsWorkspace({
       const response = await fetch(`/api/v1/commitments/${transitionTarget.commitment.id}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/merge-patch+json', 'X-CSRF-TOKEN': csrf.token, 'If-Match': etag }, body: JSON.stringify({ status: transitionTarget.status }), cache: 'no-store' })
       if (!response.ok) { setTransitionError(commitmentErrorMessage(response, await readProblem(response))); return }
       serverStateCache.invalidate(buildCacheKey(cacheContext, 'commitments:list'))
+      const status = transitionTarget.status
+      setSelectedCommitment(current => current?.id === transitionTarget.commitment.id ? { ...current, status } : current)
       setTransitionTarget(null); await loadPage(page)
     } catch (reason) { setTransitionError(localizedFailureMessage(reason, t)) }
     finally { setTransitionSubmitting(false); onOperationPendingChange(false) }
@@ -613,6 +664,10 @@ export function CommitmentsWorkspace({
       })
       if (!response.ok) { setDeleteError(commitmentErrorMessage(response, await readProblem(response))); return }
       delete etags.current[deleteTarget.id]
+      if (deleteTarget.id === directCommitmentId) {
+        setSelectedCommitment(null)
+        setSelectionState('unavailable')
+      }
       setDeleteTarget(null)
       serverStateCache.invalidate(buildCacheKey(cacheContext, 'commitments:list'))
       await loadPage(page)
@@ -639,13 +694,21 @@ export function CommitmentsWorkspace({
     </div>
     {loading && <p role="status"><Phrase source={"Loading commitments..."} /></p>}{refreshing && !loading && <p role="status"><Phrase source={"Refreshing commitments..."} /></p>}{error && <p role="alert" className="feedback error-feedback">{error} <button type="button" className="link-button inline-action" onClick={() => void loadPage(page)}><Phrase source={"Retry"} /></button></p>}
     {!loading && !error && items.length === 0 && <p role="status" className="empty-state"><Phrase source={"No commitments match the selected filters."} /></p>}
-    {items.length > 0 && <ul className="record-list commitment-workspace-list">{items.map(commitment => {
+    {selectionState === 'loading' && <p role="status">{t('assistant.loadingRecord')}</p>}
+    {selectionState === 'unavailable' && <p role="status">{t('assistant.recordUnavailable')}</p>}
+    {selectionState === 'failed' && <p role="alert">{t('assistant.recordLoadFailed')} <button type="button" className="link-button inline-action" onClick={() => setSelectionAttempt(value => value + 1)}><Phrase source={"Retry"} /></button></p>}
+    {displayedItems.length > 0 && <ul className="record-list commitment-workspace-list">{displayedItems.map(commitment => {
       const overdue = commitmentIsOverdue(commitment)
       const mapped = labels[commitment.customerId ?? ''] ?? {}
       const activityMapped = labels[commitment.activityId ?? ''] ?? {}
       const customerLabelPending = Boolean(commitment.customerId) && !Object.prototype.hasOwnProperty.call(mapped, 'customer')
       const activityLabelPending = Boolean(commitment.activityId) && !Object.prototype.hasOwnProperty.call(activityMapped, 'activity')
-      return <li className="commitment-card commitment-workspace-card" key={commitment.id}>
+      const selected = commitment.id === focusedCommitment?.id
+      return <li className={`commitment-card commitment-workspace-card${selected ? ' selected-record' : ''}`} key={commitment.id}>
+        {selected && <div className="selected-record-heading">
+          <h3 ref={selectedHeading} tabIndex={-1}>{t('assistant.selectedRecord')}</h3>
+          <button type="button" className="link-button" onClick={onDismissCommitment}>{t('assistant.clearSelection')}</button>
+        </div>}
         <div className="commitment-card-header"><strong>{commitment.description}</strong><span className={`status-pill status-${commitment.status.toLowerCase()}`}>{statusLabel(commitment.status)}</span></div>
         <div className="commitment-card-meta"><span>{categoryLabel(commitment.category)}</span><span><Phrase source={"Responsible: "} /><ReferenceLabel label={commitment.assignedUserDisplayName} loadingLabel={phrase('Loading user…')} unavailableLabel={phrase('Unknown user')} /></span>{commitment.dueDate && <time dateTime={commitment.dueDate} className={overdue ? 'commitment-overdue' : undefined}>{t('calendar.due')} {formatDate(new Date(`${commitment.dueDate}T12:00:00Z`), { dateStyle: 'medium', timeZone: 'UTC' })}{overdue ? ` (${phrase('Overdue')})` : ''}</time>}</div>
         <div className="commitment-card-links"><span><Phrase source={"Customer:"} /> <ReferenceLabel label={mapped.customer} loading={customerLabelPending} loadingLabel={phrase('Loading customer…')} unavailableLabel={commitment.customerId ? t('commitment.dialog.unavailableCustomer') : phrase('None')} /></span><span><Phrase source={"Activity:"} /> <ReferenceLabel label={activityMapped.activity} loading={activityLabelPending} loadingLabel={phrase('Loading activity…')} unavailableLabel={commitment.activityId ? t('commitment.dialog.unavailableActivity') : phrase('None')} /></span></div>

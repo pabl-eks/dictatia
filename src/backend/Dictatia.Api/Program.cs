@@ -171,7 +171,8 @@ builder.Services.AddOpenApi("v1", options =>
                     MinLength = 1,
                     MaxLength = 64,
                     Description = "Optional IANA time-zone identifier used for date boundaries; UTC is used if omitted."
-                }
+                },
+                ["conversationContext"] = StringSchema(maxLength: 8_192, description: "Optional compact semantic context serialized as one JSON text field; Customer references are revalidated by the API.")
             };
         }
         foreach (var (path, pathItem) in document.Paths)
@@ -617,7 +618,7 @@ builder.Services.AddOpenApi("v1", options =>
             ["discardAiProposal"] = ["200"],
             ["restoreAiProposal"] = ["200"],
             ["queryAssistant"] = ["200"],
-            ["queryAssistantByVoice"] = ["200"]
+            ["queryAssistantByVoice"] = ["200", "422", "502", "503", "504"]
         })
         {
             if (FindOperation(document, operationId) is { } operation)
@@ -1359,6 +1360,8 @@ builder.Services.AddOpenApi("v1", options =>
                 properties["instance"] = new OpenApiSchema { Type = JsonSchemaType.String, Format = "uri-reference" };
                 properties["code"] = new OpenApiSchema { Type = JsonSchemaType.String };
                 properties["correlationId"] = new OpenApiSchema { Type = JsonSchemaType.String };
+                properties["transcribedQueryText"] = StringSchema(maxLength: 2_000,
+                    description: "Transient voice transcript returned only in a non-cacheable assistant voice error after transcription succeeds. Never stored or logged; omitted from other errors.");
             }
 
             problemDetails.Required = new HashSet<string>(StringComparer.Ordinal)

@@ -1,3 +1,4 @@
+using Dictatia.Api.Shared.Application;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -212,7 +213,7 @@ public sealed class AiProposalService(
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var proposal = await LockProposalAsync(ownerUserId, proposalId, cancellationToken);
         if (proposal is null) return AiProposalOperationResult.Conflict("not_found");
-        if (await memberships.LockForUserAsync(ownerUserId, cancellationToken) is null) return AiProposalOperationResult.Conflict("unauthorized");
+        if (!await memberships.LockActiveAsync(ownerUserId, cancellationToken)) return AiProposalOperationResult.Conflict("unauthorized");
         if (!CustomerService.ETagMatches(proposal.ConcurrencyToken, ifMatch)) return AiProposalOperationResult.Conflict("precondition_failed");
         if (proposal.State != AiProposalStates.Draft) return AiProposalOperationResult.Conflict(proposal.State == AiProposalStates.Confirmed ? "proposal_already_confirmed" : "proposal_discarded");
         var job = await db.AiJobs.AsNoTracking().SingleOrDefaultAsync(item => item.Id == proposal.AiJobId && item.OwnerUserId == ownerUserId, cancellationToken);
@@ -265,11 +266,11 @@ public sealed class AiProposalService(
     {
         if (!ValidKey(idempotencyKey)) return AiProposalOperationResult.Validation(Error("Idempotency-Key", "A 16 to 128 character key is required."));
         if (string.IsNullOrWhiteSpace(ifMatch)) return AiProposalOperationResult.Conflict("precondition_required");
-        if (await memberships.LockForUserAsync(ownerUserId, cancellationToken) is null) return AiProposalOperationResult.Conflict("unauthorized");
+        if (!await memberships.IsActiveAsync(ownerUserId, cancellationToken)) return AiProposalOperationResult.Conflict("unauthorized");
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var proposal = await LockProposalAsync(ownerUserId, proposalId, cancellationToken);
         if (proposal is null) return AiProposalOperationResult.Conflict("not_found");
-        if (await memberships.LockForUserAsync(ownerUserId, cancellationToken) is null) return AiProposalOperationResult.Conflict("unauthorized");
+        if (!await memberships.LockActiveAsync(ownerUserId, cancellationToken)) return AiProposalOperationResult.Conflict("unauthorized");
         var fingerprint = Fingerprint($"{ownerUserId:D}|{proposalId:D}|{proposal.DraftJson}");
         if (proposal.State == AiProposalStates.Confirmed)
         {
@@ -305,7 +306,7 @@ public sealed class AiProposalService(
                 candidateIds.Count == 0 && acknowledgedIds.Count > 0)
                 return AiProposalOperationResult.Conflict("customer_possible_duplicates");
 
-            (Dictatia.Api.Customers.Domain.Customer? Customer, Dictionary<string, string[]> Errors) createResult;
+            CoordinatedCreateResult createResult;
             try
             {
                 createResult = await customers.CreateForAiProposalInTransactionAsync(
@@ -324,7 +325,7 @@ public sealed class AiProposalService(
                 return AiProposalOperationResult.Conflict("crm_reference_conflict");
             }
             if (createResult.Errors.Count > 0) return AiProposalOperationResult.Validation(createResult.Errors);
-            actorCustomerId = createResult.Customer!.Id;
+            actorCustomerId = createResult.Id!.Value;
             createdCustomerId = actorCustomerId;
         }
 
@@ -352,7 +353,7 @@ public sealed class AiProposalService(
                     Enum.Parse<ActivityStatus>(draft.Activity.Status!, false), startUtc, endUtc, draft.Activity.Notes,
                     draft.Activity.Summary, draft.Activity.Location, draft.Activity.ResponsibleUserId, draft.Activity.ContactIds),
                 ownerUserId, cancellationToken);
-            if (activityResult.Activity is null) return activityResult.Errors.Count > 0
+            if (activityResult.Id is not { } createdActivityId) return activityResult.Errors.Count > 0
                 ? AiProposalOperationResult.Validation(activityResult.Errors)
                 : AiProposalOperationResult.Conflict(activityResult.ConflictCode ?? "activity_reference_conflict");
 
@@ -362,12 +363,12 @@ public sealed class AiProposalService(
             {
                 var commitmentResult = await commitments.CreateForAiProposalAsync(
                     new CommitmentService.CreateCommitmentCommand(item.Description, Enum.Parse<CommitmentCategory>(item.Category, false),
-                        item.AssignedUserId!.Value, item.DueDate, activityResult.Activity.Id, actorCustomerId),
-                    actorCustomerId, activityResult.Activity.Id, ownerUserId, cancellationToken);
-                if (commitmentResult.Commitment is null) return commitmentResult.Errors.Count > 0
+                        item.AssignedUserId!.Value, item.DueDate, createdActivityId, actorCustomerId),
+                    actorCustomerId, createdActivityId, ownerUserId, cancellationToken);
+                if (commitmentResult.Id is not { } createdCommitmentId) return commitmentResult.Errors.Count > 0
                     ? AiProposalOperationResult.Validation(commitmentResult.Errors)
                     : AiProposalOperationResult.Conflict(commitmentResult.ConflictCode ?? "commitment_reference_conflict");
-                createdCommitmentIds.Add(commitmentResult.Commitment.Id);
+                createdCommitmentIds.Add(createdCommitmentId);
                 confirmedCommitmentSourceIds.Add(item.ItemId);
             }
 
@@ -389,7 +390,7 @@ public sealed class AiProposalService(
                 }
                 return null;
             }).Where(value => value is not null).Cast<AiProposalConfirmedTemporalValue>().ToArray();
-            var receipt = new AiProposalConfirmationReceipt(activityResult.Activity.Id, createdCommitmentIds,
+            var receipt = new AiProposalConfirmationReceipt(createdActivityId, createdCommitmentIds,
                 confirmationTime, ownerUserId, confirmedTemporalValues, createdCustomerId);
             proposal.Confirm(ownerUserId, idempotencyKey, fingerprint, JsonSerializer.Serialize(receipt, JsonOptions), confirmationTime);
             await db.SaveChangesAsync(cancellationToken);

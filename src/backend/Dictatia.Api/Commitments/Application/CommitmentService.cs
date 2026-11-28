@@ -1,10 +1,11 @@
+using Dictatia.Api.Shared.Application;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dictatia.Api.Activities.Application;
 using Dictatia.Api.Commitments.Domain;
 using Dictatia.Api.Customers.Application;
 using Dictatia.Api.Customers.Domain;
-using Dictatia.Api.Identity.Domain;
+using Dictatia.Api.Identity.Application;
 using Dictatia.Api.Identity.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -21,9 +22,12 @@ public sealed record CommitmentListQuery(
     Guid? ActivityId,
     DateOnly? DueDateFrom,
     DateOnly? DueDateTo,
-    bool WithoutDueDate);
+    bool WithoutDueDate,
+    IReadOnlyList<string>? SubjectTerms = null,
+    bool DescendingDueDate = false);
 
 public sealed record CommitmentListResult(IReadOnlyList<Commitment> Items, int Page, int PageSize, int Total);
+public sealed record OpenCommitmentSearchItem(Guid Id, string Description, DateOnly? DueDate, Guid? CustomerId, string Status);
 
 public sealed record CommitmentCreateResult(
     Commitment? Commitment,
@@ -55,9 +59,15 @@ public sealed record CommitmentMutationResult(
 /// </summary>
 public sealed class CommitmentService(
     DictatiaDbContext db,
+    IdempotencyStore idempotency,
     CustomerService customers,
+    ActiveMembershipService memberships,
     IActivityCustomerReferenceChecker activityReferences)
 {
+
+    internal Task<bool> HasWorkspaceDataAsync(CancellationToken cancellationToken) =>
+        db.Commitments.AnyAsync(cancellationToken);
+
     private const string CreateOperation = "commitment.create";
 
     public async Task<CommitmentCreateResult> CreateAsync(
@@ -96,14 +106,11 @@ public sealed class CommitmentService(
         }));
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        if (customerId is { } lockedCustomer && await customers.LockCustomerForContactAsync(lockedCustomer, cancellationToken) is null)
+        if (customerId is { } lockedCustomer && !await customers.LockCustomerReferenceAsync(lockedCustomer, cancellationToken))
             return CommitmentCreateResult.Conflict("commitment_reference_not_found");
 
         var now = DateTime.UtcNow;
-        var existing = await db.CustomerCreationOperations.SingleOrDefaultAsync(operation =>
-            operation.ActorKind == actor.Kind && operation.ActorId == actor.Id &&
-            operation.Operation == CreateOperation && operation.TargetCustomerId == null &&
-            operation.IdempotencyKey == idempotencyKey, cancellationToken);
+        var existing = await idempotency.FindAsync(actor.Kind, actor.Id, CreateOperation, null, idempotencyKey, cancellationToken);
         if (existing is not null && existing.ExpiresAtUtc > now)
         {
             if (!string.Equals(existing.RequestFingerprint, fingerprint, StringComparison.Ordinal))
@@ -116,8 +123,8 @@ public sealed class CommitmentService(
             return CommitmentCreateResult.Success(replay, true);
         }
 
-        if (existing is not null) db.CustomerCreationOperations.Remove(existing);
-        if (!await IsActiveMemberAsync(request.AssignedUserId, cancellationToken))
+        if (existing is not null) idempotency.Remove(existing);
+        if (!await memberships.IsActiveAsync(request.AssignedUserId, cancellationToken))
             return CommitmentCreateResult.Validation(new Dictionary<string, string[]>(StringComparer.Ordinal)
             {
                 ["assignedUserId"] = ["The assigned user must be an active member."]
@@ -138,8 +145,8 @@ public sealed class CommitmentService(
         }
 
         db.Commitments.Add(commitment);
-        db.CustomerCreationOperations.Add(new CustomerCreationOperation(actor.Kind, actor.Id, CreateOperation,
-            idempotencyKey, fingerprint, commitment.Id, null, null, now));
+        idempotency.Record(actor.Kind, actor.Id, CreateOperation,
+            idempotencyKey, fingerprint, commitment.Id, null, null, now);
         try
         {
             await db.SaveChangesAsync(cancellationToken);
@@ -149,9 +156,7 @@ public sealed class CommitmentService(
         catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
             await transaction.RollbackAsync(cancellationToken);
-            var replayOperation = await db.CustomerCreationOperations.SingleOrDefaultAsync(operation =>
-                operation.ActorKind == actor.Kind && operation.ActorId == actor.Id && operation.Operation == CreateOperation &&
-                operation.TargetCustomerId == null && operation.IdempotencyKey == idempotencyKey, cancellationToken);
+            var replayOperation = await idempotency.FindAsync(actor.Kind, actor.Id, CreateOperation, null, idempotencyKey, cancellationToken);
             if (replayOperation is not null && string.Equals(replayOperation.RequestFingerprint, fingerprint, StringComparison.Ordinal) && replayOperation.CustomerId is { } replayId)
             {
                 var replay = await db.Commitments.SingleOrDefaultAsync(item => item.Id == replayId, cancellationToken);
@@ -173,23 +178,27 @@ public sealed class CommitmentService(
     /// domain rules without starting/committing a nested transaction or
     /// persisting a separate create-operation record.
     /// </summary>
-    internal async Task<CommitmentCreateResult> CreateForAiProposalAsync(
+    internal async Task<CoordinatedCreateResult> CreateForAiProposalAsync(
         CreateCommitmentCommand request,
         Guid customerId,
         Guid activityId,
         Guid confirmingUserId,
         CancellationToken cancellationToken)
     {
-        return await CreateInTransactionAsync(request, customerId, activityId, confirmingUserId,
+        var result = await CreateInTransactionAsync(request, customerId, activityId, confirmingUserId,
             DateTime.UtcNow, CommitmentCreationOrigin.HUMAN_CONFIRMED_AI_PROPOSAL,
             saveChanges: true, cancellationToken);
+        return new(result.Commitment?.Id, result.Errors, result.ConflictCode);
     }
 
-    internal Task<CommitmentCreateResult> CreateForDemoDataInTransactionAsync(
+    internal async Task<CoordinatedCreateResult> CreateForDemoDataInTransactionAsync(
         CreateCommitmentCommand request, Guid customerId, Guid activityId, Guid administratorUserId,
-        DateTime nowUtc, CancellationToken cancellationToken) =>
-        CreateInTransactionAsync(request, customerId, activityId, administratorUserId,
+        DateTime nowUtc, CancellationToken cancellationToken)
+    {
+        var result = await CreateInTransactionAsync(request, customerId, activityId, administratorUserId,
             nowUtc, CommitmentCreationOrigin.STANDARD, saveChanges: false, cancellationToken);
+        return new(result.Commitment?.Id, result.Errors, result.ConflictCode);
+    }
 
     private async Task<CommitmentCreateResult> CreateInTransactionAsync(
         CreateCommitmentCommand request, Guid customerId, Guid activityId, Guid actorUserId,
@@ -210,9 +219,9 @@ public sealed class CommitmentService(
             !await customers.CustomerExistsAsync(customerId, cancellationToken))
             return CommitmentCreateResult.Conflict("commitment_customer_mismatch");
 
-        if (await customers.LockCustomerForContactAsync(customerId, cancellationToken) is null)
+        if (!await customers.LockCustomerReferenceAsync(customerId, cancellationToken))
             return CommitmentCreateResult.Conflict("commitment_reference_not_found");
-        if (await LockActiveMemberReferenceAsync(request.AssignedUserId, cancellationToken) is null)
+        if (!await memberships.LockActiveAsync(request.AssignedUserId, cancellationToken))
             return CommitmentCreateResult.Validation(new Dictionary<string, string[]>(StringComparer.Ordinal)
             {
                 ["assignedUserId"] = ["The assigned user must be an active member."]
@@ -241,6 +250,29 @@ public sealed class CommitmentService(
 
     public async Task<CommitmentListResult> ListAsync(CommitmentListQuery request, CancellationToken cancellationToken)
     {
+        var query = FilterList(request);
+        var total = await query.CountAsync(cancellationToken);
+        var items = await PageList(query, request).ToListAsync(cancellationToken);
+        return new CommitmentListResult(items, request.Page, request.PageSize, total);
+    }
+
+    public async Task<(IReadOnlyList<OpenCommitmentSearchItem> Items, int Total)> SearchOpenAsync(
+        int limit, Guid? assignedUserId, Guid? customerId, DateOnly? dueDateFrom, DateOnly? dueDateTo,
+        IReadOnlyList<string> subjectTerms, bool descendingDueDate, CancellationToken cancellationToken)
+    {
+        var request = new CommitmentListQuery(1, limit, CommitmentStatus.OPEN, null, assignedUserId,
+            customerId, null, dueDateFrom, dueDateTo, false, subjectTerms, descendingDueDate);
+        var query = FilterList(request);
+        var total = await query.CountAsync(cancellationToken);
+        var items = await PageList(query, request)
+            .Select(item => new OpenCommitmentSearchItem(item.Id, item.Description, item.DueDate, item.CustomerId,
+                nameof(CommitmentStatus.OPEN)))
+            .ToListAsync(cancellationToken);
+        return (items, total);
+    }
+
+    private IQueryable<Commitment> FilterList(CommitmentListQuery request)
+    {
         var query = db.Commitments.AsNoTracking().AsQueryable();
         if (request.Status is { } status) query = query.Where(item => item.Status == status);
         if (request.Category is { } category) query = query.Where(item => item.Category == category);
@@ -250,17 +282,28 @@ public sealed class CommitmentService(
         if (request.WithoutDueDate) query = query.Where(item => item.DueDate == null);
         if (request.DueDateFrom is { } from) query = query.Where(item => item.DueDate >= from);
         if (request.DueDateTo is { } to) query = query.Where(item => item.DueDate <= to);
+        foreach (var term in request.SubjectTerms ?? [])
+        {
+            var escaped = term.Replace("\\", "\\\\", StringComparison.Ordinal)
+                .Replace("%", "\\%", StringComparison.Ordinal).Replace("_", "\\_", StringComparison.Ordinal);
+            var pattern = $"%{escaped}%";
+            query = query.Where(item => EF.Functions.ILike(item.Description, pattern, "\\"));
+        }
 
-        var total = await query.CountAsync(cancellationToken);
-        var items = await query
-            .OrderBy(item => item.DueDate == null)
-            .ThenBy(item => item.DueDate)
+        return query;
+    }
+
+    private static IQueryable<Commitment> PageList(IQueryable<Commitment> query, CommitmentListQuery request)
+    {
+        var datedFirst = query.OrderBy(item => item.DueDate == null);
+        var ordered = request.DescendingDueDate
+            ? datedFirst.ThenByDescending(item => item.DueDate)
+            : datedFirst.ThenBy(item => item.DueDate);
+        return ordered
             .ThenByDescending(item => item.UpdatedAtUtc)
             .ThenBy(item => item.Id)
             .Skip((request.Page - 1) * request.PageSize)
-            .Take(request.PageSize)
-            .ToListAsync(cancellationToken);
-        return new CommitmentListResult(items, request.Page, request.PageSize, total);
+            .Take(request.PageSize);
     }
 
     public Task<Commitment?> GetAsync(Guid commitmentId, CancellationToken cancellationToken) =>
@@ -313,7 +356,7 @@ public sealed class CommitmentService(
         errors = ValidateValues(values.Description, values.Category, values.AssignedUserId, values.DueDate,
             commitment.ActivityId, commitment.CustomerId);
         if (errors.Count > 0) return CommitmentMutationResult.Validation(errors);
-        if (values.AssignedUserId != commitment.AssignedUserId && !await IsActiveMemberAsync(values.AssignedUserId, cancellationToken))
+        if (values.AssignedUserId != commitment.AssignedUserId && !await memberships.IsActiveAsync(values.AssignedUserId, cancellationToken))
             return CommitmentMutationResult.Validation(new Dictionary<string, string[]>(StringComparer.Ordinal)
             {
                 ["assignedUserId"] = ["The assigned user must be an active member."]
@@ -339,19 +382,6 @@ public sealed class CommitmentService(
             return CommitmentMutationResult.PreconditionFailed;
         }
     }
-
-    private Task<bool> IsActiveMemberAsync(Guid userId, CancellationToken cancellationToken) =>
-        db.Memberships.AsNoTracking().AnyAsync(item => item.InstanceId == Instance.SingletonId && item.UserId == userId && item.IsActive, cancellationToken);
-
-    private Task<Membership?> LockActiveMemberReferenceAsync(Guid userId, CancellationToken cancellationToken) =>
-        db.Memberships.FromSqlInterpolated($"""
-                SELECT * FROM "dictatia"."Memberships"
-                WHERE "InstanceId" = {Instance.SingletonId}
-                  AND "UserId" = {userId}
-                  AND "IsActive" = TRUE
-                FOR SHARE
-                """)
-            .SingleOrDefaultAsync(cancellationToken);
 
     private static Dictionary<string, string[]> ValidateValues(string? description, CommitmentCategory category, Guid assignedUserId,
         DateOnly? dueDate, Guid? activityId, Guid? customerId)
@@ -434,15 +464,4 @@ public sealed class CommitmentReferenceChecker(DictatiaDbContext db) : ICustomer
 
     Task<bool> IActivityCommitmentReferenceChecker.HasCommitmentsAsync(Guid activityId, CancellationToken cancellationToken) =>
         db.Commitments.AsNoTracking().AnyAsync(item => item.ActivityId == activityId, cancellationToken);
-}
-
-public sealed class CommitmentAssignedUserLookup(DictatiaDbContext db)
-{
-    public async Task<IReadOnlyDictionary<Guid, string>> ResolveAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken)
-    {
-        var values = ids.Distinct().ToArray();
-        if (values.Length == 0) return new Dictionary<Guid, string>();
-        return await db.Users.AsNoTracking().Where(user => values.Contains(user.Id))
-            .ToDictionaryAsync(user => user.Id, user => user.DisplayName, cancellationToken);
-    }
 }

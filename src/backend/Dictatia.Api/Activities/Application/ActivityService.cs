@@ -1,9 +1,10 @@
+using Dictatia.Api.Shared.Application;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dictatia.Api.Activities.Domain;
 using Dictatia.Api.Customers.Application;
 using Dictatia.Api.Customers.Domain;
-using Dictatia.Api.Identity.Domain;
+using Dictatia.Api.Identity.Application;
 using Dictatia.Api.Identity.Infrastructure;
 using Dictatia.Api.Shared.Domain;
 using Microsoft.EntityFrameworkCore;
@@ -55,10 +56,17 @@ public sealed record ActivityMutationResult(Activity? Activity, Dictionary<strin
 
 public sealed class ActivityService(
     DictatiaDbContext db,
+    IdempotencyStore idempotency,
     CustomerService customers,
+    ActiveMembershipService memberships,
     IActivityContactReferenceChecker contactReferences,
     IActivityCommitmentReferenceChecker commitmentReferences)
 {
+
+    internal async Task<bool> HasWorkspaceDataAsync(CancellationToken cancellationToken) =>
+        await db.Activities.AnyAsync(cancellationToken) ||
+        await db.ActivityContacts.AnyAsync(cancellationToken);
+
     private const string CreateOperation = "activity.create";
 
     public async Task<ActivityCreateResult> CreateAsync(
@@ -91,14 +99,11 @@ public sealed class ActivityService(
         }));
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        if (await customers.LockCustomerForContactAsync(customerId, cancellationToken) is null)
+        if (!await customers.LockCustomerReferenceAsync(customerId, cancellationToken))
             return ActivityCreateResult.Conflict("not_found");
 
         var now = DateTime.UtcNow;
-        var existing = await db.CustomerCreationOperations.SingleOrDefaultAsync(operation =>
-            operation.ActorKind == actor.Kind && operation.ActorId == actor.Id &&
-            operation.Operation == CreateOperation && operation.TargetCustomerId == customerId &&
-            operation.IdempotencyKey == idempotencyKey, cancellationToken);
+        var existing = await idempotency.FindAsync(actor.Kind, actor.Id, CreateOperation, customerId, idempotencyKey, cancellationToken);
         if (existing is not null && existing.ExpiresAtUtc > now)
         {
             if (!string.Equals(existing.RequestFingerprint, fingerprint, StringComparison.Ordinal))
@@ -111,7 +116,7 @@ public sealed class ActivityService(
             return ActivityCreateResult.Success(replay, true);
         }
 
-        if (existing is not null) db.CustomerCreationOperations.Remove(existing);
+        if (existing is not null) idempotency.Remove(existing);
         var referenceErrors = await ValidateReferencesAsync(customerId, contacts, request.ResponsibleUserId, null, cancellationToken);
         if (referenceErrors.Count > 0) return ActivityCreateResult.Validation(referenceErrors);
 
@@ -121,8 +126,8 @@ public sealed class ActivityService(
         db.Activities.Add(activity);
         foreach (var contactId in contacts)
             db.ActivityContacts.Add(ActivityContact.ForCustomer(activity.Id, contactId, customerId, customerId));
-        db.CustomerCreationOperations.Add(new CustomerCreationOperation(actor.Kind, actor.Id, CreateOperation,
-            idempotencyKey, fingerprint, activity.Id, customerId, null, now));
+        idempotency.Record(actor.Kind, actor.Id, CreateOperation,
+            idempotencyKey, fingerprint, activity.Id, customerId, null, now);
 
         try
         {
@@ -138,9 +143,7 @@ public sealed class ActivityService(
         catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
             await transaction.RollbackAsync(cancellationToken);
-            var replayOperation = await db.CustomerCreationOperations.SingleOrDefaultAsync(operation =>
-                operation.ActorKind == actor.Kind && operation.ActorId == actor.Id && operation.Operation == CreateOperation &&
-                operation.TargetCustomerId == customerId && operation.IdempotencyKey == idempotencyKey, cancellationToken);
+            var replayOperation = await idempotency.FindAsync(actor.Kind, actor.Id, CreateOperation, customerId, idempotencyKey, cancellationToken);
             if (replayOperation is not null && string.Equals(replayOperation.RequestFingerprint, fingerprint, StringComparison.Ordinal) && replayOperation.CustomerId is { } replayId)
             {
                 var replay = await LoadAsync(replayId, customerId, cancellationToken);
@@ -157,21 +160,25 @@ public sealed class ActivityService(
     /// validation and persistence without opening or committing a nested
     /// transaction or adding an independent create operation.
     /// </summary>
-    internal async Task<ActivityCreateResult> CreateForAiProposalAsync(
+    internal async Task<CoordinatedCreateResult> CreateForAiProposalAsync(
         Guid customerId,
         CreateActivityCommand request,
         Guid confirmingUserId,
         CancellationToken cancellationToken)
     {
-        return await CreateInTransactionAsync(customerId, request, confirmingUserId, DateTime.UtcNow,
+        var result = await CreateInTransactionAsync(customerId, request, confirmingUserId, DateTime.UtcNow,
             ActivityCreationOrigin.HUMAN_CONFIRMED_AI_PROPOSAL, saveChanges: true, cancellationToken);
+        return new(result.Activity?.Id, result.Errors, result.ConflictCode);
     }
 
-    internal Task<ActivityCreateResult> CreateForDemoDataInTransactionAsync(
+    internal async Task<CoordinatedCreateResult> CreateForDemoDataInTransactionAsync(
         Guid customerId, CreateActivityCommand request, Guid administratorUserId, DateTime nowUtc,
-        CancellationToken cancellationToken) =>
-        CreateInTransactionAsync(customerId, request, administratorUserId, nowUtc,
+        CancellationToken cancellationToken)
+    {
+        var result = await CreateInTransactionAsync(customerId, request, administratorUserId, nowUtc,
             ActivityCreationOrigin.STANDARD, saveChanges: false, cancellationToken);
+        return new(result.Activity?.Id, result.Errors, result.ConflictCode);
+    }
 
     private async Task<ActivityCreateResult> CreateInTransactionAsync(
         Guid customerId, CreateActivityCommand request, Guid actorUserId, DateTime nowUtc,
@@ -188,14 +195,14 @@ public sealed class ActivityService(
         foreach (var error in coordinateErrors) errors[error.Key] = error.Value;
         if (errors.Count > 0) return ActivityCreateResult.Validation(errors);
 
-        if (await customers.LockCustomerForContactAsync(customerId, cancellationToken) is null)
+        if (!await customers.LockCustomerReferenceAsync(customerId, cancellationToken))
             return ActivityCreateResult.Conflict("not_found");
 
         var referenceErrors = await ValidateReferencesAsync(
             customerId, contacts, request.ResponsibleUserId, null, cancellationToken);
         if (referenceErrors.Count > 0) return ActivityCreateResult.Validation(referenceErrors);
         if (request.ResponsibleUserId is { } responsibleUserId &&
-            await LockActiveMemberReferenceAsync(responsibleUserId, cancellationToken) is null)
+            !await memberships.LockActiveAsync(responsibleUserId, cancellationToken))
             return ActivityCreateResult.Validation(new Dictionary<string, string[]>(StringComparer.Ordinal)
             {
                 ["responsibleUserId"] = ["The responsible user must be an active member."]
@@ -221,7 +228,7 @@ public sealed class ActivityService(
     {
         if (string.IsNullOrWhiteSpace(ifMatch)) return ActivityMutationResult.PreconditionRequired;
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        if (await customers.LockCustomerForContactAsync(customerId, cancellationToken) is null)
+        if (!await customers.LockCustomerReferenceAsync(customerId, cancellationToken))
             return ActivityMutationResult.NotFound;
 
         var activity = await db.Activities.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"Activities\" WHERE \"Id\" = {activityId} AND \"CustomerId\" = {customerId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
@@ -279,7 +286,7 @@ public sealed class ActivityService(
     {
         if (string.IsNullOrWhiteSpace(ifMatch)) return ActivityMutationResult.PreconditionRequired;
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        if (await customers.LockCustomerForContactAsync(customerId, cancellationToken) is null)
+        if (!await customers.LockCustomerReferenceAsync(customerId, cancellationToken))
             return ActivityMutationResult.NotFound;
         var activity = await db.Activities.FromSqlInterpolated($"SELECT * FROM \"dictatia\".\"Activities\" WHERE \"Id\" = {activityId} AND \"CustomerId\" = {customerId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken);
         if (activity is null) return ActivityMutationResult.NotFound;
@@ -319,20 +326,10 @@ public sealed class ActivityService(
         if (owned.Count != contactIds.Count)
             errors["contactIds"] = ["Every contact must belong to the activity customer."];
         if (responsibleUserId is { } requested && requested != currentResponsibleUserId &&
-            !await db.Memberships.AsNoTracking().AnyAsync(item => item.UserId == requested && item.IsActive, cancellationToken))
+            !await memberships.IsActiveAsync(requested, cancellationToken))
             errors["responsibleUserId"] = ["The responsible user must be an active member."];
         return errors;
     }
-
-    private Task<Membership?> LockActiveMemberReferenceAsync(Guid userId, CancellationToken cancellationToken) =>
-        db.Memberships.FromSqlInterpolated($"""
-                SELECT * FROM "dictatia"."Memberships"
-                WHERE "InstanceId" = {Dictatia.Api.Identity.Domain.Instance.SingletonId}
-                  AND "UserId" = {userId}
-                  AND "IsActive" = TRUE
-                FOR SHARE
-                """)
-            .SingleOrDefaultAsync(cancellationToken);
 
     private static Dictionary<string, string[]> ValidateValues(string? title, ActivityType type, ActivityStatus status, DateTime startsAtUtc,
         DateTime? endsAtUtc, string? notes, string? summary, string? location, Guid? responsibleUserId,

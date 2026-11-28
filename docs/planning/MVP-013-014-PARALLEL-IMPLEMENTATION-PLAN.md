@@ -419,6 +419,15 @@ for deliberate manual tests and may incur charges if AI actions are run.
   recurrence, external calendar sync, GPS, offline maps, AI enhancements and general
   audit infrastructure remain excluded.
 
-The combined API, migration, frontend and automated tests are ready for human
-functional review. MVP-013 and MVP-014 remain `IN_REVIEW`; no MVP-015 work has
-started.
+At this implementation checkpoint, the combined API, migration, frontend and
+automated tests were ready for human functional review. Both increments were
+`IN_REVIEW`.
+
+## 8. Owner acceptance follow-up (2026-11-27)
+
+The owner confirmed Calendar viewing and navigation on mobile and the main
+keyboard operations. The owner also confirmed Map viewing and interaction on
+mobile and keyboard use of its main controls. Both increments remain
+`IN_REVIEW` pending consolidation. The
+[MVP closure record](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#functional-closure-evidence)
+contains the current validation evidence and integration status.

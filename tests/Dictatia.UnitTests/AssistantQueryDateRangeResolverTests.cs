@@ -66,6 +66,106 @@ public sealed class AssistantQueryDateRangeResolverTests
         Assert.Null(result.Range);
     }
 
+    [Fact]
+    public void Structured_rolling_window_supports_word_amounts_and_future_ranges()
+    {
+        var temporal = new AssistantQueryTemporalIntent(AssistantQueryTemporalKind.ROLLING_WINDOW,
+            AssistantQueryTemporalDirection.FUTURE, AssistantQueryTemporalUnit.WEEK, 8);
+
+        var result = AssistantQueryDateRangeResolver.Resolve(temporal, null, TimeZoneInfo.Utc, NowUtc);
+
+        Assert.Equal(AssistantQueryDateRangeState.Resolved, result.State);
+        Assert.Equal(new DateOnly(2026, 11, 26), result.Range!.FromInclusive);
+        Assert.Equal(new DateOnly(2027, 1, 20), result.Range.ToInclusive);
+        Assert.Equal(AssistantQueryRangeKind.ROLLING_WINDOW, result.AppliedPeriod!.Kind);
+        Assert.Equal(8, result.AppliedPeriod.Amount);
+
+        var past = AssistantQueryDateRangeResolver.Resolve(new AssistantQueryTemporalIntent(
+            AssistantQueryTemporalKind.ROLLING_WINDOW, AssistantQueryTemporalDirection.PAST,
+            AssistantQueryTemporalUnit.WEEK, 8), null, TimeZoneInfo.Utc, NowUtc);
+        Assert.Equal(new DateOnly(2026, 10, 1), past.Range!.FromInclusive);
+        Assert.Equal(new DateOnly(2026, 11, 25), past.Range.ToInclusive);
+    }
+
+    [Fact]
+    public void Structured_calendar_and_absolute_periods_are_computed_by_the_backend()
+    {
+        var nextQuarter = AssistantQueryDateRangeResolver.Resolve(
+            new AssistantQueryTemporalIntent(AssistantQueryTemporalKind.CALENDAR_PERIOD,
+                AssistantQueryTemporalDirection.NEXT, AssistantQueryTemporalUnit.QUARTER, 1),
+            null, TimeZoneInfo.Utc, NowUtc);
+        var absolute = AssistantQueryDateRangeResolver.Resolve(
+            new AssistantQueryTemporalIntent(AssistantQueryTemporalKind.ABSOLUTE_RANGE,
+                FromDate: new DateOnly(2026, 11, 1), ToDate: new DateOnly(2026, 11, 15)),
+            null, TimeZoneInfo.Utc, NowUtc);
+
+        Assert.Equal(new DateOnly(2027, 1, 1), nextQuarter.Range!.FromInclusive);
+        Assert.Equal(new DateOnly(2027, 3, 31), nextQuarter.Range.ToInclusive);
+        Assert.Equal(new DateOnly(2026, 11, 1), absolute.Range!.FromInclusive);
+        Assert.Equal(new DateOnly(2026, 11, 15), absolute.Range.ToInclusive);
+    }
+
+    [Fact]
+    public void Structured_relative_point_and_period_shift_are_calculated_deterministically()
+    {
+        var relativePoint = AssistantQueryDateRangeResolver.Resolve(
+            new AssistantQueryTemporalIntent(AssistantQueryTemporalKind.RELATIVE_POINT,
+                AssistantQueryTemporalDirection.PAST, AssistantQueryTemporalUnit.MONTH, 3),
+            null, TimeZoneInfo.Utc, NowUtc);
+        var previous = new AssistantQueryConversationContext(AssistantQueryIntent.PENDING_COMMITMENTS,
+            AssistantQueryScope.TEAM, new DateOnly(2026, 11, 1), new DateOnly(2026, 11, 15), null, [],
+            RangeKind: AssistantQueryRangeKind.ABSOLUTE_RANGE);
+        var shifted = AssistantQueryDateRangeResolver.Resolve(new AssistantQueryTemporalIntent(
+            AssistantQueryTemporalKind.MODIFY_PREVIOUS, AssistantQueryTemporalDirection.FUTURE,
+            AssistantQueryTemporalUnit.MONTH, 1, Operation: AssistantQueryTemporalOperation.SHIFT,
+            Edge: AssistantQueryTemporalEdge.BOTH), previous, TimeZoneInfo.Utc, NowUtc);
+
+        Assert.Equal(new DateOnly(2026, 8, 25), relativePoint.Range!.FromInclusive);
+        Assert.Equal(relativePoint.Range.FromInclusive, relativePoint.Range.ToInclusive);
+        Assert.Equal(new DateOnly(2026, 12, 1), shifted.Range!.FromInclusive);
+        Assert.Equal(new DateOnly(2026, 12, 15), shifted.Range.ToInclusive);
+    }
+
+    [Fact]
+    public void Structured_period_refinement_expands_and_shrinks_the_previous_range()
+    {
+        var previous = new AssistantQueryConversationContext(AssistantQueryIntent.PENDING_COMMITMENTS,
+            AssistantQueryScope.PERSONAL, new DateOnly(2026, 10, 1), new DateOnly(2026, 11, 25), null, [],
+            RangeKind: AssistantQueryRangeKind.ROLLING_WINDOW, RangeDirection: AssistantQueryTemporalDirection.PAST,
+            RangeUnit: AssistantQueryTemporalUnit.WEEK, RangeAmount: 8);
+        var expand = AssistantQueryDateRangeResolver.Resolve(new AssistantQueryTemporalIntent(
+            AssistantQueryTemporalKind.MODIFY_PREVIOUS, AssistantQueryTemporalDirection.PAST,
+            AssistantQueryTemporalUnit.WEEK, 12, Operation: AssistantQueryTemporalOperation.EXPAND,
+            Edge: AssistantQueryTemporalEdge.START), previous, TimeZoneInfo.Utc, NowUtc);
+        var shrink = AssistantQueryDateRangeResolver.Resolve(new AssistantQueryTemporalIntent(
+            AssistantQueryTemporalKind.MODIFY_PREVIOUS, AssistantQueryTemporalDirection.PAST,
+            AssistantQueryTemporalUnit.WEEK, 2, Operation: AssistantQueryTemporalOperation.SHRINK,
+            Edge: AssistantQueryTemporalEdge.START), previous, TimeZoneInfo.Utc, NowUtc);
+
+        Assert.Equal(new DateOnly(2026, 9, 3), expand.Range!.FromInclusive);
+        Assert.Equal(new DateOnly(2026, 11, 25), expand.Range.ToInclusive);
+        Assert.Equal(new DateOnly(2026, 11, 12), shrink.Range!.FromInclusive);
+        Assert.Equal(new DateOnly(2026, 11, 25), shrink.Range.ToInclusive);
+    }
+
+    [Theory]
+    [InlineData(AssistantQueryTemporalOperation.EXPAND, 8, "2027-01-17")]
+    [InlineData(AssistantQueryTemporalOperation.EXPAND_BY, 8, "2027-01-24")]
+    [InlineData(AssistantQueryTemporalOperation.SET_END, 8, "2027-01-20")]
+    public void Modification_of_a_current_week_preserves_the_anchor_and_distinguishes_end_semantics(
+        AssistantQueryTemporalOperation operation, int weeks, string end)
+    {
+        var previous = new AssistantQueryConversationContext(AssistantQueryIntent.PENDING_COMMITMENTS,
+            AssistantQueryScope.PERSONAL, new DateOnly(2026, 11, 23), new DateOnly(2026, 11, 29), null, [],
+            RangeKind: AssistantQueryRangeKind.CALENDAR_PERIOD, RangeDirection: AssistantQueryTemporalDirection.CURRENT);
+        var result = AssistantQueryDateRangeResolver.Resolve(new AssistantQueryTemporalIntent(
+            AssistantQueryTemporalKind.MODIFY_PREVIOUS, Unit: AssistantQueryTemporalUnit.WEEK,
+            Amount: weeks, Operation: operation), previous, TimeZoneInfo.Utc, NowUtc);
+
+        Assert.Equal(previous.FromDate, result.Range!.FromInclusive);
+        Assert.Equal(DateOnly.ParseExact(end, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), result.Range.ToInclusive);
+    }
+
     private static AssistantQueryDateRangeResolution Resolve(string query, string timeZoneId, DateTime nowUtc) =>
         AssistantQueryDateRangeResolver.Resolve(query, TimeZoneInfo.FindSystemTimeZoneById(timeZoneId), nowUtc);
 }

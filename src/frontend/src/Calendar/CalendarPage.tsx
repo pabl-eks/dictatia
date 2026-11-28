@@ -94,9 +94,20 @@ type EventPreview = {
   pinned: boolean
 }
 
+export type CalendarViewState = {
+  date: string
+  view: string
+  includeCommitments: boolean
+  customer: SearchableSelectOption | undefined
+  type: string
+  status: string
+  responsible: string
+}
+
 export type CalendarPageProps = {
   onOpenActivity: (customerId: string, activityId: string) => void
-  onCreateActivity: (localDate: string, optionalLocalTime?: string, startsAtUtc?: string) => void
+  onCreateActivity: (localDate: string, optionalLocalTime: string | undefined, startsAtUtc: string | undefined, state: CalendarViewState) => void
+  initialState?: CalendarViewState
 }
 
 const PAGE_SIZE = 100
@@ -236,7 +247,7 @@ async function readCalendarCommitmentPage(
   return body
 }
 
-export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageProps) {
+export function CalendarPage({ onOpenActivity, onCreateActivity, initialState }: CalendarPageProps) {
   const { locale, t, phrase, formatDate } = useLocalization()
   const calendarRef = useRef<CalendarRef>(null)
   const activeController = useRef<AbortController | null>(null)
@@ -247,11 +258,11 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
   const loadingMoreCommitmentsRef = useRef(false)
   const [range, setRange] = useState<CalendarRange | null>(null)
   const [title, setTitle] = useState('')
-  const [initialView] = useState(initialCalendarView)
+  const [initialView] = useState(() => initialState?.view ?? initialCalendarView())
   const [view, setView] = useState<string>(initialView)
   const [activities, setActivities] = useState<CalendarActivity[]>([])
   const [commitments, setCommitments] = useState<CalendarCommitment[]>([])
-  const [includeCommitments, setIncludeCommitments] = useState(true)
+  const [includeCommitments, setIncludeCommitments] = useState(initialState?.includeCommitments ?? true)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [hasMore, setHasMore] = useState(false)
   const [commitmentNextCursor, setCommitmentNextCursor] = useState<string | null>(null)
@@ -267,18 +278,30 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
   const [retryVersion, setRetryVersion] = useState(0)
   const [commitmentRetryVersion, setCommitmentRetryVersion] = useState(0)
   const [customerOptions, setCustomerOptions] = useState<SearchableSelectOption[]>([])
-  const [customerSelectedOption, setCustomerSelectedOption] = useState<SearchableSelectOption | undefined>()
+  const [customerSelectedOption, setCustomerSelectedOption] = useState(initialState?.customer)
   const [customerSearching, setCustomerSearching] = useState(false)
-  const [customerFilter, setCustomerFilter] = useState('')
+  const [customerFilter, setCustomerFilter] = useState(initialState?.customer?.value ?? '')
   const [customerLookupError, setCustomerLookupError] = useState<string | null>(null)
   const customerSearchAbort = useRef<AbortController | null>(null)
   const customerSearchGeneration = useRef(0)
-  const [typeFilter, setTypeFilter] = useState('')
-  const [statusFilter, setStatusFilter] = useState('')
-  const [responsibleFilter, setResponsibleFilter] = useState('')
+  const [typeFilter, setTypeFilter] = useState(initialState?.type ?? '')
+  const [statusFilter, setStatusFilter] = useState(initialState?.status ?? '')
+  const [responsibleFilter, setResponsibleFilter] = useState(initialState?.responsible ?? '')
   const [activeUsers, setActiveUsers] = useState<ActiveUserOption[]>([])
   const [activeUsersIncomplete, setActiveUsersIncomplete] = useState(false)
   const [activeUsersError, setActiveUsersError] = useState<string | null>(null)
+
+  const createActivity = (date: string, time?: string, startsAtUtc?: string) => {
+    onCreateActivity(date, time, startsAtUtc, {
+      date: toLocalDateSeed(calendarRef.current?.getApi().getDate() ?? new Date()),
+      view,
+      includeCommitments,
+      customer: customerSelectedOption,
+      type: typeFilter,
+      status: statusFilter,
+      responsible: responsibleFilter,
+    })
+  }
 
   useEffect(() => () => customerSearchAbort.current?.abort(), [])
 
@@ -575,7 +598,7 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
         <div>
           <h1 id="calendar-heading">{t('calendar.title')}</h1>
           <p>{t('calendar.localTimeZone')} <strong>{timezone}</strong>.</p>
-          <button type="button" onClick={() => onCreateActivity(toLocalDateSeed(new Date()))}>{t('activity.create')}</button>
+          <button type="button" onClick={() => createActivity(toLocalDateSeed(new Date()))}>{t('activity.create')}</button>
         </div>
         <div className="calendar-navigation" aria-label={phrase('Calendar navigation')}>
           <button type="button" onClick={() => moveCalendar('prev')} aria-label={phrase('Previous period')}>‹</button>
@@ -662,6 +685,7 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
           ref={calendarRef}
           plugins={[dayGridPlugin, timeGridPlugin, listPlugin, interactionPlugin]}
           initialView={initialView}
+          initialDate={initialState?.date}
           locale={locale}
           firstDay={1}
           timeZone="local"
@@ -685,7 +709,7 @@ export function CalendarPage({ onOpenActivity, onCreateActivity }: CalendarPageP
             const localDate = toLocalDateSeed(info.date)
             const isTimedView = info.view.type === 'timeGridWeek' || info.view.type === 'timeGridDay'
             const hasTimedSlot = isTimedView && !info.allDay
-            onCreateActivity(
+            createActivity(
               localDate,
               hasTimedSlot ? toLocalTimeSeed(info.date) : undefined,
               hasTimedSlot ? info.date.toISOString() : undefined,

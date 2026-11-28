@@ -151,6 +151,7 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
   const recordingTimer = useRef<number | null>(null)
   const recordingStartedAt = useRef<number | null>(null)
   const recordingRequest = useRef(0)
+  const autoStartRecordingPending = useRef(false)
   const audioContext = useRef<AudioContext | null>(null)
   const audioAnalyser = useRef<AnalyserNode | null>(null)
   const audioSource = useRef<MediaStreamAudioSourceNode | null>(null)
@@ -390,6 +391,12 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
     }
   }
 
+  useEffect(() => {
+    if (!formOpen || !autoStartRecordingPending.current) return
+    autoStartRecordingPending.current = false
+    void startRecording()
+  }, [formOpen, startRecording])
+
   useEffect(() => () => { recordingRequest.current += 1; stopRecording(); clearPendingClips() }, [])
 
   const load = async (targetPage = page, targetQuery = query) => {
@@ -483,6 +490,19 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
     if (mutation) return
     detailRequestId.current += 1; formTrigger.current = trigger; resetFormState(); setFormMode('create'); setSelected(null); setEtag(null); setFormText(''); setFormCustomerId(''); baseline.current = draftSignature('', '', [], []); setFormDirty(false); setFormOpen(true)
   }
+
+  // Consume the one-shot route action on mount before opening the dialog; the existing note form owns all capture behavior.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- Mount-only navigation action must be consumed once.
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    if (url.pathname !== '/private-notes' || url.searchParams.get('new') !== 'record') return
+    autoStartRecordingPending.current = url.searchParams.get('start') === 'recording'
+    url.searchParams.delete('new')
+    url.searchParams.delete('start')
+    window.history.replaceState(window.history.state, '', url.pathname + (url.search ? url.search : '') + url.hash)
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : document.body
+    openCreate(trigger)
+  }, [])
 
   const openEdit = async (note: PrivateNote, trigger: HTMLElement) => {
     if (mutation) return

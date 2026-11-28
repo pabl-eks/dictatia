@@ -182,12 +182,12 @@ public static class CommercialGroupEndpoints
             return new CustomerActor("integration", integrationId, null, integrationId);
         }
 
-        if (await authentication.GetActiveIdentityAsync(context.User, cancellationToken) is not { } identity)
+        if (await authentication.GetActiveUserIdAsync(context.User, cancellationToken) is not { } userId)
         {
             await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
             return null;
         }
-        return new CustomerActor("user", identity.User.Id, identity.User.Id, null);
+        return new CustomerActor("user", userId, userId, null);
     }
 
     private static bool TryParseListQuery(HttpContext context, out CommercialGroupListQuery query, out Dictionary<string, string[]> errors)

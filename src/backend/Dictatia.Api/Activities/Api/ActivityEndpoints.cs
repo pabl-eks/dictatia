@@ -67,7 +67,7 @@ public static class ActivityEndpoints
     }
 
     private static async Task<IResult> ListGlobal(HttpContext context, AuthenticationService authentication,
-        ActivityQueryService service, ActivityResponsibleUserLookup responsibleUsers, CancellationToken cancellationToken)
+        ActivityQueryService service, UserDisplayNameLookup responsibleUsers, CancellationToken cancellationToken)
     {
         if (await AuthorizeAsync(context, authentication, false, cancellationToken) is null) return Results.Empty;
         if (!TryParseTimelineQuery(context, null, out var query, out var errors, out var scopeConflict, out var cursorReferenceConflict))
@@ -80,7 +80,7 @@ public static class ActivityEndpoints
     }
 
     private static async Task<IResult> ListCustomer(Guid customerId, HttpContext context, AuthenticationService authentication,
-        ActivityQueryService service, ActivityResponsibleUserLookup responsibleUsers, CancellationToken cancellationToken)
+        ActivityQueryService service, UserDisplayNameLookup responsibleUsers, CancellationToken cancellationToken)
     {
         if (await AuthorizeAsync(context, authentication, false, cancellationToken) is null) return Results.Empty;
         if (!TryParseTimelineQuery(context, customerId, out var query, out var errors, out _, out var cursorReferenceConflict))
@@ -92,7 +92,7 @@ public static class ActivityEndpoints
     }
 
     private static async Task<IResult> HandleList(HttpContext context, ActivityQueryService service,
-        ActivityResponsibleUserLookup responsibleUsers, ActivityTimelineQuery query, CancellationToken cancellationToken)
+        UserDisplayNameLookup responsibleUsers, ActivityTimelineQuery query, CancellationToken cancellationToken)
     {
         var result = await service.ListAsync(query, cancellationToken);
         if (result.CustomerNotFound) return await Problem(context, StatusCodes.Status404NotFound, "Not Found", "not_found");
@@ -177,7 +177,7 @@ public static class ActivityEndpoints
     }
 
     private static async Task<IResult> Create(Guid customerId, HttpContext context, IAntiforgery antiforgery,
-        AuthenticationService authentication, ActivityService service, ActivityResponsibleUserLookup responsibleUsers, CancellationToken cancellationToken)
+        AuthenticationService authentication, ActivityService service, UserDisplayNameLookup responsibleUsers, CancellationToken cancellationToken)
     {
         var actor = await AuthorizeAsync(context, authentication, true, cancellationToken);
         if (actor is null) return Results.Empty;
@@ -208,7 +208,7 @@ public static class ActivityEndpoints
     }
 
     private static async Task<IResult> Get(Guid customerId, Guid activityId, HttpContext context,
-        AuthenticationService authentication, ActivityService service, ActivityResponsibleUserLookup responsibleUsers, CancellationToken cancellationToken)
+        AuthenticationService authentication, ActivityService service, UserDisplayNameLookup responsibleUsers, CancellationToken cancellationToken)
     {
         if (await AuthorizeAsync(context, authentication, false, cancellationToken) is null) return Results.Empty;
         var activity = await service.GetAsync(customerId, activityId, cancellationToken);
@@ -220,7 +220,7 @@ public static class ActivityEndpoints
 
     private static async Task<IResult> Patch(Guid customerId, Guid activityId, HttpContext context,
         IAntiforgery antiforgery, AuthenticationService authentication, ActivityService service,
-        ActivityResponsibleUserLookup responsibleUsers, CancellationToken cancellationToken)
+        UserDisplayNameLookup responsibleUsers, CancellationToken cancellationToken)
     {
         var actor = await AuthorizeAsync(context, authentication, true, cancellationToken);
         if (actor is null) return Results.Empty;
@@ -254,7 +254,7 @@ public static class ActivityEndpoints
     }
 
     private static async Task<IResult> HandleCreate(HttpContext context, Guid customerId, ActivityCreateResult result,
-        ActivityResponsibleUserLookup responsibleUsers, CancellationToken cancellationToken)
+        UserDisplayNameLookup responsibleUsers, CancellationToken cancellationToken)
     {
         if (result.Errors.Count > 0) return await Validation(context, result.Errors);
         if (result.ConflictCode is "not_found") return await Problem(context, StatusCodes.Status404NotFound, "Not Found", result.ConflictCode);
@@ -287,12 +287,12 @@ public static class ActivityEndpoints
             }
             return new CustomerActor("integration", integrationId, null, integrationId);
         }
-        if (await authentication.GetActiveIdentityAsync(context.User, cancellationToken) is not { } identity)
+        if (await authentication.GetActiveUserIdAsync(context.User, cancellationToken) is not { } userId)
         {
             await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
             return null;
         }
-        return new CustomerActor("user", identity.User.Id, identity.User.Id, null);
+        return new CustomerActor("user", userId, userId, null);
     }
 
     private static async Task<byte[]?> ReadBodyAsync(HttpContext context, CancellationToken cancellationToken)

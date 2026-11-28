@@ -58,7 +58,7 @@ public static class CommitmentEndpoints
     }
 
     private static async Task<IResult> List(HttpContext context, AuthenticationService authentication,
-        CommitmentService service, CommitmentAssignedUserLookup users, CancellationToken cancellationToken)
+        CommitmentService service, UserDisplayNameLookup users, CancellationToken cancellationToken)
     {
         if (await AuthorizeAsync(context, authentication, false, cancellationToken) is null) return Results.Empty;
         if (!TryParseListQuery(context, out var query, out var errors)) return await Validation(context, errors);
@@ -70,7 +70,7 @@ public static class CommitmentEndpoints
     }
 
     private static async Task<IResult> Create(HttpContext context, IAntiforgery antiforgery,
-        AuthenticationService authentication, CommitmentService service, CommitmentAssignedUserLookup users,
+        AuthenticationService authentication, CommitmentService service, UserDisplayNameLookup users,
         CancellationToken cancellationToken)
     {
         var actor = await AuthorizeAsync(context, authentication, true, cancellationToken);
@@ -107,7 +107,7 @@ public static class CommitmentEndpoints
     }
 
     private static async Task<IResult> Get(Guid commitmentId, HttpContext context, AuthenticationService authentication,
-        CommitmentService service, CommitmentAssignedUserLookup users, CancellationToken cancellationToken)
+        CommitmentService service, UserDisplayNameLookup users, CancellationToken cancellationToken)
     {
         if (await AuthorizeAsync(context, authentication, false, cancellationToken) is null) return Results.Empty;
         var commitment = await service.GetAsync(commitmentId, cancellationToken);
@@ -118,7 +118,7 @@ public static class CommitmentEndpoints
     }
 
     private static async Task<IResult> Patch(Guid commitmentId, HttpContext context, IAntiforgery antiforgery,
-        AuthenticationService authentication, CommitmentService service, CommitmentAssignedUserLookup users,
+        AuthenticationService authentication, CommitmentService service, UserDisplayNameLookup users,
         CancellationToken cancellationToken)
     {
         var actor = await AuthorizeAsync(context, authentication, true, cancellationToken);
@@ -166,12 +166,12 @@ public static class CommitmentEndpoints
             }
             return new CustomerActor("integration", integrationId, null, integrationId);
         }
-        if (await authentication.GetActiveIdentityAsync(context.User, cancellationToken) is not { } identity)
+        if (await authentication.GetActiveActorAsync(context.User, cancellationToken) is not { } identity)
         {
             await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
             return null;
         }
-        return new CustomerActor("user", identity.User.Id, identity.User.Id, null);
+        return new CustomerActor("user", identity.UserId, identity.UserId, null);
     }
 
     private static async Task<CustomerActor?> AuthorizeAdminCookieAsync(HttpContext context,
@@ -183,7 +183,7 @@ public static class CommitmentEndpoints
             return null;
         }
 
-        var identity = await authentication.GetActiveIdentityAsync(context.User, cancellationToken);
+        var identity = await authentication.GetActiveActorAsync(context.User, cancellationToken);
         if (identity is null)
         {
             await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
@@ -196,7 +196,7 @@ public static class CommitmentEndpoints
             return null;
         }
 
-        return new CustomerActor("user", identity.User.Id, identity.User.Id, null);
+        return new CustomerActor("user", identity.UserId, identity.UserId, null);
     }
 
     private static bool TryParseListQuery(HttpContext context, out CommitmentListQuery query, out Dictionary<string, string[]> errors)

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -16,6 +17,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -1012,6 +1014,202 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
         Assert.Equal("COMPLETED", await db.AiJobs.Select(job => job.Status).SingleAsync());
         Assert.Equal(1, await db.AiJobs.Select(job => job.LeaseGeneration).SingleAsync());
+    }
+
+    [Theory]
+    [InlineData("deactivation-first")]
+    [InlineData("worker-first")]
+    [InlineData("expires-while-waiting")]
+    public async Task Heartbeat_serializes_membership_changes_and_rechecks_lease_at_write_time(string scenario)
+    {
+        await postgres.ResetAsync();
+        var provider = new BlockingTranscriptionProvider();
+        var gate = new HeartbeatLockGate(scenario == "worker-first");
+        using var factory = CreateFactory(configureServices: services =>
+        {
+            services.RemoveAll<IAiTranscriptionProvider>();
+            services.AddSingleton<IAiTranscriptionProvider>(provider);
+            services.ConfigureDbContext<DictatiaDbContext>(options => options.AddInterceptors(gate));
+        }, configureConfiguration: options => options["AIProcessing:Worker:LeaseDurationSeconds"] = "30");
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 1);
+        using var created = await CreateJobAsync(owner, noteId, clipIds, await GetCsrfAsync(owner), "ai-job-membership-lock-test");
+        Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
+        var jobId = (await created.Content.ReadFromJsonAsync<AiJobBody>())!.Id;
+
+        await using var writerScope = factory.Services.CreateAsyncScope();
+        await using var observerScope = factory.Services.CreateAsyncScope();
+        await using var workerScope = factory.Services.CreateAsyncScope();
+        var writer = writerScope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        var observer = observerScope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        var processor = workerScope.ServiceProvider.GetRequiredService<AiJobProcessor>();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = deadline.Token;
+        await using var membershipTransaction = await writer.Database.BeginTransactionAsync(ct);
+        if (scenario != "worker-first")
+        {
+            await writer.Database.ExecuteSqlInterpolatedAsync($"""
+                SELECT "Id" FROM "dictatia"."Memberships" WHERE "UserId" = {ownerId} FOR UPDATE
+                """, ct);
+        }
+
+        var processing = processor.ProcessNextAsync(Guid.NewGuid(), ct);
+        try
+        {
+            await provider.Started.Task.WaitAsync(ct);
+            var before = await observer.AiJobs.AsNoTracking().SingleAsync(job => job.Id == jobId, ct);
+            if (scenario == "worker-first")
+            {
+                await gate.Updating.Task.WaitAsync(ct);
+                using var retry = await RetryJobAsync(owner, jobId, before.ExecutionNumber,
+                    await GetCsrfAsync(owner), "ai-job-retry-during-heartbeat").WaitAsync(ct);
+                Assert.Equal(HttpStatusCode.Conflict, retry.StatusCode);
+                Assert.Equal("retry_not_allowed", await ReadProblemCodeAsync(retry));
+                await writer.Database.ExecuteSqlRawAsync("SAVEPOINT verify_membership_lock", ct);
+                var locked = await Assert.ThrowsAsync<PostgresException>(() =>
+                    writer.Database.ExecuteSqlInterpolatedAsync($"""
+                        SELECT "Id" FROM "dictatia"."Memberships" WHERE "UserId" = {ownerId} FOR UPDATE NOWAIT
+                        """, ct));
+                Assert.Equal(PostgresErrorCodes.LockNotAvailable, locked.SqlState);
+                await writer.Database.ExecuteSqlRawAsync("ROLLBACK TO SAVEPOINT verify_membership_lock", ct);
+                gate.ContinueUpdate.TrySetResult();
+            }
+            else
+            {
+                var waitingPid = await gate.Locking.Task.WaitAsync(ct);
+                while (!await observer.Database.SqlQuery<bool>(
+                    $"""SELECT cardinality(pg_blocking_pids({waitingPid})) > 0 AS "Value" """).SingleAsync(ct))
+                    await Task.Yield();
+            }
+
+            if (scenario == "expires-while-waiting")
+            {
+                await writer.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE "dictatia"."AIJobs" SET "LeaseExpiresAtUtc" = clock_timestamp() - interval '1 second'
+                    WHERE "Id" = {jobId}
+                    """, ct);
+            }
+            else
+            {
+                var membership = await writer.Memberships.SingleAsync(item => item.UserId == ownerId, ct);
+                membership.Deactivate(DateTime.UtcNow);
+                await writer.SaveChangesAsync(ct);
+            }
+            await membershipTransaction.CommitAsync(ct);
+            Assert.True(await processing.WaitAsync(ct));
+
+            var after = await observer.AiJobs.AsNoTracking().SingleAsync(job => job.Id == jobId, ct);
+            Assert.Equal("PROCESSING", after.Status);
+            Assert.Equal(before.LeaseGeneration, after.LeaseGeneration);
+            Assert.Null(after.ResultJson);
+            Assert.Equal(scenario == "worker-first", after.LeaseExpiresAtUtc > before.LeaseExpiresAtUtc);
+        }
+        finally
+        {
+            gate.ContinueUpdate.TrySetResult();
+            provider.Release.TrySetResult(true);
+        }
+    }
+
+    private sealed class HeartbeatLockGate(bool pauseUpdate) : DbCommandInterceptor
+    {
+        public TaskCompletionSource<int> Locking { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Updating { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ContinueUpdate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("\"Memberships\"", StringComparison.Ordinal) &&
+                command.CommandText.Contains("FOR SHARE", StringComparison.Ordinal) && command.Connection is NpgsqlConnection connection)
+                Locking.TrySetResult(connection.ProcessID);
+            return ValueTask.FromResult(result);
+        }
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (pauseUpdate && command.CommandText.Contains("SET \"LeaseExpiresAtUtc\" = clock_timestamp()", StringComparison.Ordinal))
+            {
+                Updating.TrySetResult();
+                await ContinueUpdate.Task.WaitAsync(cancellationToken);
+            }
+            return result;
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Deactivation_before_result_lock_prevents_partial_or_final_write(int lockNumber)
+    {
+        await postgres.ResetAsync();
+        var gate = new ResultMembershipGate(lockNumber);
+        using var factory = CreateFactory(
+            configureServices: services =>
+                services.ConfigureDbContext<DictatiaDbContext>(options => options.AddInterceptors(gate)),
+            configureConfiguration: options =>
+            {
+                options["AIProcessing:Worker:LeaseDurationSeconds"] = "30";
+                options["AIProcessing:Worker:LeaseRenewalIntervalMilliseconds"] = "10000";
+            });
+        using var owner = factory.CreateClient();
+        var ownerId = await BootstrapAsync(factory, owner);
+        var (noteId, clipIds) = await SeedNoteAsync(factory, ownerId, 1);
+        using var created = await CreateJobAsync(owner, noteId, clipIds, await GetCsrfAsync(owner), "ai-job-result-membership-lock");
+        Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
+        var jobId = (await created.Content.ReadFromJsonAsync<AiJobBody>())!.Id;
+        await using var workerScope = factory.Services.CreateAsyncScope();
+        await using var readScope = factory.Services.CreateAsyncScope();
+        gate.WorkerContext = workerScope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        var readDb = readScope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        var processor = workerScope.ServiceProvider.GetRequiredService<AiJobProcessor>();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(9));
+        var ct = deadline.Token;
+        var processing = processor.ProcessNextAsync(Guid.NewGuid(), ct);
+        try
+        {
+            await gate.BeforeLock.Task.WaitAsync(ct);
+            var before = await readDb.AiJobs.AsNoTracking().SingleAsync(item => item.Id == jobId, ct);
+            Assert.Equal(lockNumber == 1, before.ResultJson is null);
+            await DeactivateMembershipAsync(factory, ownerId);
+            gate.Continue.TrySetResult();
+            Assert.True(await processing.WaitAsync(ct));
+            var after = await readDb.AiJobs.AsNoTracking().SingleAsync(item => item.Id == jobId, ct);
+            Assert.Equal("FAILED", after.Status);
+            Assert.Equal("owner_inactive", after.LastFailureCode);
+            Assert.Equal(before.ResultJson, after.ResultJson);
+        }
+        finally
+        {
+            gate.Continue.TrySetResult();
+        }
+    }
+
+    private sealed class ResultMembershipGate(int lockNumber) : DbCommandInterceptor
+    {
+        private int resultLocks;
+        public DictatiaDbContext? WorkerContext { get; set; }
+        public TaskCompletionSource BeforeLock { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Continue { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (WorkerContext is not null && ReferenceEquals(WorkerContext, eventData.Context) &&
+                command.CommandText.Contains("\"Memberships\"", StringComparison.Ordinal) &&
+                command.CommandText.Contains("FOR SHARE", StringComparison.Ordinal) &&
+                ++resultLocks == lockNumber)
+            {
+                BeforeLock.TrySetResult();
+                await Continue.Task.WaitAsync(cancellationToken);
+            }
+            return result;
+        }
     }
 
     [Fact]
