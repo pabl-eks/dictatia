@@ -455,7 +455,7 @@ and concurrency rules.
 - **Status:** IN_PROGRESS
 - **Value:** A new operator can install, protect, back up and demonstrate Dictatia.
 - **Implementation plan:** [MVP-015 Bilingual Application, Demo Data and Release Readiness](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md).
-- **Delivery order:** MVP-015.1 localization and MVP-015.2 demo data are DONE. The [integration closure](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#integration-closure) records owner acceptance and successful CI for [PR #29](https://github.com/pabl-eks/dictatia/pull/29). MVP-015.3 is IN_PROGRESS for production packaging. Rate-limit hardening and localization/AI retry idempotency follow-up are merged in PRs #27 and #28.
+- **Delivery order:** MVP-015.1 localization and MVP-015.2 demo data are DONE. The [integration closure](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#integration-closure) records owner acceptance and successful CI for [PR #29](https://github.com/pabl-eks/dictatia/pull/29). MVP-015.3 is IN_PROGRESS at the manual ARM64 pilot stage. Rate-limit hardening and localization/AI retry idempotency follow-up are merged in PRs #27 and #28.
 - **Security/tests:** Keep API codes and data locale-neutral; user language is not authorization. Demo seeding remains Admin-only, opt-in, atomic, version-marked and restricted to an empty workspace. No live providers or real customer data.
 - **Dependencies:** Accepted MVP-009.1, MVP-010, MVP-011, MVP-012, MVP-012.1, MVP-012.2, MVP-012.3, MVP-012.4, MVP-013 and MVP-014. MVP-015 remains the global MVP closure gate.
 
@@ -486,8 +486,8 @@ and concurrency rules.
 
 ### MVP-015.3 — Release readiness and deployment operations
 
-- **Status:** IN_PROGRESS — production packaging approved and private-pilot security in progress.
-- **Plan:** [Release Readiness Plan](MVP-015.3-RELEASE-READINESS-PLAN.md). Private image publication, pilot installation and public project release require separate review and approval.
+- **Status:** IN_PROGRESS. Package 3 private candidate publication is validated. The operator confirmed initial ARM64 startup and sign-in. Pilot stabilization, remaining acceptance and an upgrade rehearsal are pending.
+- **Plan:** [Release Readiness Plan](MVP-015.3-RELEASE-READINESS-PLAN.md#5-first-installation-pilot-checklist) and [ARM64 pilot installation guide](MVP-015.3-ARM64-PILOT-INSTALLATION.md). Recovery and release validation follow the pilot under their existing approval gates.
 - **Value:** A new operator can securely install, back up, restore and verify a production-oriented deployment.
 - **Scope:** Compose, reverse-proxy/HTTPS, persistent volumes, migrations, backup/restore drill, controlled Swagger, integration-credential walkthrough, fictional end-to-end flow, accessibility/mobile review and the final MVP acceptance matrix.
 - **Excludes:** Kubernetes and mandatory external observability.

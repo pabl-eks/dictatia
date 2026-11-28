@@ -8,10 +8,10 @@ import { ReferenceLabel, referenceOption, referenceText } from './ReferenceLabel
 import { SearchableMultiSelect, SearchableSelect } from './SearchableSelect'
 import { CommitmentsSection } from './Commitments'
 import { cacheContextKey, isAccessFailure, queryKey as buildCacheKey, serverStateCache, ServerQueryError } from './serverStateCache'
-import type { ActivityCreationSeed, ActivityReference } from './activityNavigation'
+import type { ActivityCreationSeed, ActivityReference, ActivityRouteError } from './activityNavigation'
 import type { CoordinatePair } from './CoordinateEditor'
 import { localizedFailureMessage, useLocalization, type TranslationKey } from './localization'
-import { resolveMapTileConfiguration } from './mapTileConfiguration'
+import { useMapTileConfiguration } from './mapTileConfiguration'
 
 const CoordinateEditor = lazy(() => import('./CoordinateEditor').then(module => ({ default: module.CoordinateEditor })))
 
@@ -76,6 +76,7 @@ type TimelineResponse = { items: Activity[]; nextCursor: string | null; timeline
 type SectionState = { items: Activity[]; nextCursor: string | null; hasMore: boolean; loading: boolean; error: string | null }
 
 const PAGE_SIZE = 25
+const ACTIVITY_NOTES_MAX_LENGTH = 20_000
 const SUMMARY_LENGTH_VALUES: ActivitySummaryLength[] = ['SHORT', 'MEDIUM', 'LONG']
 const emptySection = (): SectionState => ({ items: [], nextCursor: null, hasMore: false, loading: false, error: null })
 
@@ -177,7 +178,7 @@ function isExpiredReference(response: Response) {
 }
 
 function ActivityCard({ activity, section, customer, customerLoading, responsible, contactNames, contactNamesLoading, expanded, onToggle, onEdit, onDelete, currentUserId, role, activeUsers, activeUserSearchOptions, onSearchUsers, readProblem, onEditingChange, onOperationPendingChange }: { activity: Activity; section: TimelineSection; customer?: CustomerOption; customerLoading: boolean; responsible?: ActiveUser; contactNames: ContactNameMap; contactNamesLoading: boolean; expanded: boolean; onToggle: () => void; onEdit: (trigger: HTMLButtonElement) => void; onDelete: () => void; currentUserId?: string; role: 'ADMIN' | 'MEMBER'; activeUsers: ActiveUser[]; activeUserSearchOptions: ActiveUser[]; onSearchUsers: (query: string) => void; readProblem: (response: Response) => Promise<string>; onEditingChange: (editing: boolean) => void; onOperationPendingChange?: (pending: boolean) => void }) {
-  const { t, phrase, formatDate } = useLocalization()
+  const { t, phrase, formatDate, formatNumber } = useLocalization()
   const overdue = section === 'history' && activity.status === 'PLANNED' && new Date(activity.startsAtUtc).getTime() < Date.now()
   const titleId = `activity-${activity.id}-title`
   const status = (activity.status as string | undefined) ?? 'UNKNOWN'
@@ -198,7 +199,7 @@ function ActivityCard({ activity, section, customer, customerLoading, responsibl
     </button>
     <div className="activity-card-summary"><ReferenceLabel label={displayName(customer)} loading={customerLoading} loadingLabel={phrase('Loading customer…')} unavailableLabel={phrase('Unavailable customer')} />{activity.responsibleUserId && <span>{phrase('Responsible: ')}{activity.responsibleUserDisplayName || responsible?.displayName || phrase('Unknown user')}</span>}{contactIds.length > 0 && <span>{phrase('Contacts: ')}{contactText}</span>}{activity.summary && <span>{activity.summary}</span>}</div>
     {expanded && <div id={`${titleId}-details`} className="activity-card-details">
-      {activity.endsAtUtc && <p><strong>{phrase('Ends:')}</strong> {formatDate(activity.endsAtUtc, { dateStyle: 'medium', timeStyle: 'short' })} <span className="activity-duration">{t('activity.durationMinutes', { minutes: Math.max(0, Math.round((new Date(activity.endsAtUtc).getTime() - new Date(activity.startsAtUtc).getTime()) / 60000)) })}</span></p>}
+      {activity.endsAtUtc && <p><strong>{phrase('Ends:')}</strong> {formatDate(activity.endsAtUtc, { dateStyle: 'medium', timeStyle: 'short' })} <span className="activity-duration">{t('activity.durationMinutes', { minutes: formatNumber(Math.max(0, Math.round((new Date(activity.endsAtUtc).getTime() - new Date(activity.startsAtUtc).getTime()) / 60000))) })}</span></p>}
       {activity.location && <p><strong>{phrase('Location:')}</strong> {activity.location}</p>}
       {activity.notes && <p><strong>{phrase('Notes:')}</strong> {activity.notes}</p>}
       <div className="record-actions"><button type="button" onClick={event => onEdit(event.currentTarget)}>{phrase('Edit activity')}</button><button type="button" className="danger-action" onClick={onDelete}>{phrase('Delete activity')}</button></div>
@@ -224,9 +225,9 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   onDismissActivity?: () => boolean
   creationSeed?: ActivityCreationSeed | null
   onCancelCreation?: () => void
-  navigationError?: string | null
+  navigationError?: ActivityRouteError | null
 }) {
-  const { t, phrase, formatDate } = useLocalization()
+  const { t, phrase, formatDate, formatNumber } = useLocalization()
   const cacheContext = cacheContextKey(currentUserId ?? 'anonymous', role)
   const [upcoming, setUpcoming] = useState<SectionState>(emptySection())
   const [history, setHistory] = useState<SectionState>(emptySection())
@@ -322,7 +323,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   const effectiveCustomerId = scope === 'customer' ? customerId ?? '' : selectedCustomerId
   const effectiveGroupId = scope === 'group' ? groupId ?? '' : selectedGroupId
   const formCustomerId = scope === 'customer' ? customerId ?? '' : draft.customerId
-  const coordinateTiles = resolveMapTileConfiguration(import.meta.env.VITE_MAP_TILE_URL, import.meta.env.VITE_MAP_TILE_ATTRIBUTION)
+  const coordinateTiles = useMapTileConfiguration()
   const queryKey = `${scope}|${customerId ?? ''}|${groupId ?? ''}|${selectedCustomerId}|${selectedGroupId}|${type}|${status}|${fromUtc}|${toUtc}`
   const activityContactCustomerKey = useMemo(() => {
     const customerIds = new Set<string>()
@@ -809,11 +810,11 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
   }
   const openSummaryDialog = (trigger: HTMLButtonElement) => {
     if (!draft.notes.trim()) {
-      setSummaryError('Enter Notes before generating an AI summary.')
+      setSummaryError(t('activity.summaryNotesRequired'))
       return
     }
     if (aiSummaryAvailable !== true) {
-      setSummaryError('AI summary generation is not available. Enter a Summary manually.')
+      setSummaryError(t('activity.summaryUnavailable'))
       return
     }
     summaryTriggerRef.current = trigger
@@ -883,15 +884,15 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
       setSummaryLength(requestedLength)
     }
     if (!notesSnapshot.trim()) {
-      setSummaryError('Enter Notes before generating an AI summary.')
+      setSummaryError(t('activity.summaryNotesRequired'))
       return
     }
-    if (notesSnapshot.length > 20_000) {
-      setSummaryError('Notes must not exceed 20000 characters.')
+    if (notesSnapshot.length > ACTIVITY_NOTES_MAX_LENGTH) {
+      setSummaryError(t('activity.summaryNotesLimit', { limit: formatNumber(ACTIVITY_NOTES_MAX_LENGTH) }))
       return
     }
     if (aiSummaryAvailable !== true) {
-      setSummaryError('AI summary generation is not available. Enter a Summary manually.')
+      setSummaryError(t('activity.summaryUnavailable'))
       return
     }
 
@@ -928,7 +929,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
         summaryLengthRef.current === lengthSnapshot
       if (!stillRelevant || typeof result.summary !== 'string' || !result.summary.trim()) {
         if (summaryContext.current === contextId && summaryRequest.current === requestId)
-          setSummaryError('The activity changed while the summary was generating. Generate again.')
+          setSummaryError(t('activity.summaryInputChanged'))
         return
       }
       onEditingChange(true)
@@ -1058,10 +1059,6 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
     finally { setDeleteSubmitting(false) }
   }
 
-  const activeUserOptions = useMemo(() => {
-    if (draft.responsibleUserId && !activeUsers.some(user => user.id === draft.responsibleUserId)) return [...activeUsers, { id: draft.responsibleUserId, displayName: 'Unknown user', email: '' }]
-    return activeUsers
-  }, [activeUsers, draft.responsibleUserId])
   const typeOptions = [
     { value: 'VISIT', label: t('activityType.visit') }, { value: 'CALL', label: t('activityType.call') },
     { value: 'EMAIL', label: t('activityType.email') }, { value: 'MEETING', label: t('activityType.meeting') },
@@ -1121,7 +1118,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
       <label>{t('activity.filterFrom')}<input aria-label={t('activity.filterFrom')} type="datetime-local" value={fromUtc} onChange={event => setFromUtc(event.target.value)} disabled={formOpen || formSubmitting || deleteSubmitting} /></label><label>{t('activity.filterTo')}<input aria-label={t('activity.filterTo')} type="datetime-local" value={toUtc} onChange={event => setToUtc(event.target.value)} disabled={formOpen || formSubmitting || deleteSubmitting} /></label>
     </div>
     {scope === 'customer' && <p className="activity-scope-note">{phrase('Customer:')} <ReferenceLabel label={customerName} loading={!customerName} loadingLabel={phrase('Loading customer…')} unavailableLabel={phrase('Unavailable customer')} /></p>}
-    {navigationError && <p role="alert" className="feedback error-feedback">{navigationError}</p>}
+    {navigationError && <p role="alert" className="feedback error-feedback">{t(`activity.route.${navigationError}`)}</p>}
     {timelineError && <p role="alert" className="feedback error-feedback">{timelineError} <button type="button" className="link-button inline-action" onClick={() => restartTimeline()}>{phrase('Retry timeline')}</button></p>}
     {focusedActivityLoading && <p role="status">{phrase('Loading the selected Activity…')}</p>}
     {focusedActivityError && <p role="alert" className="feedback error-feedback">{focusedActivityError} <button type="button" className="link-button inline-action" onClick={() => setFocusedActivityAttempt(value => value + 1)}>{phrase('Retry selected Activity')}</button></p>}
@@ -1158,7 +1155,7 @@ export function ActivityTimelinePage({ scope, customerId, customerName, groupId,
           <SearchableSelect label={t('activity.responsible')} value={draft.responsibleUserId} placeholder={phrase('Search responsible users')} selectedOption={referenceOption(draft.responsibleUserId, editingActivity?.responsibleUserId === draft.responsibleUserId ? editingActivity.responsibleUserDisplayName : activeUserSearchOptions.find(user => user.id === draft.responsibleUserId)?.displayName, false, phrase('Loading user…'), phrase('Unknown user'))} options={[{ value: '', label: phrase('No responsible user') }, ...activeUserSearchOptions.map(user => ({ value: user.id, label: user.displayName || phrase('Unknown user') }))]} onQueryChange={searchResponsibleUsers} onChange={value => updateDraft('responsibleUserId', value)} />
           <SearchableMultiSelect label={phrase('Contacts')} values={draft.contactIds} options={contacts.map(contact => ({ value: contact.id, label: `${contact.name}${contact.email ? ` (${contact.email})` : ''}` }))} onQueryChange={searchContacts} onChange={values => updateDraft('contactIds', values)} />
         </div></fieldset>
-        <fieldset className="activity-form-block activity-form-notes"><legend>{t('activity.notes')}</legend><label>{t('activity.notes')}<textarea className="activity-notes-field" maxLength={20000} value={draft.notes} onChange={event => updateNotes(event.target.value)} /></label></fieldset>
+        <fieldset className="activity-form-block activity-form-notes"><legend>{t('activity.notes')}</legend><label>{t('activity.notes')}<textarea className="activity-notes-field" maxLength={ACTIVITY_NOTES_MAX_LENGTH} value={draft.notes} onChange={event => updateNotes(event.target.value)} /></label></fieldset>
         <fieldset className="activity-form-block activity-form-summary"><legend>{t('activity.summary')}</legend>
           <div className="activity-summary-tools">
             <button ref={summaryTriggerRef} type="button" className="secondary-button" onClick={event => openSummaryDialog(event.currentTarget)} disabled={aiSummaryAvailable !== true || summaryGenerating || formSubmitting || !draft.notes.trim()}>{summaryGenerating ? t('activity.summaryGenerating') : t('activity.generateWithAi')}</button>

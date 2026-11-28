@@ -7,7 +7,15 @@ namespace Dictatia.Api.AIProcessing.Application;
 public sealed record AiProposalTemporalResolution(DateOnly? Date, string? Basis, string Interpretation, DateOnly? BoundaryDate,
     TimeOnly? Time = null, string? WarningCode = null, DateOnly? AlternativeDateLocal = null,
     DateOnly? ReferenceDateLocal = null, bool ContextualMonthYear = false,
-    string? Confidence = null, string? DateKind = null, string? Explanation = null, string? ReferenceSource = null);
+    string? Confidence = null, string? DateKind = null, string? Explanation = null, string? ReferenceSource = null,
+    IReadOnlyList<AiProposalTemporalExplanation>? ExplanationMessages = null)
+{
+    internal AiProposalTemporalResolution Explain(string code, string legacyExplanation, int? days = null) => this with
+    {
+        Explanation = Explanation is null ? legacyExplanation : $"{Explanation} {legacyExplanation}",
+        ExplanationMessages = [.. ExplanationMessages ?? [], new(code, days)]
+    };
+}
 public sealed record AiProposalActivityTimeSuggestion(string OriginalText, string Evidence, string Role, TimeOnly Time, string Basis);
 
 /// <summary>Parses the small, conservative temporal grammar used by private proposal projection.</summary>
@@ -98,7 +106,10 @@ public static class AiProposalTemporalResolver
                     : InclusiveAfterBoundary.IsMatch(prefix) ? "ON_OR_AFTER" : "EXACT";
                 result = Boundary(absolute, absoluteBasis!, bound);
                 if (!WeekdayMatches(text, absolute))
-                    result = result with { WarningCode = "temporal_cue_conflict", Explanation = "The spoken calendar date is retained, but its weekday differs. Review the date." };
+                    result = result.Explain("absolute_weekday_conflict", "The spoken calendar date is retained, but its weekday differs. Review the date.") with
+                    {
+                        WarningCode = "temporal_cue_conflict"
+                    };
             }
             else result = ResolveOperational(text, evidence, temporal, hasReference ? reference : null, referenceBasis);
         }
@@ -108,29 +119,31 @@ public static class AiProposalTemporalResolver
         var kind = result.DateKind ?? (result.Basis == "EXPLICIT_ABSOLUTE" && result.Interpretation == "EXACT" || result.Time is not null ? "EXACT" : "CALCULATED");
         var dependsOnReference = result.ReferenceDateLocal is not null ||
             result.Basis?.StartsWith(referenceBasis + "_", StringComparison.Ordinal) == true;
-        var explanation = result.Explanation ?? (kind == "EXACT" ? "Stated in the source evidence."
-            : result.Interpretation == "BEFORE" ? "Exclusive boundary preserved; the CRM date is the previous calendar day."
-            : "Calculated in the proposal timezone using calendar days.");
+        if (result.ExplanationMessages is null)
+            result = kind == "EXACT" ? result.Explain("stated_in_source", "Stated in the source evidence.")
+                : result.Interpretation == "BEFORE"
+                    ? result.Explain("exclusive_boundary", "Exclusive boundary preserved; the CRM date is the previous calendar day.")
+                    : result.Explain("calendar_day_calculation", "Calculated in the proposal timezone using calendar days.");
         if (dependsOnReference && (source.StartsWith("FILE_METADATA", StringComparison.Ordinal) ||
             source.StartsWith("SYSTEM_", StringComparison.Ordinal)))
         {
             if (confidence == "HIGH") confidence = "MEDIUM";
-            explanation += source.StartsWith("FILE_METADATA", StringComparison.Ordinal)
-                ? " Reference: unverified file modification metadata." : " Reference: authorized upload/system fallback.";
+            result = source.StartsWith("FILE_METADATA", StringComparison.Ordinal)
+                ? result.Explain("unverified_file_metadata", "Reference: unverified file modification metadata.")
+                : result.Explain("upload_or_system_reference", "Reference: authorized upload/system fallback.");
         }
         if (certainty == "UNCERTAIN")
         {
             // Extraction uncertainty is not itself a red date signal. A clear
             // calendar interpretation remains useful, with its source caveat.
             if (confidence == "HIGH") confidence = "MEDIUM";
-            explanation += " The source interpretation is uncertain; review this provisional value.";
+            result = result.Explain("uncertain_interpretation", "The source interpretation is uncertain; review this provisional value.");
         }
         if (result.WarningCode is not null) confidence = "LOW";
         return result with
         {
             Confidence = confidence,
             DateKind = kind,
-            Explanation = explanation,
             ReferenceSource = dependsOnReference ? source : null
         };
     }
@@ -166,22 +179,25 @@ public static class AiProposalTemporalResolver
                 month = new DateOnly(year, monthNumber, 1);
             }
             var friday = month.AddDays(((int)DayOfWeek.Friday - (int)month.DayOfWeek + 7) % 7);
-            return new(friday, "OPERATIONAL_CONVENTION", "APPROXIMATE_PERIOD", null,
+            var result = new AiProposalTemporalResolution(friday, "OPERATIONAL_CONVENTION", "APPROXIMATE_PERIOD", null,
                 ReferenceDateLocal: inferred ? reference : null, ContextualMonthYear: inferred,
                 WarningCode: conflictingYears ? "temporal_cue_conflict" : null,
-                Confidence: conflictingYears ? "LOW" : earlyNext || friday.Day <= 4 ? "MEDIUM" : "HIGH", DateKind: "APPROXIMATE",
-                Explanation: earlyNext ? "Early next month: first Friday of the following month; an operational planning assumption."
-                    : conflictingYears ? "The evidence contains different years. The reference year is used provisionally for the first Friday; review the assumption."
-                    : "First week of the stated month: first Friday inside that month; a period was spoken, not an exact agreed day.");
+                Confidence: conflictingYears ? "LOW" : earlyNext || friday.Day <= 4 ? "MEDIUM" : "HIGH", DateKind: "APPROXIMATE");
+            if (earlyNext)
+                return result.Explain("early_next_month", "Early next month: first Friday of the following month; an operational planning assumption.");
+            return conflictingYears
+                ? result.Explain("conflicting_years", "The evidence contains different years. The reference year is used provisionally for the first Friday; review the assumption.")
+                : result.Explain("first_week_of_month", "First week of the stated month: first Friday inside that month; a period was spoken, not an exact agreed day.");
         }
         if (reference is not { } date) return Unresolved();
         var window = Regex.Match(text, @"(?i)\bdurante\s+las?\s+pr[oó]ximas?\s+(?<amount>dos|una|1|2)\s+semanas?\b", RegexOptions.CultureInvariant);
         if (window.Success)
         {
             var amount = window.Groups["amount"].Value is "dos" or "2" ? 2 : 1;
-            return new(date.AddDays(amount * 7), "OPERATIONAL_CONVENTION", "APPROXIMATE_PERIOD", null,
-                ReferenceDateLocal: date, Confidence: "MEDIUM", DateKind: "APPROXIMATE",
-                Explanation: $"End of the next {amount * 7} calendar-day window, used as an orientative follow-up date rather than a contractual deadline.");
+            var days = amount * 7;
+            return new AiProposalTemporalResolution(date.AddDays(days), "OPERATIONAL_CONVENTION", "APPROXIMATE_PERIOD", null,
+                ReferenceDateLocal: date, Confidence: "MEDIUM", DateKind: "APPROXIMATE")
+                .Explain("operational_follow_up_window", $"End of the next {days} calendar-day window, used as an orientative follow-up date rather than a contractual deadline.", days);
         }
         var nextMonthDay = Regex.Match(text, @"(?i)\b(?:el\s+)?d[ií]a\s+(?<day>\d{1,2})\s+del?\s+mes\s+(que\s+viene|siguiente|pr[oó]ximo)\b", RegexOptions.CultureInvariant);
         if (nextMonthDay.Success)
@@ -189,9 +205,9 @@ public static class AiProposalTemporalResolver
             var next = new DateOnly(date.Year, date.Month, 1).AddMonths(1);
             var day = int.Parse(nextMonthDay.Groups["day"].Value, CultureInfo.InvariantCulture);
             if (day < 1 || day > DateTime.DaysInMonth(next.Year, next.Month)) return Unresolved();
-            return new(new DateOnly(next.Year, next.Month, day), "CONTEXTUAL_DATE", "EXACT", null,
-                ReferenceDateLocal: date, ContextualMonthYear: true, Confidence: "HIGH",
-                Explanation: "Spoken day in the following calendar month, including any year rollover.");
+            return new AiProposalTemporalResolution(new DateOnly(next.Year, next.Month, day), "CONTEXTUAL_DATE", "EXACT", null,
+                ReferenceDateLocal: date, ContextualMonthYear: true, Confidence: "HIGH")
+                .Explain("day_in_following_month", "Spoken day in the following calendar month, including any year rollover.");
         }
         if (TryReadRelativeDayOffset(text, out var offset))
         {
@@ -200,11 +216,10 @@ public static class AiProposalTemporalResolver
             { ReferenceDateLocal = date };
             if (TryReadWeekday(text, out var weekday) && Enum.TryParse<DayOfWeek>(weekday, true, out var expected) &&
                 result.Date?.DayOfWeek != expected)
-                return result with
+                return result.Explain("relative_weekday_conflict", "The relative day and spoken weekday disagree. The relative-day candidate is proposed for review.") with
                 {
                     WarningCode = "temporal_cue_conflict",
-                    AlternativeDateLocal = NextWeekday(date, expected),
-                    Explanation = "The relative day and spoken weekday disagree. The relative-day candidate is proposed for review."
+                    AlternativeDateLocal = NextWeekday(date, expected)
                 };
             return result;
         }
@@ -221,20 +236,19 @@ public static class AiProposalTemporalResolver
             if (partial.Success && int.TryParse(partial.Groups["day"].Value, out var day) && day is >= 1 and <= 31 && relativeDate.Day != day)
             {
                 if (!TryContextualDay(text, date, relativeDate, day, out var contextual))
-                    return result with
+                    return result.Explain("partial_day_unresolved", "The partial day cannot be placed reliably. The relative candidate remains proposed for review.") with
                     {
                         WarningCode = "day_context_unresolved",
-                        Confidence = "LOW",
-                        Explanation = "The partial day cannot be placed reliably. The relative candidate remains proposed for review."
+                        Confidence = "LOW"
                     };
-                return Boundary(contextual, $"{referenceBasis}_RELATIVE_DURATION", bound) with
+                return Boundary(contextual, $"{referenceBasis}_RELATIVE_DURATION", bound)
+                    .Explain("day_duration_conflict", $"The spoken day of month suggests {contextual:yyyy-MM-dd}, while the relative duration gives {relativeDate:yyyy-MM-dd}. Month/year were completed from the reference context.") with
                 {
                     WarningCode = "day_duration_conflict",
                     AlternativeDateLocal = relativeDate,
                     ReferenceDateLocal = date,
                     ContextualMonthYear = true,
-                    Confidence = "LOW",
-                    Explanation = $"The spoken day of month suggests {contextual:yyyy-MM-dd}, while the relative duration gives {relativeDate:yyyy-MM-dd}. Month/year were completed from the reference context."
+                    Confidence = "LOW"
                 };
             }
             return result;
@@ -250,11 +264,11 @@ public static class AiProposalTemporalResolver
             else if (Regex.IsMatch(text, @"(?i)\b(?:de\s+la\s+)?semana\s+(que\s+viene|siguiente|pr[oó]xima)\b", RegexOptions.CultureInvariant))
                 weekdayDate = date.AddDays(-((int)date.DayOfWeek + 6) % 7 + 7 + ((int)dayOfWeek + 6) % 7);
             else weekdayDate = NextWeekday(date, dayOfWeek);
-            return Boundary(weekdayDate, $"{referenceBasis}_WEEKDAY", InclusiveCue(text) ? "ON_OR_BEFORE" : "EXACT") with
+            return Boundary(weekdayDate, $"{referenceBasis}_WEEKDAY", InclusiveCue(text) ? "ON_OR_BEFORE" : "EXACT")
+                .Explain("relative_weekday", "Relative weekday: the next matching weekday strictly after the reference, unless the source specifies a different week.") with
             {
                 ReferenceDateLocal = date,
-                Confidence = "MEDIUM",
-                Explanation = "Relative weekday: the next matching weekday strictly after the reference, unless the source specifies a different week."
+                Confidence = "MEDIUM"
             };
         }
         var incomplete = YearlessWrittenDate.Match(text);
@@ -274,12 +288,12 @@ public static class AiProposalTemporalResolver
                 if (day > DateTime.DaysInMonth(monthStart.Year, monthStart.Month)) return Unresolved();
                 candidate = new DateOnly(monthStart.Year, monthStart.Month, day);
             }
-            return Boundary(candidate, "CONTEXTUAL_DATE", InclusiveCue(text) ? "ON_OR_BEFORE" : "EXACT") with
+            return Boundary(candidate, "CONTEXTUAL_DATE", InclusiveCue(text) ? "ON_OR_BEFORE" : "EXACT")
+                .Explain("contextual_calendar_components", "Missing calendar components were completed from the Activity/reference date and the action's temporal direction; review the contextual assumption.") with
             {
                 ReferenceDateLocal = date,
                 ContextualMonthYear = true,
-                Confidence = "MEDIUM",
-                Explanation = "Missing calendar components were completed from the Activity/reference date and the action's temporal direction; review the contextual assumption."
+                Confidence = "MEDIUM"
             };
         }
         return Unresolved();

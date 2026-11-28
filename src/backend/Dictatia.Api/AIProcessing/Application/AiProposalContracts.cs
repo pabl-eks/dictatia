@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Dictatia.Api.AIProcessing.Application;
 
 public sealed record AiProposalSourceItem(
@@ -39,7 +41,11 @@ public sealed record AiProposalTemporalSuggestion(
     string? Confidence = null,
     string? DateKind = null,
     string? Explanation = null,
-    string? ReferenceSource = null);
+    string? ReferenceSource = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<AiProposalTemporalExplanation>? ExplanationMessages = null);
+
+public sealed record AiProposalTemporalExplanation(string Code, int? Days = null);
 
 public sealed record AiProposalActivityDraft(
     Guid? CustomerId,

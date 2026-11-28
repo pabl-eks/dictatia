@@ -37,6 +37,15 @@ jobs:
           python3 -m zipfile -e "$RUNNER_TEMP/dictatia-installation-template.zip" "$RUNNER_TEMP/dictatia-template"
           cd "$RUNNER_TEMP/dictatia-template"
           docker compose --env-file .env.example config --quiet
+          cp api.env.example api.env
+          docker compose --env-file .env.example config --format json | jq -e '
+            .services.api.environment as $api |
+            $api.Smtp__Enabled == "false" and
+            $api.AIProcessing__Provider__Name == "Fake" and
+            $api.EmailVerification__CodeLifetimeMinutes == "15" and
+            $api.PrivateNotes__AudioConversion__FfmpegPath == "ffmpeg" and
+            ($api | has("AIProcessing__Provider__ApiKey") | not)
+          ' >/dev/null
 
       - uses: actions/upload-artifact@v4
         with:

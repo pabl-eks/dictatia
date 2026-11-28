@@ -526,7 +526,8 @@ public sealed class AiProposalService(
                 WarningCode: unsafeLink ? "temporal_link_unresolved" : resolution.WarningCode,
                 AlternativeDateLocal: resolution.AlternativeDateLocal, ReferenceDateLocal: resolution.ReferenceDateLocal,
                 ContextualMonthYear: resolution.ContextualMonthYear, Confidence: resolution.Confidence,
-                DateKind: resolution.DateKind, Explanation: resolution.Explanation, ReferenceSource: resolution.ReferenceSource));
+                DateKind: resolution.DateKind, Explanation: resolution.Explanation, ReferenceSource: resolution.ReferenceSource,
+                ExplanationMessages: resolution.ExplanationMessages));
             if (target == "ACTIVITY" && resolution.Time is not null && interpretation?.TimeRole is "START" or "END")
             {
                 if (interpretation.TimeRole == "START" && !activityTimeConflict)
@@ -638,10 +639,9 @@ public sealed class AiProposalService(
                     deferred.Item.ClipId, timeZoneId, captureTimes, systemNowUtc, activityDate, activityDateSource);
             var proposed = resolution.Date;
             if (deferred.Interpretation?.RelatedItemIndex is null && deferred.Item.Kind is "DATE" or "FOLLOW_UP" && proposed is not null)
-                resolution = resolution with
+                resolution = resolution.Explain("recovered_action_link", "The missing relationship was recovered from a unique source-backed action clause.") with
                 {
-                    Confidence = resolution.Confidence == "HIGH" ? "MEDIUM" : resolution.Confidence,
-                    Explanation = resolution.Explanation + " The missing relationship was recovered from a unique source-backed action clause."
+                    Confidence = resolution.Confidence == "HIGH" ? "MEDIUM" : resolution.Confidence
                 };
             temporal.Add(new AiProposalTemporalSuggestion(deferred.SourceId, deferred.Item.Text, deferred.Item.Evidence,
                 deferred.Item.Certainty, deferred.Item.ClipId, "COMMITMENT", deferred.CommitmentItemId, proposed,
@@ -653,7 +653,7 @@ public sealed class AiProposalService(
                 WarningCode: resolution.WarningCode, AlternativeDateLocal: resolution.AlternativeDateLocal,
                 ReferenceDateLocal: resolution.ReferenceDateLocal, ContextualMonthYear: resolution.ContextualMonthYear,
                 Confidence: resolution.Confidence, DateKind: resolution.DateKind, Explanation: resolution.Explanation,
-                ReferenceSource: resolution.ReferenceSource));
+                ReferenceSource: resolution.ReferenceSource, ExplanationMessages: resolution.ExplanationMessages));
 
             if (proposed is null) continue;
             var candidateIndex = Array.FindIndex(commitments, value => value.ItemId == deferred.CommitmentItemId);
@@ -681,7 +681,8 @@ public sealed class AiProposalService(
                             Confidence = "LOW",
                             WarningCode = "temporal_cue_conflict",
                             AlternativeDateLocal = proposed,
-                            Explanation = "Different source references propose different dates. The first supported candidate is retained for human review."
+                            Explanation = "Different source references propose different dates. The first supported candidate is retained for human review.",
+                            ExplanationMessages = [new("conflicting_commitment_dates")]
                         };
                 commitmentDateConflicts.Add(deferred.CommitmentItemId);
             }
@@ -952,7 +953,8 @@ public sealed class AiProposalService(
             null, null, null, null, selected.Suggestion.Time,
             Confidence: selected.Suggestion.Basis.Contains("INFERRED", StringComparison.Ordinal) || selected.Suggestion.OriginalText.StartsWith("sobre", StringComparison.OrdinalIgnoreCase) ? "MEDIUM" : "HIGH",
             DateKind: selected.Suggestion.OriginalText.StartsWith("sobre", StringComparison.OrdinalIgnoreCase) ? "APPROXIMATE" : "CALCULATED",
-            Explanation: "Recovered from explicit start/end wording in the source transcript."));
+            Explanation: "Recovered from explicit start/end wording in the source transcript.",
+            ExplanationMessages: [new("explicit_start_end")]));
     }
 
     private static (string? Type, string? Status) InferActivityTypeAndStatus(AiProposalSourceSnapshot snapshot)

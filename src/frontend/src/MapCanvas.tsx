@@ -3,6 +3,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import type { MapCoordinateBounds, MapMarker, MapViewport } from './MapWorkspace'
 import { useLocalization } from './localization'
+import { leafletTileAttribution } from './mapTileConfiguration'
 
 type MapCanvasProps = {
   tileLayerUrl: string | null
@@ -48,7 +49,7 @@ export function MapCanvas({ tileLayerUrl, tileAttribution, markers, customerExte
     map.on('moveend zoomend', queueBounds)
 
     if (tileLayerUrl) {
-      const tiles = L.tileLayer(tileLayerUrl, { maxZoom: 19, crossOrigin: true, attribution: tileAttribution ?? '' }).addTo(map)
+      const tiles = L.tileLayer(tileLayerUrl, { maxZoom: 19, crossOrigin: true, attribution: leafletTileAttribution(tileLayerUrl, tileAttribution) }).addTo(map)
       tiles.on('tileerror', () => setTileFailure(true))
       tiles.on('tileload', () => setTileFailure(false))
     }

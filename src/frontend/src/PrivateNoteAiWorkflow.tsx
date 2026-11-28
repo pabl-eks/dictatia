@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ConfirmationDialog } from './ConfirmationDialog'
 import { SearchableSelect } from './SearchableSelect'
-import { localizedFailureMessage, Phrase, useLocalization } from './localization'
+import { localizedFailureMessage, Phrase, useLocalization, type TranslationKey } from './localization'
 
 type Clip = { id: string }
 type Note = { id: string; audioClips?: Clip[] }
@@ -9,7 +9,8 @@ type AiJob = { id: string; privateNoteId: string; sourceClipIds: string[]; statu
 type TemporalInterpretation = { kind: string; target: string; constraint: string; localDate: string | null; endLocalDate: string | null; relativeOffsetDays: number | null; relativeAmount: number | null; relativeUnit: string | null; weekday: string | null; weekdayQualifier: string | null; localTime: string | null; timeRole: string; relatedItemIndex: number | null; corroboratingDayOfMonth: number | null }
 type CommercialInterpretation = { activityType: string | null; activityStatus: string | null; actorRole: string; actionIntent: string; commitmentCategory: string | null; commercialSignal: string | null; temporal: TemporalInterpretation | null }
 type ProposalSourceItem = { itemId: string; kind: string; text: string; evidence: string; certainty: string; clipId: string; interpretation: CommercialInterpretation | null }
-type ProposalTemporal = { sourceItemId: string; originalText: string; evidence: string; certainty: string; clipId: string; target: 'ACTIVITY' | 'COMMITMENT' | null; targetItemId: string | null; proposedDateLocal: string | null; interpretation: 'EXACT' | 'BEFORE' | 'ON_OR_BEFORE' | 'AFTER' | 'ON_OR_AFTER' | 'APPROXIMATE_PERIOD' | 'UNRESOLVED' | 'TIME_OF_DAY' | 'DATE_RANGE'; boundaryDateLocal: string | null; resolutionBasis: 'EXPLICIT_ABSOLUTE' | 'SAME_SENTENCE_YEAR_INHERITED' | 'CAPTURE_TIMESTAMP_RELATIVE' | 'CAPTURE_TIMESTAMP_RELATIVE_DURATION' | 'CAPTURE_TIMESTAMP_WEEKDAY' | 'FILE_METADATA_RELATIVE' | 'FILE_METADATA_RELATIVE_DURATION' | 'FILE_METADATA_WEEKDAY' | 'SYSTEM_TIMESTAMP_RELATIVE' | 'SYSTEM_TIMESTAMP_RELATIVE_DURATION' | 'SYSTEM_TIMESTAMP_WEEKDAY' | 'ACTIVITY_DATE_RELATIVE' | 'ACTIVITY_DATE_RELATIVE_DURATION' | 'ACTIVITY_DATE_WEEKDAY' | 'EXPLICIT_TIME' | 'EXPLICIT_RANGE' | 'SAME_ACTIVITY_PERIOD_INFERRED' | 'CONTEXTUAL_DATE' | 'OPERATIONAL_CONVENTION' | null; status: 'UNRESOLVED' | 'PROPOSED' | 'USER_CONFIRMED'; temporalKind?: string | null; constraint?: string | null; timeRole?: string | null; relativeAmount?: number | null; relativeUnit?: string | null; weekday?: string | null; weekdayQualifier?: string | null; proposedLocalTime?: string | null; confirmedDateLocal?: string | null; confirmedLocalTime?: string | null; warningCode?: string | null; alternativeDateLocal?: string | null; referenceDateLocal?: string | null; contextualMonthYear?: boolean; confidence?: 'HIGH' | 'MEDIUM' | 'LOW' | null; dateKind?: 'EXACT' | 'CALCULATED' | 'APPROXIMATE' | null; explanation?: string | null; referenceSource?: string | null }
+type TemporalExplanation = { code: string; days?: number | null }
+type ProposalTemporal = { sourceItemId: string; originalText: string; evidence: string; certainty: string; clipId: string; target: 'ACTIVITY' | 'COMMITMENT' | null; targetItemId: string | null; proposedDateLocal: string | null; interpretation: 'EXACT' | 'BEFORE' | 'ON_OR_BEFORE' | 'AFTER' | 'ON_OR_AFTER' | 'APPROXIMATE_PERIOD' | 'UNRESOLVED' | 'TIME_OF_DAY' | 'DATE_RANGE'; boundaryDateLocal: string | null; resolutionBasis: 'EXPLICIT_ABSOLUTE' | 'SAME_SENTENCE_YEAR_INHERITED' | 'CAPTURE_TIMESTAMP_RELATIVE' | 'CAPTURE_TIMESTAMP_RELATIVE_DURATION' | 'CAPTURE_TIMESTAMP_WEEKDAY' | 'FILE_METADATA_RELATIVE' | 'FILE_METADATA_RELATIVE_DURATION' | 'FILE_METADATA_WEEKDAY' | 'SYSTEM_TIMESTAMP_RELATIVE' | 'SYSTEM_TIMESTAMP_RELATIVE_DURATION' | 'SYSTEM_TIMESTAMP_WEEKDAY' | 'ACTIVITY_DATE_RELATIVE' | 'ACTIVITY_DATE_RELATIVE_DURATION' | 'ACTIVITY_DATE_WEEKDAY' | 'EXPLICIT_TIME' | 'EXPLICIT_RANGE' | 'SAME_ACTIVITY_PERIOD_INFERRED' | 'CONTEXTUAL_DATE' | 'OPERATIONAL_CONVENTION' | null; status: 'UNRESOLVED' | 'PROPOSED' | 'USER_CONFIRMED'; temporalKind?: string | null; constraint?: string | null; timeRole?: string | null; relativeAmount?: number | null; relativeUnit?: string | null; weekday?: string | null; weekdayQualifier?: string | null; proposedLocalTime?: string | null; confirmedDateLocal?: string | null; confirmedLocalTime?: string | null; warningCode?: string | null; alternativeDateLocal?: string | null; referenceDateLocal?: string | null; contextualMonthYear?: boolean; confidence?: 'HIGH' | 'MEDIUM' | 'LOW' | null; dateKind?: 'EXACT' | 'CALCULATED' | 'APPROXIMATE' | null; explanation?: string | null; explanationMessages?: TemporalExplanation[] | null; referenceSource?: string | null }
 type ProposalCommitment = { itemId: string; sourceItemId: string; selected: boolean; description: string; category: string; assignedUserId: string | null; dueDate: string | null }
 type NewCustomerDraft = { legalName: string; tradeName: string | null; taxIdentifier: string | null; taxCountryCode: string; email: string | null; phone: string | null; website: string | null; notes: string | null; commercialGroupId: string | null }
 type ContactResolution = { sourceItemId: string; mention: string; contactId: string | null; state: 'UNINITIALIZED' | 'AUTO_SUGGESTED' | 'USER_SELECTED' | 'USER_DISMISSED' }
@@ -25,6 +26,26 @@ type ActiveUser = { id: string; displayName: string; email: string }
 type CustomerPage = { items: Customer[] }
 type ContactPage = { items: Contact[] }
 type ActiveUserPage = { items: ActiveUser[] }
+
+const temporalExplanationKeys = {
+  stated_in_source: 'ai.temporalExplanation.stated_in_source',
+  exclusive_boundary: 'ai.temporalExplanation.exclusive_boundary',
+  calendar_day_calculation: 'ai.temporalExplanation.calendar_day_calculation',
+  unverified_file_metadata: 'ai.temporalExplanation.unverified_file_metadata',
+  upload_or_system_reference: 'ai.temporalExplanation.upload_or_system_reference',
+  uncertain_interpretation: 'ai.temporalExplanation.uncertain_interpretation',
+  early_next_month: 'ai.temporalExplanation.early_next_month',
+  conflicting_years: 'ai.temporalExplanation.conflicting_years',
+  first_week_of_month: 'ai.temporalExplanation.first_week_of_month',
+  day_in_following_month: 'ai.temporalExplanation.day_in_following_month',
+  absolute_weekday_conflict: 'ai.temporalExplanation.absolute_weekday_conflict',
+  relative_weekday_conflict: 'ai.temporalExplanation.relative_weekday_conflict',
+  relative_weekday: 'ai.temporalExplanation.relative_weekday',
+  contextual_calendar_components: 'ai.temporalExplanation.contextual_calendar_components',
+  recovered_action_link: 'ai.temporalExplanation.recovered_action_link',
+  conflicting_commitment_dates: 'ai.temporalExplanation.conflicting_commitment_dates',
+  explicit_start_end: 'ai.temporalExplanation.explicit_start_end',
+} as const satisfies Record<string, TranslationKey>
 
 function idempotencyKey() { return `${crypto.randomUUID()}${crypto.randomUUID()}` }
 
@@ -420,11 +441,16 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
   const formatLocalDate = (value: string | null | undefined) => value && /^\d{4}-\d{2}-\d{2}$/u.test(value)
     ? formatDate(new Date(`${value}T12:00:00Z`), { dateStyle: 'medium', timeZone: 'UTC' })
     : value ?? t('ai.notSet')
+  const formatLocalTime = (value: string | null | undefined) => {
+    if (!value) return t('ai.notSet')
+    const match = /^(\d{2}:\d{2})(?::(\d{2})(?:\.\d+)?)?$/u.exec(value)
+    return match ? formatDate(new Date(`1970-01-01T${match[1]}:${match[2] ?? '00'}Z`), { timeStyle: 'medium', timeZone: 'UTC' }) : value
+  }
 
   const temporalDescription = (item: ProposalTemporal) => {
     const resolvedFromActivityDate = item.resolutionBasis?.startsWith('ACTIVITY_DATE_') === true
     const anchorNote = resolvedFromActivityDate ? t('ai.dateCalculatedFromActivity') : ''
-    if (item.interpretation === 'TIME_OF_DAY') return item.proposedLocalTime ? t('ai.proposedActivityTime', { time: item.proposedLocalTime }) : t('ai.timeNeedsReview', { reference: item.originalText })
+    if (item.interpretation === 'TIME_OF_DAY') return item.proposedLocalTime ? t('ai.proposedActivityTime', { time: formatLocalTime(item.proposedLocalTime) }) : t('ai.timeNeedsReview', { reference: item.originalText })
     if (item.interpretation === 'BEFORE' && item.boundaryDateLocal)
       return t('ai.beforeDate', { date: formatLocalDate(item.boundaryDateLocal), proposal: item.proposedDateLocal ? formatLocalDate(item.proposedDateLocal) : t('ai.proposedDateUnresolved'), anchor: anchorNote })
     if (item.interpretation === 'ON_OR_BEFORE' && item.boundaryDateLocal)
@@ -441,15 +467,36 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     return item.proposedDateLocal ? t('ai.proposedDate', { date: formatLocalDate(item.proposedDateLocal), anchor: anchorNote }) : t('ai.dateNeedsReview', { reference: item.originalText })
   }
 
+  const dayDurationConflict = (item: ProposalTemporal) => t('ai.dayDurationConflict', {
+    referenceDate: item.referenceDateLocal ? formatLocalDate(item.referenceDateLocal) : t('ai.referenceActivityDate'),
+    alternativeDate: item.alternativeDateLocal ? formatLocalDate(item.alternativeDateLocal) : t('ai.anotherDate'),
+    suggestion: item.proposedDateLocal ? formatLocalDate(item.proposedDateLocal) : t('ai.unresolved'),
+  })
+  const partialDayUnresolved = (item: ProposalTemporal) =>
+    t('ai.dayContextUnresolved', { alternativeDate: item.alternativeDateLocal ? formatLocalDate(item.alternativeDateLocal) : t('ai.unresolved') })
   const temporalWarningDescription = (item: ProposalTemporal) => {
-    if (item.warningCode === 'day_duration_conflict')
-      return t('ai.dayDurationConflict', { referenceDate: item.referenceDateLocal ? formatLocalDate(item.referenceDateLocal) : t('ai.referenceActivityDate'), alternativeDate: item.alternativeDateLocal ? formatLocalDate(item.alternativeDateLocal) : t('ai.anotherDate'), suggestion: item.proposedDateLocal ? formatLocalDate(item.proposedDateLocal) : t('ai.unresolved') })
-    if (item.warningCode === 'day_context_unresolved')
-      return t('ai.dayContextUnresolved', { alternativeDate: item.alternativeDateLocal ? formatLocalDate(item.alternativeDateLocal) : t('ai.unresolved') })
-    if (item.warningCode === 'temporal_cue_conflict') return item.explanation ?? t('ai.temporalCuesConflict')
+    if (item.warningCode === 'day_duration_conflict') return dayDurationConflict(item)
+    if (item.warningCode === 'day_context_unresolved') return partialDayUnresolved(item)
+    if (item.warningCode === 'temporal_cue_conflict') return t('ai.temporalCuesConflict')
     if (item.warningCode === 'temporal_link_unresolved' && item.target === null)
       return t('ai.temporalLinkUnresolved')
     return null
+  }
+  const temporalExplanationMessages = (item: ProposalTemporal) => {
+    if (item.explanationMessages?.length) {
+      const messages = item.explanationMessages.map(({ code, days }) => {
+        if (code === 'day_duration_conflict') return dayDurationConflict(item)
+        if (code === 'partial_day_unresolved') return partialDayUnresolved(item)
+        if (code === 'operational_follow_up_window' && (days === 7 || days === 14))
+          return t('ai.temporalExplanation.operational_follow_up_window', { days: formatNumber(days) })
+        if (Object.hasOwn(temporalExplanationKeys, code)) return t(temporalExplanationKeys[code as keyof typeof temporalExplanationKeys])
+        return t('ai.temporalExplanation.fallback')
+      })
+      return [...new Set(messages)]
+    }
+    if (item.resolutionBasis === 'CONTEXTUAL_DATE' && item.contextualMonthYear)
+      return [t('ai.temporalExplanation.contextual_calendar_components')]
+    return item.explanation && !temporalWarningDescription(item) ? [t('ai.temporalExplanation.fallback')] : []
   }
   const isExternalReference = (item: ProposalTemporal) => {
     const source = proposal?.sourceItems.find(value => value.itemId === item.sourceItemId)
@@ -462,7 +509,14 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
   const isLinkedToDraftCommitment = (item: ProposalTemporal) => item.target === 'COMMITMENT' &&
     proposal?.draft.commitments.some(commitment => commitment.itemId === item.targetItemId) === true
   const dateConfidence = (confidence: ProposalTemporal['confidence']) => t(confidence === 'HIGH' ? 'ai.confidence.high' : confidence === 'MEDIUM' ? 'ai.confidence.medium' : confidence === 'LOW' ? 'ai.confidence.low' : 'ai.confidence.unrated')
-  const formatTemporalValue = (value: string | null | undefined) => value && /^\d{4}-\d{2}-\d{2}$/u.test(value) ? formatLocalDate(value) : value ?? t('ai.notSet')
+  const formatTemporalValue = (value: string | null | undefined) => value && /^\d{4}-\d{2}-\d{2}$/u.test(value) ? formatLocalDate(value) : formatLocalTime(value)
+  const temporalReferenceSource = (source: string) => {
+    if (source.startsWith('FILE_METADATA')) return t('ai.referenceSource.fileMetadata')
+    if (source.includes('CAPTURE') || source === 'RECORDING_DATE_DEFAULT') return t('ai.referenceSource.recording')
+    if (source.startsWith('SYSTEM_')) return t('ai.referenceSource.system')
+    if (source === 'ACTIVITY_DATE') return t('ai.referenceActivityDate')
+    return dateSourceLabel(source)
+  }
   const dateReview = (item: ProposalTemporal, visibleValue: string | null | undefined) => <div className="ai-proposal-temporal-hint">
     <span className={`ai-date-confidence ai-date-confidence-${item.confidence?.toLowerCase() ?? 'unrated'}`} aria-label={t('ai.dateConfidenceAria', { confidence: dateConfidence(item.confidence) })}>
       {t('ai.confidence', { confidence: dateConfidence(item.confidence) })}
@@ -470,8 +524,8 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
     {item.status === 'USER_CONFIRMED' ? <p>{t('ai.humanConfirmedValue', { value: formatTemporalValue(item.confirmedDateLocal ?? item.confirmedLocalTime ?? visibleValue) })}</p>
       : visibleValue !== (item.proposedDateLocal ?? item.proposedLocalTime) && <p>{t('ai.manuallyEditedValue', { value: visibleValue ? formatTemporalValue(visibleValue) : t('ai.cleared'), suggestion: item.proposedDateLocal || item.proposedLocalTime ? formatTemporalValue(item.proposedDateLocal ?? item.proposedLocalTime) : t('ai.proposedDateUnresolved') })}</p>}
     <p>{t('ai.extractedReference', { reference: item.originalText })}</p><p>{temporalDescription(item)}</p>
-    {item.explanation && <p>{item.explanation}</p>}
-    {item.referenceSource && <p>{t('ai.referenceSource', { source: item.referenceSource.startsWith('FILE_METADATA') ? t('ai.referenceSource.fileMetadata') : item.referenceSource === 'MANUAL' ? t('ai.referenceSource.manual') : item.referenceSource.includes('CAPTURE') ? t('ai.referenceSource.recording') : t('ai.referenceSource.system') })}</p>}
+    {temporalExplanationMessages(item).filter(message => message !== temporalWarningDescription(item)).map(message => <p key={message}>{message}</p>)}
+    {item.referenceSource && <p>{t('ai.referenceSource', { source: temporalReferenceSource(item.referenceSource) })}</p>}
     {temporalWarningDescription(item) && <p role="status" className="ai-proposal-pending">{temporalWarningDescription(item)}</p>}
     <details><summary><Phrase source={"Source evidence"} /></summary><blockquote>{item.evidence}</blockquote></details>
   </div>
@@ -577,7 +631,7 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
                   <div className="ai-proposal-commitment-fields">
                     <label><Phrase source={"Due date"} /><input type="date" aria-label={t('ai.dueDateForCommitment', { description: item.description })} value={item.dueDate ?? ''} onChange={event => updateDraft(draft => ({ ...draft, commitments: draft.commitments.map(value => value.itemId === item.itemId ? { ...value, dueDate: event.target.value || null } : value) }))} /></label>
                     <label><Phrase source={"Owner"} /><select aria-label={t('ai.ownerForCommitment', { description: item.description })} value={item.assignedUserId ?? ''} onChange={event => updateDraft(draft => ({ ...draft, commitments: draft.commitments.map(value => value.itemId === item.itemId ? { ...value, assignedUserId: event.target.value || null } : value) }))}><option value=""><Phrase source={"Choose an active member"} /></option>{activeUsers.map(user => <option key={user.id} value={user.id}>{user.displayName}</option>)}</select></label>
-                    <label><Phrase source={"Category"} /><select aria-label={`Category for ${item.description}`} value={item.category} onChange={event => updateDraft(draft => ({ ...draft, commitments: draft.commitments.map(value => value.itemId === item.itemId ? { ...value, category: event.target.value } : value) }))}>{['TASK', 'FOLLOW_UP', 'DELIVERABLE', 'OTHER'].map(value => <option key={value} value={value}>{commitmentCategoryLabel(value)}</option>)}</select></label>
+                    <label><Phrase source={"Category"} /><select aria-label={t('ai.commitmentCategoryFor', { description: item.description })} value={item.category} onChange={event => updateDraft(draft => ({ ...draft, commitments: draft.commitments.map(value => value.itemId === item.itemId ? { ...value, category: event.target.value } : value) }))}>{['TASK', 'FOLLOW_UP', 'DELIVERABLE', 'OTHER'].map(value => <option key={value} value={value}>{commitmentCategoryLabel(value)}</option>)}</select></label>
                   </div>
                   {!item.assignedUserId && <p className="ai-proposal-subtle"><Phrase source={"No owner selected. Client actions must not be assigned to a Dictatia member automatically."} /></p>}
                 </article>
@@ -608,10 +662,10 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
             </div>)}
           </section>}
           {proposal.draft.temporalSuggestions.some(isExternalReference) && <details className="ai-review-disclosure"><summary><Phrase source={"Customer and third-party timing (context only)"} /></summary>{proposal.draft.temporalSuggestions.filter(isExternalReference).map(item => <div key={item.sourceItemId}><p>{t('ai.externalTiming', { reference: item.originalText })}</p><blockquote>{item.evidence}</blockquote></div>)}</details>}
-          <details className="ai-review-disclosure"><summary>{t('ai.evidenceCount', { count: proposal.sourceItems.length })}</summary><div className="ai-proposal-evidence-list">{proposal.sourceItems.map(item => <article className="ai-proposal-source-item" key={item.itemId}><strong>{sourceTypeLabel(item.kind)}</strong><p>{item.text} <small>({dateConfidence(item.certainty === 'HIGH' || item.certainty === 'MEDIUM' || item.certainty === 'LOW' ? item.certainty : null)})</small></p><blockquote>{item.evidence}</blockquote>{interpretationDescription(item.interpretation) && <p className="ai-proposal-temporal-hint">{interpretationDescription(item.interpretation)}</p>}</article>)}{proposal.draft.temporalSuggestions.map(item => <article className="ai-proposal-source-item" key={item.sourceItemId}><strong><Phrase source={"Temporal reference"} /></strong><p>{item.originalText} <small>({dateConfidence(item.confidence ?? null)})</small></p><blockquote>{item.evidence}</blockquote><p>{temporalDescription(item)}</p><label>{t('ai.targetFor', { reference: item.originalText })}<select aria-label={t('ai.targetFor', { reference: item.originalText })} value={item.target === 'COMMITMENT' ? `COMMITMENT:${item.targetItemId}` : item.target ?? ''} onChange={event => updateTemporalTarget(item.sourceItemId, event.target.value)}><option value=""><Phrase source={"Unresolved"} /></option><option value="ACTIVITY"><Phrase source={"Activity date"} /></option>{proposal.draft.commitments.map(value => <option key={value.itemId} value={`COMMITMENT:${value.itemId}`}>{t('ai.temporalTargetCommitment', { description: value.description.slice(0, 60) })}</option>)}</select></label></article>)}</div></details>
-          <div className="record-actions ai-proposal-actions"><button type="button" onClick={() => void saveDraft()} disabled={loading}><Phrase source={"Save draft"} /></button><button type="button" className="secondary-button" onClick={() => setDiscardOpen(true)} disabled={loading}><Phrase source={"Discard proposal"} /></button><button type="button" onClick={() => setConfirmOpen(true)} disabled={loading || !canConfirm}>{t('ai.confirmActivityAndCommitments', { count: selectedCommitments.length, commitmentLabel: selectedCommitments.length === 1 ? t('ai.commitmentSingular') : t('ai.commitmentPlural') })}</button></div>
+          <details className="ai-review-disclosure"><summary>{t('ai.evidenceCount', { count: proposal.sourceItems.length })}</summary><div className="ai-proposal-evidence-list">{proposal.sourceItems.map(item => <article className="ai-proposal-source-item" key={item.itemId}><strong>{sourceTypeLabel(item.kind)}</strong><p>{item.text} <small>({dateConfidence(item.certainty === 'HIGH' || item.certainty === 'MEDIUM' || item.certainty === 'LOW' ? item.certainty : null)})</small></p><blockquote>{item.evidence}</blockquote>{interpretationDescription(item.interpretation) && <p className="ai-proposal-temporal-hint">{interpretationDescription(item.interpretation)}</p>}</article>)}{proposal.draft.temporalSuggestions.map(item => <article className="ai-proposal-source-item" key={item.sourceItemId}><strong><Phrase source={"Temporal reference"} /></strong><p>{item.originalText} <small>({dateConfidence(item.confidence ?? null)})</small></p><blockquote>{item.evidence}</blockquote><p>{temporalDescription(item)}</p>{temporalExplanationMessages(item).map(message => <p key={message}>{message}</p>)}<label>{t('ai.targetFor', { reference: item.originalText })}<select aria-label={t('ai.targetFor', { reference: item.originalText })} value={item.target === 'COMMITMENT' ? `COMMITMENT:${item.targetItemId}` : item.target ?? ''} onChange={event => updateTemporalTarget(item.sourceItemId, event.target.value)}><option value=""><Phrase source={"Unresolved"} /></option><option value="ACTIVITY"><Phrase source={"Activity date"} /></option>{proposal.draft.commitments.map(value => <option key={value.itemId} value={`COMMITMENT:${value.itemId}`}>{t('ai.temporalTargetCommitment', { description: value.description.slice(0, 60) })}</option>)}</select></label></article>)}</div></details>
+          <div className="record-actions ai-proposal-actions"><button type="button" onClick={() => void saveDraft()} disabled={loading}><Phrase source={"Save draft"} /></button><button type="button" className="secondary-button" onClick={() => setDiscardOpen(true)} disabled={loading}><Phrase source={"Discard proposal"} /></button><button type="button" onClick={() => setConfirmOpen(true)} disabled={loading || !canConfirm}>{t('ai.confirmActivityAndCommitments', { count: formatNumber(selectedCommitments.length), commitmentLabel: selectedCommitments.length === 1 ? t('ai.commitmentSingular') : t('ai.commitmentPlural') })}</button></div>
         </>}
-      {proposal.receipt && <section className="ai-proposal-confirmed-values" aria-label={phrase('Human-confirmed CRM values')}><p role="status">{t('ai.confirmation.recordsCreated', { activityId: proposal.receipt.activityId, customerPart: proposal.receipt.customerId ? t('ai.confirmedCustomer') : '', count: proposal.receipt.commitmentIds.length })}</p><p>{t('ai.confirmation.activityDate', { date: formatLocalDate(proposal.draft.activity.activityDateLocal), source: activityDateSourceDescription, time: proposal.draft.activity.activityTimeLocal ?? t('ai.notSet') })}</p>{proposal.draft.temporalSuggestions.filter(item => item.status === 'USER_CONFIRMED').length > 0 && <ul>{proposal.draft.temporalSuggestions.filter(item => item.status === 'USER_CONFIRMED').map(item => <li key={item.sourceItemId}>{t('ai.confirmedFrom', { reference: item.originalText, value: formatTemporalValue(item.confirmedDateLocal ?? item.confirmedLocalTime ?? 'reviewed') })}</li>)}</ul>}</section>}
+      {proposal.receipt && <section className="ai-proposal-confirmed-values" aria-label={phrase('Human-confirmed CRM values')}><p role="status">{t('ai.confirmation.recordsCreated', { activityId: proposal.receipt.activityId, customerPart: proposal.receipt.customerId ? t('ai.confirmedCustomer') : '', count: proposal.receipt.commitmentIds.length })}</p><p>{t('ai.confirmation.activityDate', { date: formatLocalDate(proposal.draft.activity.activityDateLocal), source: activityDateSourceDescription, time: formatLocalTime(proposal.draft.activity.activityTimeLocal) })}</p>{proposal.draft.temporalSuggestions.filter(item => item.status === 'USER_CONFIRMED').length > 0 && <ul>{proposal.draft.temporalSuggestions.filter(item => item.status === 'USER_CONFIRMED').map(item => <li key={item.sourceItemId}>{t('ai.confirmedFrom', { reference: item.originalText, value: formatTemporalValue(item.confirmedDateLocal ?? item.confirmedLocalTime ?? t('ai.confirmation.reviewed')) })}</li>)}</ul>}</section>}
       </div>}
     </section>}
     {confirmOpen && <ConfirmationDialog title={t('ai.confirmTitle')} description={
@@ -620,11 +674,11 @@ export function PrivateNoteAiWorkflow({ note, readProblem }: {
         <section aria-labelledby="crm-confirmation-activity-heading">
           <h3 id="crm-confirmation-activity-heading"><Phrase source={"Activity details"} /></h3>
           <dl>
-            <div><dt><Phrase source={"Title"} /></dt><dd>{activity?.title ?? 'Untitled Activity'}</dd></div>
-            <div><dt><Phrase source={"Customer"} /></dt><dd>{customerName ?? 'No Customer selected'}</dd></div>
-            <div><dt><Phrase source={"Activity date"} /></dt><dd>{activity?.activityDateLocal ?? 'Unresolved'} <span className="crm-confirmation-secondary">({activityDateSourceDescription})</span></dd></div>
-            {activity?.activityTimeLocal && <div><dt><Phrase source={"Start time"} /></dt><dd>{activity.activityTimeLocal}</dd></div>}
-            {activity?.activityEndTimeLocal && <div><dt><Phrase source={"End time"} /></dt><dd>{activity.activityEndTimeLocal}</dd></div>}
+            <div><dt><Phrase source={"Title"} /></dt><dd>{activity?.title || t('ai.confirmation.untitledActivity')}</dd></div>
+            <div><dt><Phrase source={"Customer"} /></dt><dd>{customerName ?? t('ai.confirmation.noCustomer')}</dd></div>
+            <div><dt><Phrase source={"Activity date"} /></dt><dd>{activity?.activityDateLocal ? formatLocalDate(activity.activityDateLocal) : t('ai.unresolved')} <span className="crm-confirmation-secondary">({activityDateSourceDescription})</span></dd></div>
+            {activity?.activityTimeLocal && <div><dt><Phrase source={"Start time"} /></dt><dd>{formatLocalTime(activity.activityTimeLocal)}</dd></div>}
+            {activity?.activityEndTimeLocal && <div><dt><Phrase source={"End time"} /></dt><dd>{formatLocalTime(activity.activityEndTimeLocal)}</dd></div>}
             {activity?.summary?.trim() && <div><dt><Phrase source={"Summary"} /></dt><dd className="crm-confirmation-record-text">{activity.summary}</dd></div>}
           </dl>
         </section>

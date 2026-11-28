@@ -18,4 +18,7 @@ status=$(curl --disable --silent --show-error --noproxy '*' --max-time 30 --cook
     --header "@$work/headers" --header 'Content-Type: application/json' \
     --data-binary @- --output /dev/null --write-out '%{http_code}' "$base/bootstrap")
 printf 'Owner setup HTTP status: %s\n' "$status"
+if [ "$status" = 422 ]; then
+    printf '%s\n' 'Check the email address, display name and password. Use 12-128 characters with an uppercase letter (A-Z), a lowercase letter (a-z), a digit (0-9) and a non-alphanumeric character such as punctuation.' >&2
+fi
 test "$status" = 201

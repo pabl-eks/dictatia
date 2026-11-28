@@ -2307,9 +2307,11 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         Assert.Equal("COMMITMENT", generalFollowUpSuggestion.Target);
         Assert.Equal(followUpCommitment.ItemId, generalFollowUpSuggestion.TargetItemId);
         Assert.Equal(new DateOnly(2026, 11, 21), followUpCommitment.DueDate);
+        Assert.Contains(new AiProposalTemporalExplanation("operational_follow_up_window", 14), generalFollowUpSuggestion.ExplanationMessages!);
         Assert.NotEqual(proposal.Draft.Commitments.Single(item => item.Description == offer).ItemId, generalFollowUpSuggestion.TargetItemId);
         var conflict = proposal.Draft.TemporalSuggestions.Single(item => item.OriginalText.StartsWith("el día 16", StringComparison.Ordinal));
         Assert.Equal("day_duration_conflict", conflict.WarningCode);
+        Assert.Contains(new AiProposalTemporalExplanation("day_duration_conflict"), conflict.ExplanationMessages!);
         Assert.Equal(new DateOnly(2026, 11, 17), conflict.AlternativeDateLocal);
         Assert.Equal(new DateOnly(2026, 11, 7), conflict.ReferenceDateLocal);
         Assert.True(conflict.ContextualMonthYear);
@@ -2357,7 +2359,7 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
         Assert.Equal(HttpStatusCode.OK, (await owner.SendAsync(patch)).StatusCode);
         var reopened = (await owner.GetFromJsonAsync<AiProposalResponse>($"/api/v1/ai-proposals/{proposal.Id:D}"))!;
         Assert.Equal(new DateOnly(2026, 11, 18), reopened.Draft.Commitments.Single(item => item.Description == answer).DueDate);
-        Assert.Equal(conflict, reopened.Draft.TemporalSuggestions.Single(item => item.SourceItemId == conflict.SourceItemId));
+        AssertSameTemporalSuggestion(conflict, reopened.Draft.TemporalSuggestions.Single(item => item.SourceItemId == conflict.SourceItemId));
 
         using var crossedLoaded = await owner.GetAsync($"/api/v1/ai-proposals/{crossedProposal.Id:D}");
         using var mappingPatch = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/ai-proposals/{crossedProposal.Id:D}")
@@ -2448,7 +2450,7 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
             Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
             var reopened = (await owner.GetFromJsonAsync<AiProposalResponse>($"/api/v1/ai-proposals/{proposal.Id:D}"))!;
             Assert.Equal(expected.AddDays(1), Assert.Single(reopened.Draft.Commitments).DueDate);
-            Assert.Equal(suggestion, Assert.Single(reopened.Draft.TemporalSuggestions));
+            AssertSameTemporalSuggestion(suggestion, Assert.Single(reopened.Draft.TemporalSuggestions));
         }
         using (var scope = factory.Services.CreateScope())
         {
@@ -2456,6 +2458,12 @@ public sealed class AiJobIntegrationTests(IdentityPostgresFixture postgres) : IC
             Assert.Empty(await db.Activities.ToListAsync());
             Assert.Empty(await db.Commitments.ToListAsync());
         }
+    }
+
+    private static void AssertSameTemporalSuggestion(AiProposalTemporalSuggestion expected, AiProposalTemporalSuggestion actual)
+    {
+        Assert.Equal(expected with { ExplanationMessages = null }, actual with { ExplanationMessages = null });
+        Assert.Equal(expected.ExplanationMessages?.ToArray(), actual.ExplanationMessages?.ToArray());
     }
 
     [Fact]

@@ -17,11 +17,13 @@ export type OfflineAudioRecord = {
 }
 
 export type NewOfflineAudioRecord = Omit<OfflineAudioRecord, 'state' | 'firstAttemptAtUtc' | 'uploadRecordedAtUtc' | 'uploadingSinceUtc'>
-export type OfflineAudioQueueErrorCode = 'unavailable' | 'quota' | 'limit' | 'failed'
+export type OfflineAudioQueueErrorCode =
+  | 'unavailable' | 'quota' | 'limit' | 'failed'
+  | 'blocked' | 'invalidRecording' | 'invalidBatch' | 'duplicateId'
 
 export class OfflineAudioQueueError extends Error {
-  constructor(readonly code: OfflineAudioQueueErrorCode, message: string) {
-    super(message)
+  constructor(readonly code: OfflineAudioQueueErrorCode) {
+    super(code)
     this.name = 'OfflineAudioQueueError'
   }
 }
@@ -41,12 +43,12 @@ const DATABASE_VERSION = 1
 function mapStorageError(error: unknown): OfflineAudioQueueError {
   if (error instanceof OfflineAudioQueueError) return error
   if (error instanceof DOMException && error.name === 'QuotaExceededError') {
-    return new OfflineAudioQueueError('quota', 'Browser storage is full. Free space in this browser or remove an older device-only recording.')
+    return new OfflineAudioQueueError('quota')
   }
   if (typeof indexedDB === 'undefined') {
-    return new OfflineAudioQueueError('unavailable', 'This browser does not provide local audio storage.')
+    return new OfflineAudioQueueError('unavailable')
   }
-  return new OfflineAudioQueueError('failed', 'The device-only audio queue could not be accessed.')
+  return new OfflineAudioQueueError('failed')
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -68,7 +70,7 @@ function openDatabase(): Promise<IDBDatabase> {
     }
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(mapStorageError(request.error))
-    request.onblocked = () => reject(new OfflineAudioQueueError('failed', 'The device-only audio queue is blocked by another browser tab.'))
+    request.onblocked = () => reject(new OfflineAudioQueueError('blocked'))
   })
 }
 
@@ -125,7 +127,7 @@ function validateRecord(record: NewOfflineAudioRecord) {
     || record.byteLength > OFFLINE_AUDIO_LIMITS.maxBytesPerItem
     || !Number.isFinite(record.durationSeconds) || record.durationSeconds <= 0 || record.durationSeconds > OFFLINE_AUDIO_LIMITS.maxDurationSeconds
     || !Number.isFinite(Date.parse(record.capturedAtUtc))) {
-    throw new OfflineAudioQueueError('limit', 'The recording is empty or exceeds the local audio size or duration limit.')
+    throw new OfflineAudioQueueError('invalidRecording')
   }
 }
 
@@ -150,7 +152,7 @@ export function enqueueOfflineAudioBatch(records: NewOfflineAudioRecord[]): Prom
     return Promise.reject(error)
   }
   if (records.some(record => record.ownerId !== records[0].ownerId) || new Set(records.map(record => record.id)).size !== records.length) {
-    return Promise.reject(new OfflineAudioQueueError('limit', 'The device-only recordings could not be saved together.'))
+    return Promise.reject(new OfflineAudioQueueError('invalidBatch'))
   }
   return withStore('readwrite', (store, setResult, abortWith) => {
     const request = store.index('ownerId').getAll(records[0].ownerId)
@@ -158,7 +160,7 @@ export function enqueueOfflineAudioBatch(records: NewOfflineAudioRecord[]): Prom
       const current = request.result as OfflineAudioRecord[]
       const byId = new Map(current.map(item => [item.id, item]))
       if (records.some(record => byId.has(record.id) && byId.get(record.id)!.idempotencyKey !== record.idempotencyKey)) {
-        abortWith(new OfflineAudioQueueError('failed', 'A local recording identifier was already used.'))
+        abortWith(new OfflineAudioQueueError('duplicateId'))
         return
       }
       const toAdd: OfflineAudioRecord[] = []
@@ -171,7 +173,7 @@ export function enqueueOfflineAudioBatch(records: NewOfflineAudioRecord[]): Prom
       })
       const totalBytes = current.reduce((total, item) => total + item.byteLength, 0) + toAdd.reduce((total, item) => total + item.byteLength, 0)
       if (current.length + toAdd.length > OFFLINE_AUDIO_LIMITS.maxItems || totalBytes > OFFLINE_AUDIO_LIMITS.maxItems * OFFLINE_AUDIO_LIMITS.maxBytesPerItem) {
-        abortWith(new OfflineAudioQueueError('limit', `Device-only storage is limited to ${OFFLINE_AUDIO_LIMITS.maxItems} recordings of up to 25 MiB each. Delete a queued recording before saving another.`))
+        abortWith(new OfflineAudioQueueError('limit'))
         return
       }
       toAdd.forEach(item => store.put(item))

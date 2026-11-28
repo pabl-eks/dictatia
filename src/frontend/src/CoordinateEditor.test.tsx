@@ -1,9 +1,13 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CoordinateEditor } from './CoordinateEditor'
+import { LanguageSelector, LocalizationProvider } from './localization'
 
 describe('CoordinateEditor', () => {
-  afterEach(() => cleanup())
+  afterEach(() => {
+    cleanup()
+    window.localStorage.removeItem('dictatia.preferredLanguage')
+  })
   it('keeps both coordinate fields editable when map tiles are disabled', () => {
     const onChange = vi.fn()
     render(<CoordinateEditor value={null} onChange={onChange} />)
@@ -51,5 +55,16 @@ describe('CoordinateEditor', () => {
     expect(onValidityChange).toHaveBeenLastCalledWith(false)
     fireEvent.change(longitude, { target: { value: '-3.7' } })
     expect(onValidityChange).toHaveBeenLastCalledWith(true)
+  })
+
+  it('localizes Leaflet zoom controls when the user changes language with the map open', () => {
+    window.localStorage.setItem('dictatia.preferredLanguage', 'en')
+    render(<LocalizationProvider><LanguageSelector /><CoordinateEditor value={null} onChange={vi.fn()} tileLayerUrl="https://tiles.example.test/{z}/{x}/{y}.png" /></LocalizationProvider>)
+
+    expect(screen.getByRole('button', { name: 'Zoom in' })).toHaveAttribute('title', 'Zoom in')
+    expect(screen.getByRole('button', { name: 'Zoom out' })).toHaveAttribute('title', 'Zoom out')
+    fireEvent.change(screen.getByRole('combobox', { name: 'Language' }), { target: { value: 'es-ES' } })
+    expect(screen.getByRole('button', { name: 'Acercar' })).toHaveAttribute('title', 'Acercar')
+    expect(screen.getByRole('button', { name: 'Alejar' })).toHaveAttribute('title', 'Alejar')
   })
 })

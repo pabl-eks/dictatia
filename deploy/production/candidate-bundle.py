@@ -32,6 +32,7 @@ def build(output, report=None):
     with ZipFile(output, "w", ZIP_DEFLATED) as bundle:
         bundle.write(source / "compose.yaml", "compose.yaml")
         bundle.writestr(".env.example", template)
+        bundle.write(source / "api.env.example", "api.env.example")
         guide = (source / "README.md").read_text(encoding="utf-8").split("\n## Verify without publishing\n", 1)[0]
         bundle.writestr("README.md", guide.rstrip() + "\n")
         if report:

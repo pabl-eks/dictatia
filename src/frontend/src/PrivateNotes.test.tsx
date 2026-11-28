@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PrivateNotesPage } from './PrivateNotes'
-import { LocalizationProvider } from './localization'
+import { LanguageSelector, LocalizationProvider } from './localization'
 import { cacheContextKey, queryKey, serverStateCache } from './serverStateCache'
 import { enqueueOfflineAudio } from './offlineAudioQueue'
 import { MemoryIndexedDbFactory } from './offlineAudioQueue.testSupport'
@@ -273,6 +273,31 @@ describe('PrivateNotesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete from this device' }))
     fireEvent.click(screen.getByRole('button', { name: 'Delete from device' }))
     await waitFor(() => expect(screen.queryByText('delete-me.webm')).not.toBeInTheDocument())
+  })
+
+  it('localizes a device storage error again after the language changes', async () => {
+    window.localStorage.setItem('dictatia.preferredLanguage', 'en')
+    const factory = new MemoryIndexedDbFactory()
+    vi.stubGlobal('indexedDB', factory)
+    const blob = new Blob(['fictional audio'], { type: 'audio/webm' })
+    await enqueueOfflineAudio({
+      id: 'quota-recording', ownerId: userId, blob, originalFileName: 'fictional.webm',
+      contentType: blob.type, byteLength: blob.size, durationSeconds: 2,
+      capturedAtUtc: '2026-11-15T10:00:00.000Z', idempotencyKey: 'quota-recording-key',
+    })
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ items: [], page: 1, pageSize: 25, total: 0 }))
+    render(<LocalizationProvider><LanguageSelector /><PrivateNotesPage currentUserId={userId}
+      readProblem={async () => 'Request failed.'} onEditingChange={vi.fn()} onOperationPendingChange={vi.fn()} onCreationLockChange={vi.fn()} />
+    </LocalizationProvider>)
+
+    await screen.findByText('fictional.webm')
+    fireEvent.click(screen.getByRole('button', { name: 'Delete from this device' }))
+    factory.failNextWrite = true
+    fireEvent.click(screen.getByRole('button', { name: 'Delete from device' }))
+    expect(await screen.findByText(/Browser storage is full/)).toHaveAttribute('role', 'alert')
+    fireEvent.change(screen.getByRole('combobox', { name: 'Language' }), { target: { value: 'es-ES' } })
+    expect(screen.getByText(/El almacenamiento del navegador está lleno/)).toHaveAttribute('role', 'alert')
+    expect(screen.getByText('fictional.webm')).toBeInTheDocument()
   })
 
   it('debounces private note list searches by 300 milliseconds', async () => {

@@ -6488,12 +6488,35 @@ components:
           type: [string, 'null']
           maxLength: 1000
           readOnly: true
-          description: Brief deterministic explanation of the convention, inference, or conflict; the original wording remains in originalText/evidence.
+          description: Legacy English deterministic explanation for existing clients. Localized clients should render explanationMessages or a fallback based on known temporal metadata. The original wording remains in originalText/evidence.
+        explanationMessages:
+          type: [array, 'null']
+          maxItems: 4
+          readOnly: true
+          description: Ordered, locale-independent deterministic explanation messages for the convention, inference or conflict. May be absent or null in older drafts. Clients should use a localized fallback for unknown codes. These messages are separate from the original wording and evidence.
+          items:
+            $ref: '#/components/schemas/AiProposalTemporalExplanation'
         referenceSource:
           type: [string, 'null']
           maxLength: 64
           readOnly: true
           description: Safe provenance code of the reference actually used (Activity-date source or per-clip timestamp basis); no private identifier or content.
+    AiProposalTemporalExplanation:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[a-z_]+$'
+          description: Stable application message code. Additional codes may be introduced. Codes describing a day-of-month and duration conflict use the suggestion's proposedDateLocal and alternativeDateLocal.
+          examples: [contextual_calendar_components, operational_follow_up_window]
+        days:
+          type: [integer, 'null']
+          enum: [7, 14, null]
+          description: Number of calendar days for the operational_follow_up_window code. Absent or null for other codes.
     AiProposalTemporalMapping:
       type: object
       additionalProperties: false
@@ -8486,9 +8509,7 @@ components:
           minLength: 1
           maxLength: 120
         password:
-          type: string
-          minLength: 12
-          maxLength: 128
+          $ref: '#/components/schemas/NewPassword'
     OtpRequestAccepted:
       type: object
       additionalProperties: false
@@ -8629,6 +8650,15 @@ components:
         token:
           type: string
           minLength: 1
+    NewPassword:
+      type: string
+      minLength: 12
+      maxLength: 128
+      pattern: '^(?=[\s\S]*[A-Z])(?=[\s\S]*[a-z])(?=[\s\S]*[0-9])(?=[\s\S]*[^A-Za-z0-9])[\s\S]+$'
+      description: >-
+        Use at least one ASCII uppercase letter, one ASCII lowercase letter, one digit 0–9,
+        and one character outside the ASCII letter and digit ranges, such as a punctuation symbol.
+        The server measures the 12–128 length limit in UTF-16 code units.
     BootstrapRequest:
       type: object
       additionalProperties: false
@@ -8643,9 +8673,7 @@ components:
           minLength: 1
           maxLength: 120
         password:
-          type: string
-          minLength: 12
-          maxLength: 128
+          $ref: '#/components/schemas/NewPassword'
     LoginRequest:
       type: object
       additionalProperties: false
@@ -8683,9 +8711,7 @@ components:
           minLength: 6
           maxLength: 6
         newPassword:
-          type: string
-          minLength: 12
-          maxLength: 128
+          $ref: '#/components/schemas/NewPassword'
     ChangePasswordRequest:
       type: object
       additionalProperties: false
@@ -8696,9 +8722,7 @@ components:
           minLength: 1
           maxLength: 128
         newPassword:
-          type: string
-          minLength: 12
-          maxLength: 128
+          $ref: '#/components/schemas/NewPassword'
     PasswordRecoveryRequested:
       type: object
       additionalProperties: false

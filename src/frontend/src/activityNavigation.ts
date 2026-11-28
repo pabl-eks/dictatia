@@ -9,11 +9,13 @@ export type ActivityCreationSeed = {
   startAtUtc?: string
 }
 
+export type ActivityRouteError = 'invalidLink' | 'conflictingOptions' | 'localDateRequired' | 'invalidDateOrTime' | 'startMismatch'
+
 export type ActivityRouteState = {
   customerFilterId?: string
   activity: ActivityReference | null
   creation: ActivityCreationSeed | null
-  error: string | null
+  error: ActivityRouteError | null
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -37,20 +39,20 @@ export function parseActivityRoute(search: string): ActivityRouteState {
 
   if (activityId !== null) {
     if (!customerId || !isRecordId(customerId) || !isRecordId(activityId)) {
-      return { customerFilterId: customerId, activity: null, creation: null, error: 'This Activity link is invalid. Open the Activity again from its Customer, Calendar or Map.' }
+      return { customerFilterId: customerId, activity: null, creation: null, error: 'invalidLink' }
     }
     if (localDate !== null || localTime !== undefined || startAtUtc !== undefined) {
-      return { customerFilterId: customerId, activity: null, creation: null, error: 'This Activity link contains conflicting navigation options.' }
+      return { customerFilterId: customerId, activity: null, creation: null, error: 'conflictingOptions' }
     }
     return { customerFilterId: customerId, activity: { customerId, activityId }, creation: null, error: null }
   }
 
   if ((localTime !== undefined || startAtUtc !== undefined) && localDate === null) {
-    return { customerFilterId: customerId, activity: null, creation: null, error: 'A start time requires a selected local date.' }
+    return { customerFilterId: customerId, activity: null, creation: null, error: 'localDateRequired' }
   }
   if (localDate !== null) {
     if (!isValidLocalDate(localDate) || (localTime !== undefined && !LOCAL_TIME_PATTERN.test(localTime))) {
-      return { customerFilterId: customerId, activity: null, creation: null, error: 'The selected Activity date or time is invalid.' }
+      return { customerFilterId: customerId, activity: null, creation: null, error: 'invalidDateOrTime' }
     }
     if (startAtUtc !== undefined) {
       const instant = new Date(startAtUtc)
@@ -59,7 +61,7 @@ export function parseActivityRoute(search: string): ActivityRouteState {
       const localDateFromInstant = [instant.getFullYear(), String(instant.getMonth() + 1).padStart(2, '0'), String(instant.getDate()).padStart(2, '0')].join('-')
       const localTimeFromInstant = String(instant.getHours()).padStart(2, '0') + ':' + String(instant.getMinutes()).padStart(2, '0')
       if (!isCanonicalUtc || !localTime || localDateFromInstant !== localDate || localTimeFromInstant !== localTime) {
-        return { customerFilterId: customerId, activity: null, creation: null, error: 'The selected Activity start instant does not match its local date and time.' }
+        return { customerFilterId: customerId, activity: null, creation: null, error: 'startMismatch' }
       }
     }
     return { customerFilterId: customerId, activity: null, creation: { localDate, localTime, startAtUtc }, error: null }

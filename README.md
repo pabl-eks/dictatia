@@ -2,7 +2,7 @@
 
 > **A CRM that remembers for you.** Open-source, voice-first customer visit management with privacy-conscious AI.
 
-**Status:** MVP-011 through MVP-014, MVP-015.1 English/Spanish Localization and MVP-015.2 Demo Data are `DONE`. [PR #29](https://github.com/pabl-eks/dictatia/pull/29) closed MVP functional and architectural validation. MVP-015.3 Release Readiness is `IN_PROGRESS` for production packaging. See the [backlog](docs/planning/BACKLOG.md) for increment status and accepted residual limitations. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
+**Status:** MVP-011 through MVP-014, MVP-015.1 English/Spanish Localization and MVP-015.2 Demo Data are `DONE`. [PR #29](https://github.com/pabl-eks/dictatia/pull/29) closed MVP functional and architectural validation. MVP-015.3 Release Readiness is `IN_PROGRESS` at the manual ARM64 pilot stage. See the [backlog](docs/planning/BACKLOG.md) for increment status and accepted residual limitations. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
 
 ## Why
 Traditional CRMs require manual data entry after every customer interaction. Dictatia aims to capture a visit in seconds: dictate or upload audio, review a structured AI-generated summary, and save reliable follow-ups and customer context in a shared team workspace.
@@ -124,8 +124,9 @@ coordinates of each Customer's explicitly primary address; Visit markers use
 their saved Activity coordinates. The Customer map initially fits the matching
 primary addresses, while existing records remain valid without coordinates.
 The starter `.env.example` enables the public OpenStreetMap tile server for local
-maps. An operator may configure `DICTATIA_MAP_TILE_URL` and
-`DICTATIA_MAP_TILE_ATTRIBUTION` for a compatible HTTPS tile provider. Tile requests
+maps. Production tiles are opt-in. An operator may configure `DICTATIA_MAP_TILE_URL`
+and `DICTATIA_MAP_TILE_ATTRIBUTION` for a compatible HTTPS tile provider and
+recreate the production web container to apply changes. Tile requests
 are made directly by the browser and disclose its IP address and viewed map area;
 they do not include Customer names, postal addresses, CRM IDs or notes. Public
 OpenStreetMap tiles have no production capacity or availability guarantee and

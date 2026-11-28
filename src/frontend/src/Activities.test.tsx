@@ -1,16 +1,35 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ActivityTimelinePage } from './Activities'
+import { LanguageSelector, LocalizationProvider } from './localization'
+import { parseActivityRoute } from './activityNavigation'
 
 const customerId = '00000000-0000-0000-0000-000000000911'
 const activityId = '00000000-0000-0000-0000-000000000912'
 
 afterEach(() => {
   cleanup()
+  window.localStorage.removeItem('dictatia.preferredLanguage')
   vi.restoreAllMocks()
 })
 
 describe('Activity deep links and calendar date seeds', () => {
+  it('localizes an invalid Activity link without changing its semantics', async () => {
+    window.localStorage.setItem('dictatia.preferredLanguage', 'en')
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.startsWith('/api/v1/activities?')) return Response.json({ items: [], nextCursor: null, timelineReference: 'timeline-1', hasMore: false })
+      return Response.json({ items: [], total: 0 })
+    })
+    const route = parseActivityRoute('newActivityTime=10%3A30')
+    render(<LocalizationProvider><LanguageSelector /><ActivityTimelinePage scope="global" currentUserId="member" navigationError={route.error} readProblem={async () => 'Request failed.'} onEditingChange={vi.fn()} /></LocalizationProvider>)
+
+    expect(await screen.findByText('A start time requires a selected local date.')).toHaveAttribute('role', 'alert')
+    fireEvent.change(screen.getByRole('combobox', { name: 'Language' }), { target: { value: 'es-ES' } })
+    expect(screen.getByText('Para indicar una hora de inicio, selecciona primero una fecha local.')).toHaveAttribute('role', 'alert')
+    expect(route.creation).toBeNull()
+  })
+
   const selectedActivity = {
     id: activityId,
     customerId,

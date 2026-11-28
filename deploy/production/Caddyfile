@@ -56,7 +56,7 @@ http://127.0.0.1:8081 {
 		header {
 			Strict-Transport-Security "max-age=31536000"
 			X-Content-Type-Options nosniff
-			Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'"
+			Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'; img-src 'self' data: {$DICTATIA_PUBLIC_TILE_ORIGIN:}"
 			Referrer-Policy strict-origin-when-cross-origin
 			Permissions-Policy "microphone=(self), camera=(), geolocation=(self)"
 		}
@@ -91,6 +91,15 @@ http://127.0.0.1:8081 {
 		@technical path /health /health/* /openapi /openapi/* /swagger /swagger/*
 		handle @technical {
 			respond 404
+		}
+
+		handle /map-tiles.json {
+			header Cache-Control "no-store"
+			templates {
+				mime application/json
+			}
+			root * /etc/caddy/public
+			file_server
 		}
 
 		handle /assets/* {

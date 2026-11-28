@@ -90,8 +90,8 @@ https://localhost {{
     (root / "platform.yaml").write_text(override, encoding="utf-8")
 
 
-def verify_browser(executable, origin, credentials):
-    from playwright.sync_api import sync_playwright
+def verify_browser(executable, origin, credentials, configure_tiles):
+    from playwright.sync_api import expect, sync_playwright
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=executable, args=[
@@ -118,8 +118,54 @@ def verify_browser(executable, origin, credentials):
                                   and response.url.endswith("/api/v1/private-notes")) as note:
             page.get_by_role("button", name="Save note").click()
         require(note.value.status == 201, "Browser recording upload failed")
+
+        tile_requests = []
+
+        def tile_fixture(route):
+            tile_requests.append(route.request.url)
+            route.fulfill(content_type="image/svg+xml", headers={"Access-Control-Allow-Origin": "*"},
+                          body='<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"></svg>')
+
+        page.route("https://tiles.example.test/**", tile_fixture)
+        page.goto(origin + "/maps")
+        page.get_by_text("Map tiles are disabled.", exact=False).wait_for()
+        require(not tile_requests, "A browser requested external tiles while maps were disabled")
+        configure_tiles("https://tiles.example.test/{z}/{x}/{y}.png", "Fictional terrain & maps")
+        page.reload()
+        page.locator(".leaflet-tile-loaded").first.wait_for()
+        page.get_by_text("Fictional terrain & maps", exact=False).first.wait_for()
+        require(tile_requests, "The browser did not request the configured provider")
+        page.goto(origin + "/customers/new")
+        page.locator(".address-coordinate-editor .leaflet-tile-loaded").first.wait_for()
+        configure_tiles("", "")
+        page.reload()
+        page.get_by_text("Map tiles are disabled. Enter coordinates manually.").wait_for()
+
+        page.goto(origin + "/customers")
+        with page.expect_response(lambda response: response.request.method == "PUT"
+                                  and response.url.endswith("/api/v1/auth/preferred-language")) as preference:
+            page.get_by_role("combobox", name="Language").select_option("es-ES")
+        require(preference.value.ok, "Saving the browser language failed")
+        expect(page.locator("html")).to_have_attribute("lang", "es-ES")
+        page.locator(".user-summary").get_by_text("Administrador", exact=True).wait_for()
+        status = page.get_by_role("combobox", name="Filtrar por estado")
+        status.click()
+        page.get_by_role("option", name="Todos los estados").wait_for()
+        status.press("Escape")
+        country = page.get_by_role("combobox", name="Filtrar por país")
+        country.click()
+        page.get_by_role("option", name="España (ES)").wait_for()
+        country.press("Escape")
+
+        page.goto(origin + "/calendar")
+        page.get_by_role("button", name="Agenda", exact=True).click()
+        page.get_by_text("No hay eventos para mostrar", exact=True).wait_for()
+        page.goto(origin + "/activities?newActivityTime=10%3A30")
+        expect(page.get_by_role("alert").filter(has_text="Para indicar una hora de inicio, selecciona primero una fecha local.")).to_be_visible()
+        page.goto(origin + "/maps")
+        page.get_by_text("Los mapas base están desactivados.", exact=False).wait_for()
         browser.close()
-    print("Chromium smoke passed: protected startup, HTTPS login, microphone capture and upload.", flush=True)
+    print("Chromium smoke passed: HTTPS login, microphone capture, upload, runtime maps and English/Spanish navigation.", flush=True)
 
 
 def smoke(arch, api_image, web_image, mode):
@@ -129,6 +175,14 @@ def smoke(arch, api_image, web_image, mode):
         shutil.copyfile(Path(__file__).with_name("compose.yaml"), root / "compose.yaml")
         secret_dir = root / "secrets" / "api"
         secret_dir.mkdir(parents=True)
+        (root / "api.env").write_text(
+            "AI__ActivitySummaries__Enabled=true\n"
+            "AI__ActivitySummaries__BaseUrl=https://summary.example.test/v1\n",
+            encoding="ascii",
+        )
+        summary_key = secret_dir / "AI__ActivitySummaries__ApiKey"
+        summary_key.write_text("fictitious-summary-credential", encoding="ascii")
+        summary_key.chmod(0o444)
         migration_dir = secret_dir.parent / "migration"
         migration_dir.mkdir()
         database_passwords = []
@@ -210,6 +264,25 @@ def smoke(arch, api_image, web_image, mode):
                 require(response.status == expected, f"{path}: expected {expected}, received {response.status}")
                 return response.read(), response.headers
 
+        def check_tiles(url="", attribution="", tile_origin="", invalid=False):
+            body, headers = request(anonymous, "/map-tiles.json")
+            require(headers.get_content_type() == "application/json", "Runtime tile configuration is not JSON")
+            require(headers.get("Cache-Control") == "no-store", "Runtime tile configuration may be cached")
+            require(json.loads(body) == {"tileUrl": url, "attribution": attribution, "invalid": invalid},
+                    "Runtime tile settings differ or contain unexpected fields")
+            _, page_headers = request(anonymous, "/")
+            directives = {
+                parts[0]: parts[1:]
+                for directive in page_headers.get("Content-Security-Policy", "").split(";")
+                if (parts := directive.split())
+            }
+            expected_sources = ["'self'", "data:"] + ([tile_origin] if tile_origin else [])
+            require(directives.get("img-src") == expected_sources, "Tile image CSP does not match the validated origin")
+
+        def configure_tiles(url, credit):
+            env.update(DICTATIA_MAP_TILE_URL=url, DICTATIA_MAP_TILE_ATTRIBUTION=credit)
+            compose("up", "-d", "--no-build", "--no-deps", "--force-recreate", "--wait", "web")
+
         try:
             compose("config", "--quiet")
             if external:
@@ -236,6 +309,7 @@ def smoke(arch, api_image, web_image, mode):
                 urllib.request.HTTPCookieProcessor(jar),
             )
             anonymous = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=tls))
+            check_tiles()
 
             require(run_service("postgres", "psql", "-U", "dictatia_admin", "-d", "dictatia", "-Atc",
                                 "select extname from pg_extension where extname = 'pg_trgm'") == "pg_trgm", "pg_trgm not installed")
@@ -291,7 +365,10 @@ def smoke(arch, api_image, web_image, mode):
             compose("exec", "-T", "api", "sh", "-ec", '''
                 test -r /run/secrets/ConnectionStrings__Postgres
                 test ! -w /run/secrets/ConnectionStrings__Postgres
-                test "$(ls -A /run/secrets)" = ConnectionStrings__Postgres
+                test -r /run/secrets/AI__ActivitySummaries__ApiKey
+                test ! -w /run/secrets/AI__ActivitySummaries__ApiKey
+                test "$(LC_ALL=C ls -A /run/secrets)" = "AI__ActivitySummaries__ApiKey
+ConnectionStrings__Postgres"
             ''')
             runtime_secret = compose("exec", "-T", "api", "cat", "/run/secrets/ConnectionStrings__Postgres", capture=True)
             require(b"Username=dictatia_app;" in runtime_secret
@@ -388,6 +465,18 @@ def smoke(arch, api_image, web_image, mode):
             json_headers = {"Content-Type": "application/json"}
             request(anonymous, "/api/v1/auth/bootstrap", 404, candidates[0], json_headers)
             request(anonymous, "/api/v1/auth/BOOTSTRAP/", 404, candidates[0], json_headers)
+            invalid_password = "MissingSymbol1234"
+            rejected_bootstrap = subprocess.run(
+                [*command, "exec", "-T", "api", "dictatia-bootstrap-owner"], cwd=root, env=env,
+                input=json.dumps({
+                    "email": "invalid-operator@example.test", "displayName": "Packaging smoke",
+                    "password": invalid_password,
+                }).encode(), capture_output=True,
+            )
+            require(rejected_bootstrap.returncode != 0 and b"HTTP status: 422" in rejected_bootstrap.stdout and
+                    b"non-alphanumeric character" in rejected_bootstrap.stderr and
+                    invalid_password.encode() not in rejected_bootstrap.stdout + rejected_bootstrap.stderr,
+                    "Owner bootstrap failed to report safe password-policy guidance")
             barrier = Barrier(2)
 
             def nominate(candidate):
@@ -419,6 +508,9 @@ def smoke(arch, api_image, web_image, mode):
             request(browser, "/api/v1/auth/login", 204, login, {**json_headers, "X-CSRF-TOKEN": json.loads(token)["token"]})
             require(any(cookie.name == "dictatia.session" and cookie.secure for cookie in jar), "Missing secure session cookie")
             request(browser, "/api/v1/auth/me")
+            capability, _ = request(browser, "/api/v1/ai/activity-summary/capability")
+            require(json.loads(capability)["available"] is True,
+                    "The packaged API did not bind its optional api.env settings and mounted credential")
             status, _ = request(browser, "/api/v1/auth/bootstrap/status")
             require(not json.loads(status)["available"], "Bootstrap remained open after claiming the instance")
 
@@ -449,7 +541,7 @@ def smoke(arch, api_image, web_image, mode):
             require(mp3 and headers.get_content_type() == "audio/mpeg", "FFmpeg conversion failed")
             browser_path = os.environ.get("DICTATIA_SMOKE_BROWSER_EXECUTABLE")
             if external and browser_path:
-                verify_browser(browser_path, origin, json.loads(credentials))
+                verify_browser(browser_path, origin, json.loads(credentials), configure_tiles)
 
             compose("up", "-d", "--no-build", "--force-recreate", "--wait", "--wait-timeout", "240")
             require(int(sql_as_admin(migration_count_sql)) == migration_count, "Recreating the stack changed migration history")
@@ -494,6 +586,22 @@ def smoke(arch, api_image, web_image, mode):
                     test -z "$(find "$path" -type f \\( ! -user "$(id -u)" -o -perm /077 \\) -print -quit)"
                 done
             ''')
+            first_origin = "https://tiles.example.test"
+            first_url = first_origin + "/{z}/{x}/{y}.png"
+            credit = 'Fictional "Terrain" & Maps'
+            configure_tiles(first_url, credit)
+            check_tiles(first_url, credit, first_origin)
+            second_origin = "https://other-tiles.example.test:8443"
+            second_url = second_origin + "/raster/{z}/{x}/{y}.png"
+            configure_tiles(second_url, "Fictional secondary provider")
+            check_tiles(second_url, "Fictional secondary provider", second_origin)
+            configure_tiles(second_url + "?key=fixture-only", "Fictional secondary provider")
+            check_tiles(invalid=True)
+            configure_tiles(second_url.replace(":8443", ":8443\n"), "Fictional secondary provider")
+            check_tiles(invalid=True)
+            configure_tiles("", "")
+            check_tiles()
+            print(f"Runtime map configuration passed ({mode}): disabled default, provider changes, serialization and CSP.", flush=True)
             print(f"Production smoke passed ({mode}): HTTPS, proxy trust, bootstrap, database privileges, audio and recreation.", flush=True)
         except (RuntimeError, OSError, subprocess.CalledProcessError):
             compose("ps", check=False)

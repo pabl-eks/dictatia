@@ -4,7 +4,7 @@ This bundle is the private-pilot candidate for MVP-015.3. Use an isolated Compos
 
 ## Install from images
 
-After private candidate distribution is approved, copy only `compose.yaml` and the external configuration to the target. Use `.env.example` as a template for an operator-owned `.env`. Set `DICTATIA_API_IMAGE` and `DICTATIA_WEB_IMAGE` to the approved versioned OCI references or index digests. Pin PostgreSQL 17 to the selected tested tag or digest. The same bundle selects the native platform on Linux AMD64 and ARM64. Docker Compose v2.24 or later is required for the optional `api.env` file. Neither a source checkout nor a builder is required on the target.
+After private candidate distribution is approved, extract the installation bundle on the target. Use `.env.example` as a template for an operator-owned `.env`. Set `DICTATIA_API_IMAGE` and `DICTATIA_WEB_IMAGE` to the approved versioned OCI references or index digests. Pin PostgreSQL 17 to the selected tested tag or digest. The bundle with `images.json` already pins the three indexes and selects the native platform on Linux AMD64 and ARM64. Docker Compose v2.24 or later is required for the optional `api.env` file. Neither a source checkout nor a builder is required on the target.
 
 Set a unique Compose project name using `-p` if operating multiple installations. Only Caddy binds a host port. The API and database have no published ports. The separate database network is internal and inaccessible from the edge. The dedicated edge subnet and Caddy IP are configurable together with `DICTATIA_EDGE_SUBNET` and `DICTATIA_EDGE_IP`. Select a subnet distinct from the host and other Docker networks. The API accepts forwarded headers from that Caddy address. The API can reach configured outbound providers through its edge network.
 
@@ -20,11 +20,58 @@ The edge blocks owner setup submissions, API health and runtime OpenAPI. Compose
 
 ### External settings and secrets
 
-- Treat `.env` and the optional `api.env` as private operator files. Put non-secret ASP.NET Core settings in `api.env`. The environment entries declared explicitly by Compose take precedence over that file. Keep SMTP, real AI and map integrations opt-in.
+- Keep deployment and Compose interpolation values in `.env`. Copy `api.env.example` to `api.env` for optional non-secret API settings, or set `DICTATIA_API_ENV_FILE` to its location. API configuration loads packaged `appsettings.json`, then container environment variables, then mounted key-per-file settings. Within the container environment, explicit Compose entries override `api.env`. In particular, enable SMTP with `DICTATIA_SMTP_ENABLED`, set the AI job provider with `DICTATIA_AI_JOB_PROVIDER` and configure the canonical origin with `DICTATIA_PUBLIC_APP_URL`, all in `.env`. Production owns the ingress, migration and persistent storage settings in Compose. Keep private provider credentials in their designated files.
+- Development aliases such as `DICTATIA_SMTP_HOST`, `DICTATIA_OTP_LIFETIME_MINUTES`, `DICTATIA_AI_JOB_TRANSCRIPTION_MODEL`, `DICTATIA_AI_ACTIVITY_SUMMARIES_ENABLED` and `DICTATIA_FFMPEG_PATH` have no effect in the production `.env`. Use the corresponding `Smtp__Host`, `EmailVerification__CodeLifetimeMinutes`, `AIProcessing__Provider__TranscriptionModel`, `AI__ActivitySummaries__Enabled` and `PrivateNotes__AudioConversion__FfmpegPath` in `api.env`. The supplied template enumerates the functional keys and shipped defaults.
 - Set `DICTATIA_POSTGRES_PASSWORD_FILE`, `DICTATIA_POSTGRES_APP_PASSWORD_FILE` and `DICTATIA_POSTGRES_MIGRATION_PASSWORD_FILE` to three distinct password files. Use strong generated passwords. In each of the directories referenced by `DICTATIA_API_SECRETS_DIR` and `DICTATIA_MIGRATION_SECRETS_DIR`, create a separate `ConnectionStrings__Postgres` file. Use `Host=postgres;Database=dictatia;Username=dictatia_app;Password=<APP_PASSWORD>;GSS Encryption Mode=Disable` for the API and `Host=postgres;Database=dictatia;Username=dictatia_migrator;Password=<MIGRATION_PASSWORD>;GSS Encryption Mode=Disable` for the job. Use the corresponding password from its file. Follow Npgsql quoting rules if using delimiters in a password. Additional runtime secrets, for example `Smtp__Password`, belong in the API directory. Key-per-file settings override environment settings.
 - Use dedicated read-only mounts. Limit access to the operator and the image user of the service that reads each file. Use `docker run --rm --entrypoint id <API_IMAGE>` to check the API/migration UID and `docker run --rm --entrypoint id <POSTGRES_IMAGE> postgres` for the PostgreSQL initialization user. Apply host ownership, group permission or ACL for the Docker user mapping. The PostgreSQL initialization user must be able to read the two role password files after the image drops privileges. Keep secrets outside the source tree, images and diagnostic output.
 - Optional memory limits are configured with `DICTATIA_WEB_MEMORY_LIMIT`, `DICTATIA_API_MEMORY_LIMIT` and `DICTATIA_DB_MEMORY_LIMIT`. Zero leaves the Docker limit unset. Choose limits after measuring representative load. Docker rotates logs by default at 10 MB per file, keeping three files per container. `DICTATIA_LOG_MAX_SIZE` and `DICTATIA_LOG_MAX_FILES` override those values.
 - Preserve named volumes for PostgreSQL, audio, Data Protection keys and Caddy state. Docker initializes fresh API volumes from the image's directories, which are owned by the API user and have mode `0700`. The production API also creates new files with a restrictive umask. Use local durable storage for active PostgreSQL. A remote backup destination belongs to the backup procedure, not to the active DB volume. Ordinary restart and recreation preserve these volumes. Keep the same project name to retain volume identity.
+
+| Feature | Where to configure | Required values and defaults |
+| --- | --- | --- |
+| SMTP, sender, invitations, email verification and recovery | `.env` enables SMTP. `api.env` uses `Smtp__*`, `Email__*`, `Invitations__*`, `EmailVerification__*` and `PasswordRecovery__*`. | SMTP defaults off. When enabled, supply a mail host and a valid sender address. The default is port 587 with StartTLS. TLS from connection start uses `SslOnConnect`. Provide both authentication files when the server requires authentication. |
+| Activity summaries | `api.env` uses `AI__ActivitySummaries__*`. | Disabled by default. To enable, set `AI__ActivitySummaries__Enabled=true`, supply its own key file and use a trusted HTTPS endpoint with a compatible model. |
+| Private notes, AI jobs and assistant queries | `.env` selects `DICTATIA_AI_JOB_PROVIDER`. `api.env` uses `AIProcessing__Provider__*`, `AIProcessing__ResultLimits__*` and `AIProcessing__Worker__*`. | The default `Fake` makes no provider calls. `OpenAI` requires its key file and supported transcription/extraction models. The provider endpoint is fixed. Omit the reasoning effort by setting it empty when the selected model requires that. Worker polling, leases, result sizes and token limits use the bounded defaults in the template. |
+| Recording and audio conversion | `api.env` uses `PrivateNotes__Audio__*` and `PrivateNotes__AudioConversion__*` for the limits and executable settings in the template. | The image supplies FFmpeg. Keep the Compose-managed storage path and named volume. Conversion defaults to a 30-second timeout, two concurrent conversions and a 32 MiB output limit. |
+| Geoapify address suggestions | Add `Geoapify__ApiKey` to the API secret directory. | Optional. Without a key, manual address entry remains available. The adapter sends the typed address fragment and country to its configured service. |
+| Basemap tiles | Set `DICTATIA_MAP_TILE_URL` and `DICTATIA_MAP_TILE_ATTRIBUTION` in `.env`. | Disabled by default. Uses public frontend configuration independent of Geoapify. |
+
+The following names are relative to the respective read-only secret directories. Keep each file to a single setting value and grant read access only to the service that consumes it.
+
+| Directory | File | Requirement |
+| --- | --- | --- |
+| API | `ConnectionStrings__Postgres` | Required for the runtime role. |
+| Migration | `ConnectionStrings__Postgres` | Required for the schema owner used by the migration job. |
+| API | `Smtp__Username`, `Smtp__Password` | Required as a pair for authenticated SMTP. |
+| API | `AI__ActivitySummaries__ApiKey` | Required when activity summaries are enabled. |
+| API | `AIProcessing__Provider__ApiKey` | Required when real AI processing or assistant queries are enabled with OpenAI. |
+| API | `Geoapify__ApiKey` | Optional to enable address suggestions. |
+
+After changing an API setting or a credential, validate the Compose configuration and recreate the API using the existing project. Re-run database initialization or migration only through the approved database procedure.
+
+```sh
+docker compose -p dictatia-production config --quiet
+docker compose -p dictatia-production up -d --no-build --no-deps --force-recreate --wait api
+```
+
+### Basemap tiles
+
+To enable raster tiles, set both public values in `.env`. A typical provider configuration looks like:
+
+```dotenv
+DICTATIA_MAP_TILE_URL=https://tiles.example.test/{z}/{x}/{y}.png
+DICTATIA_MAP_TILE_ATTRIBUTION=Example Map Data Contributors
+```
+
+Use a single HTTPS DNS hostname with an optional port and `{z}`, `{x}` and `{y}` in the path. The validator rejects credentials, query strings and fragments. Provide plain-text UTF-8 attribution of at most 200 bytes. The response contains only the public map settings and an invalid-configuration flag. Keep URLs free of tokens and choose a provider that allows browser tile requests from the app origin. Caddy serves `/map-tiles.json` with `Cache-Control: no-store` and permits image requests only to the selected tile origin, the same site and inline image data. The current app registers no service worker. Any future service worker must keep this configuration request network-only. Use normal browser caching for tiles. The browser contacts the provider directly, so the provider receives the client IP and viewed map area. Both maps and coordinate editors follow the same setting. Missing or invalid settings keep the accessible records list and saved coordinates available.
+
+For the optional public OpenStreetMap service, use exactly `https://tile.openstreetmap.org/{z}/{x}/{y}.png` with `© OpenStreetMap contributors`. The client links the attribution to the OSM copyright page for this origin. Preserve the browser Referer and cache policy. The service has limited capacity and no availability guarantee. Verify usage, attribution and privacy requirements or choose a suitable alternative. See the [OSMF Tile Usage Policy](https://operations.osmfoundation.org/policies/tiles/).
+
+After changing or clearing the values, recreate the web service and reload the application:
+
+```sh
+docker compose -p dictatia-production up -d --no-build --no-deps --force-recreate --wait web
+```
 
 Once installation is approved, copy `.env.example` to `.env` and complete the settings and secrets above. Check that the API, web and PostgreSQL references all end in `@sha256:<digest>`. Select a stable Compose project name. Authenticate with explicit package read access using a classic token scoped to `read:packages`. Supply it by standard input from a protected secret source:
 
@@ -53,7 +100,9 @@ Only an operator with access to execute a command in the API container can submi
 docker compose -p dictatia-production exec -T api dictatia-bootstrap-owner < /path/to/protected/bootstrap-owner.json
 ```
 
-The helper submits over API-container loopback, retrieves its own CSRF token and prints the HTTP status for the submission. The input goes through standard input, so the password stays out of command arguments and shell history. Expect `201` for the winning submission and `409` after initialization, including concurrent attempts. Remove the temporary input file following the operator's secure handling procedure. Sign in from the canonical HTTPS origin. Restrict Docker operator access and do not publish the API port.
+New passwords use 12–128 UTF-16 code units and at least one ASCII uppercase letter (`A–Z`), lowercase letter (`a–z`), digit (`0–9`) and character outside the ASCII letter and digit ranges, such as a punctuation symbol. This policy applies to bootstrap, invitation registration, password recovery and password changes.
+
+The helper submits over API-container loopback, retrieves its own CSRF token and prints the HTTP status for the submission. The input goes through standard input, so the password stays out of command arguments and shell history. Expect `201` for the winning submission and `409` after initialization, including concurrent attempts. If it returns `422`, check the email, display name and password against the documented rules. The helper prints guidance without reading the response body. Remove the temporary input file following the operator's secure handling procedure. Sign in from the canonical HTTPS origin. Restrict Docker operator access and do not publish the API port.
 
 The Caddy HTTPS state and Data Protection keys are sensitive persistent data. Keep restrictive permissions and apply the upcoming coordinated backup and recovery procedure before retaining non-disposable data.
 
@@ -63,13 +112,15 @@ Confirm that `postgres`, `api` and `web` are healthy and `migrate` exited succes
 
 For an approved update, first take the coordinated backups and assess schema compatibility. Change the pinned image references in `.env`, validate the Compose configuration, and repeat `pull`, `up` and the checks above. Reuse the same Compose project name and named volumes. Avoid `down --volumes`. An incompatible schema change requires a tested restore procedure before any rollback.
 
+The stabilization update adds the optional `api.env.example` template and basemap settings. Compare the new bundle with the installed files and merge the required settings into the operator-owned configuration. Preserve the existing image pins until the update is approved. Keep the external origin, Data Protection key ring, PostgreSQL and audio volumes, role credentials and current configuration intact. The changes here add no database migration. Exercise sign-in with a current session, existing AI proposals, private audio, refreshed map configuration and local bootstrap protection in an isolated upgrade rehearsal. New proposals can store explanation metadata that the previous candidate cannot read. After those writes, an image-only downgrade is unqualified. Rehearse restoring the coordinated pre-update state and account for subsequent writes.
+
 ## Verify without publishing
 
 The [Production packaging workflow](../../.github/workflows/production-packaging.yml) builds local OCI indexes and inspects both target platform digests. The frontend build tools and .NET SDK run on the builder's native architecture. Buildx uses emulation for target-specific image assembly where required. Separate GitHub-hosted AMD64 and ARM64 runners build and smoke-test the images natively. An ARM64 Pi run is separate evidence. The workflow does not push images.
 
 For local verification, use the same image build commands and run `python3 deploy/production/smoke.py amd64 <API_IMAGE> <WEB_IMAGE>` from the repository. Select `arm64` for a native or emulated ARM64 engine. Both HTTPS modes run by default. Pass `external-proxy` or `caddy-tls` to select a single mode. The smoke checks disposable installations, TLS with a test CA, ingress and bootstrap denials, source-IP rate limiting, database roles, fresh volumes, cookies and CSRF, audio limits and persistence after recreation. The external TLS proxy is a test fixture and is absent from the installation bundle.
 
-To also exercise recording in an installed Chromium-based browser, make Python Playwright available in a test environment and set `DICTATIA_SMOKE_BROWSER_EXECUTABLE` to that browser executable. The external-proxy smoke opens a deep link, signs in, records from Chromium's synthetic microphone and uploads the recording. Independent HTTP tests validate the test CA without bypassing certificate checks.
+To also exercise the app in Chromium, make Python Playwright available in a test environment and set `DICTATIA_SMOKE_BROWSER_EXECUTABLE` to an installed Chromium-based browser. The external-proxy smoke covers deep links, sign-in, recording from a synthetic microphone, uploads, runtime maps with a controlled tile fixture and switching languages. Independent HTTP tests validate the test CA with normal certificate verification.
 
 These upstream indexes advertised both target platforms during package verification. The CI job resolves and reports the exact indexes again on each build.
 
@@ -91,7 +142,7 @@ The [manual candidate workflow](../../.github/workflows/publish-private-candidat
 
 Before dispatch, the owner reviews package access and disables automatic repository permission inheritance in the personal namespace. Configure the `ghcr-candidate` environment with `GHCR_CANDIDATE_TOKEN`, an owner classic token scoped to package writes and reads only. The workflow checks the owner identity, package access and visibility and uses the documented private initial visibility for previously absent packages in that personal namespace. It publishes without a source-repository link. Configure `GHCR_READ_USER` and the separate `GHCR_CANDIDATE_READ_TOKEN` in the `ghcr-candidate-read` environment for authenticated smoke pulls. For a first publication the owner may use a separate owner read-only credential until explicit read access is granted to the operator identity. Restrict both environments to the approved default-branch workflow. Never configure the write credential on the target host.
 
-The workflow verifies both published platforms, rejects anonymous manifest access, and then tests both HTTPS modes using immutable references on native AMD64 and ARM64 runners. The resulting `dictatia-private-candidate-*` Actions artifact contains `dictatia-installation.zip` with `compose.yaml`, `.env.example`, a standalone operator guide and `images.json` with source SHA, workflow run, tag and digests. After publication, rerun the existing CI and production packaging checks for the same source SHA. Review their results and the package ACLs before sharing the bundle. A failed partial publication is not an approved candidate. Inspect the registry, resolve the failure and use a fresh authorized run.
+The workflow verifies both published platforms, rejects anonymous manifest access, and then tests both HTTPS modes using immutable references on native AMD64 and ARM64 runners. The resulting `dictatia-private-candidate-*` Actions artifact contains `dictatia-installation.zip` with `compose.yaml`, `.env.example`, `api.env.example`, a standalone operator guide and `images.json` with source SHA, workflow run, tag and digests. After publication, rerun the existing CI and production packaging checks for the same source SHA. Review their results and the package ACLs before sharing the bundle. A failed partial publication is not an approved candidate. Inspect the registry, resolve the failure and use a fresh authorized run.
 
 ## Build from source
 

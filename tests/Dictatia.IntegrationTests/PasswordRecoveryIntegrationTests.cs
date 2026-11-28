@@ -345,6 +345,12 @@ public sealed class PasswordRecoveryIntegrationTests(IdentityPostgresFixture pos
         var wrong = await ChangePasswordAsync(firstSession, "WrongPassword123!", "NewPassword123!");
         Assert.Equal(HttpStatusCode.UnprocessableEntity, wrong.StatusCode);
 
+        using var weakPassword = await ChangePasswordAsync(firstSession, "Password123!", "NewPassword1234");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, weakPassword.StatusCode);
+        var weakPasswordBody = await weakPassword.Content.ReadAsStringAsync();
+        Assert.Contains("password_change_failed", weakPasswordBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("NewPassword1234", weakPasswordBody, StringComparison.Ordinal);
+
         var changed = await ChangePasswordAsync(firstSession, "Password123!", "NewPassword123!");
         Assert.Equal(HttpStatusCode.NoContent, changed.StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await firstSession.GetAsync("/api/v1/auth/me")).StatusCode);
@@ -368,6 +374,9 @@ public sealed class PasswordRecoveryIntegrationTests(IdentityPostgresFixture pos
 
         var invalid = await ConfirmRecoveryAsync(publicClient, "admin@example.com", code, "lowercasepassword1");
         Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+        var problem = await invalid.Content.ReadAsStringAsync();
+        Assert.Contains("password_recovery_unavailable", problem, StringComparison.Ordinal);
+        Assert.DoesNotContain("lowercasepassword1", problem, StringComparison.Ordinal);
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();

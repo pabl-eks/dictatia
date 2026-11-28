@@ -14,5 +14,9 @@ RUN addgroup -S -g 10001 dictatia \
     && adduser -S -D -H -u 10001 -G dictatia dictatia \
     && chown -R dictatia:dictatia /data /config
 COPY deploy/production/Caddyfile /etc/caddy/Caddyfile
+COPY deploy/production/map-tiles.json /etc/caddy/public/map-tiles.json
+COPY --chmod=755 deploy/production/web-entrypoint.sh /usr/local/bin/dictatia-web-entrypoint
 COPY --from=build /app/dist /srv
 USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/dictatia-web-entrypoint"]
+CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

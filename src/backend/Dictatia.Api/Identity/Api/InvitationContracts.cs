@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Dictatia.Api.Identity.Application;
 
 namespace Dictatia.Api.Identity.Api;
 
@@ -13,7 +14,7 @@ public sealed record InvitationRegistrationRequest(
     [property: Required, EmailAddress, MaxLength(320)] string Email,
     [property: Required, RegularExpression("^[0-9]{6}$")] string Code,
     [property: Required, MinLength(1), MaxLength(120)] string DisplayName,
-    [property: Required, MinLength(12), MaxLength(128)] string Password);
+    [property: Required, MinLength(PasswordPolicy.MinimumNewLength), MaxLength(PasswordPolicy.MaximumLength)] string Password);
 
 public sealed record InvitationSummaryResponse(
     Guid Id,
