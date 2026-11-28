@@ -1,0 +1,115 @@
+name: dictatia-production
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "${DICTATIA_LOG_MAX_SIZE:-10m}"
+    max-file: "${DICTATIA_LOG_MAX_FILES:-3}"
+
+services:
+  postgres:
+    image: ${DICTATIA_POSTGRES_IMAGE:-postgres:17-alpine}
+    restart: unless-stopped
+    mem_limit: ${DICTATIA_DB_MEMORY_LIMIT:-0}
+    logging: *logging
+    environment:
+      POSTGRES_DB: dictatia
+      POSTGRES_USER: dictatia
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+    secrets:
+      - postgres-password
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - database
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "dictatia", "-d", "dictatia"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    image: ${DICTATIA_API_IMAGE:?Set DICTATIA_API_IMAGE to a versioned production API image}
+    restart: unless-stopped
+    stop_grace_period: 45s
+    mem_limit: ${DICTATIA_API_MEMORY_LIMIT:-0}
+    logging: *logging
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Database__ApplyMigrations: "true"
+      Secrets__Directory: /run/secrets
+      DataProtection__KeyDirectory: /var/lib/dictatia/keys
+      PrivateNotes__Audio__StoragePath: /var/lib/dictatia/private-note-audio
+      PublicAppUrl: ${DICTATIA_PUBLIC_APP_URL:?Set DICTATIA_PUBLIC_APP_URL to an HTTPS URL}
+      ForwardedHeaders__KnownProxies__0: ${DICTATIA_EDGE_IP:-172.29.246.14}
+      AIProcessing__Provider__Name: ${DICTATIA_AI_JOB_PROVIDER:-Fake}
+      Smtp__Enabled: ${DICTATIA_SMTP_ENABLED:-false}
+    env_file:
+      - path: ${DICTATIA_API_ENV_FILE:-api.env}
+        required: false
+    volumes:
+      - protection-keys:/var/lib/dictatia/keys
+      - private-audio:/var/lib/dictatia/private-note-audio
+      - type: bind
+        source: ${DICTATIA_API_SECRETS_DIR:?Set DICTATIA_API_SECRETS_DIR}
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - edge
+      - database
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "http://127.0.0.1:8080/health/ready"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 30s
+
+  web:
+    image: ${DICTATIA_WEB_IMAGE:?Set DICTATIA_WEB_IMAGE to a versioned production web image}
+    restart: unless-stopped
+    mem_limit: ${DICTATIA_WEB_MEMORY_LIMIT:-0}
+    logging: *logging
+    environment:
+      DICTATIA_SITE_ADDRESS: ${DICTATIA_SITE_ADDRESS:?Set DICTATIA_SITE_ADDRESS to the Caddy site address}
+      DICTATIA_CADDY_TLS_DIRECTIVE: ${DICTATIA_CADDY_TLS_DIRECTIVE:-}
+      DICTATIA_TRUSTED_PROXY_CIDRS: ${DICTATIA_TRUSTED_PROXY_CIDRS:-127.0.0.1/32}
+    ports:
+      - "${DICTATIA_BIND_ADDRESS:-127.0.0.1}:${DICTATIA_HOST_PORT:-8443}:${DICTATIA_EDGE_PORT:-8443}"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      edge:
+        ipv4_address: ${DICTATIA_EDGE_IP:-172.29.246.14}
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: ${DICTATIA_EDGE_SUBNET:-172.29.246.0/28}
+  database:
+    internal: true
+
+volumes:
+  postgres-data:
+  protection-keys:
+  private-audio:
+  caddy-data:
+  caddy-config:
+
+secrets:
+  postgres-password:
+    file: ${DICTATIA_POSTGRES_PASSWORD_FILE:?Set DICTATIA_POSTGRES_PASSWORD_FILE}

@@ -22,6 +22,10 @@ using System.Net;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// The deployment supplies this directory through an explicit configuration setting.
+if (builder.Configuration["Secrets:Directory"] is { Length: > 0 } secretsDirectory)
+    builder.Configuration.AddKeyPerFile(secretsDirectory, optional: false);
+
 // Multipart Private Note Saves may contain the approved aggregate audio
 // limit. Endpoint-level checks still reject requests outside that boundary.
 builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(options =>

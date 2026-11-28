@@ -1,0 +1,46 @@
+{
+	admin off
+	http_port 8080
+	https_port 8443
+	auto_https disable_redirects
+	skip_install_trust
+	servers {
+		trusted_proxies static {$DICTATIA_TRUSTED_PROXY_CIDRS:127.0.0.1/32}
+		trusted_proxies_strict
+	}
+}
+
+http://127.0.0.1:8081 {
+	respond /ready 200
+}
+
+{$DICTATIA_SITE_ADDRESS} {
+	{$DICTATIA_CADDY_TLS_DIRECTIVE}
+	encode zstd gzip
+
+	@api path /api /api/*
+	handle @api {
+		reverse_proxy api:8080 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	@technical path /health /health/* /openapi /openapi/* /swagger /swagger/*
+	handle @technical {
+		respond 404
+	}
+
+	handle /assets/* {
+		root * /srv
+		@existingAsset file
+		header @existingAsset Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	handle {
+		root * /srv
+		header Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}

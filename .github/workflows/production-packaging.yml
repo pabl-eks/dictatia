@@ -1,0 +1,84 @@
+name: Production packaging
+
+on:
+  pull_request:
+    paths:
+      - 'deploy/production/**'
+      - 'src/backend/**'
+      - 'src/frontend/**'
+      - '.dockerignore'
+      - '.github/workflows/production-packaging.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DICTATIA_API_IMAGE: dictatia-production-ci-api
+      DICTATIA_WEB_IMAGE: dictatia-production-ci-web
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Verify upstream image platforms
+        run: |
+          set -euo pipefail
+          for image in mcr.microsoft.com/dotnet/sdk:10.0 mcr.microsoft.com/dotnet/aspnet:10.0 node:24-alpine caddy:2.11.9-alpine postgres:17-alpine; do
+            docker buildx imagetools inspect --raw "$image" | jq -e '
+              [.manifests[].platform | [.os, .architecture] | join("/")] |
+              index("linux/amd64") != null and index("linux/arm64") != null' >/dev/null
+            docker buildx imagetools inspect "$image" --format '{{.Name}} {{.Manifest.Digest}}'
+          done
+
+      - name: Build and verify local OCI indexes
+        run: |
+          set -euo pipefail
+          printf 'Source commit: %s\n' "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/dictatia-oci"
+          docker buildx build --platform linux/amd64,linux/arm64 --target production \
+            --tag "$DICTATIA_API_IMAGE" --file src/backend/Dictatia.Api/Dockerfile \
+            --output "type=oci,dest=$RUNNER_TEMP/dictatia-oci/api.tar" .
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --tag "$DICTATIA_WEB_IMAGE" --file src/frontend/Dockerfile.production \
+            --output "type=oci,dest=$RUNNER_TEMP/dictatia-oci/web.tar" .
+          python3 deploy/production/verify-index.py "$RUNNER_TEMP/dictatia-oci/api.tar" "$RUNNER_TEMP/dictatia-oci/web.tar"
+
+  smoke:
+    name: Smoke production images (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      TARGET_ARCH: ${{ matrix.arch }}
+      DICTATIA_API_IMAGE: dictatia-production-ci-api
+      DICTATIA_WEB_IMAGE: dictatia-production-ci-web
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and smoke on the native runner
+        run: |
+          set -euo pipefail
+          test "$(docker info --format '{{.Architecture}}')" = "$(if [ "$TARGET_ARCH" = amd64 ]; then echo x86_64; else echo aarch64; fi)"
+          docker buildx build --platform "linux/$TARGET_ARCH" --load --target production \
+            --tag "$DICTATIA_API_IMAGE:$TARGET_ARCH" --file src/backend/Dictatia.Api/Dockerfile .
+          docker buildx build --platform "linux/$TARGET_ARCH" --load \
+            --tag "$DICTATIA_WEB_IMAGE:$TARGET_ARCH" --file src/frontend/Dockerfile.production .
+          python3 deploy/production/smoke.py "$TARGET_ARCH" "$DICTATIA_API_IMAGE:$TARGET_ARCH" "$DICTATIA_WEB_IMAGE:$TARGET_ARCH"

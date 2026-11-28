@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+ARG TARGETARCH
 WORKDIR /src
 
 # Keep the default image portable: the public CA bundle is always available,
@@ -18,11 +19,14 @@ RUN --mount=type=secret,id=corporate_ca,target=/run/secrets/corporate_ca,require
     fi
 
 COPY src/backend/Dictatia.Api/Dictatia.Api.csproj src/backend/Dictatia.Api/
-RUN dotnet restore src/backend/Dictatia.Api/Dictatia.Api.csproj
+RUN dotnet restore src/backend/Dictatia.Api/Dictatia.Api.csproj -a "$TARGETARCH"
 COPY src/backend/Dictatia.Api/ src/backend/Dictatia.Api/
-RUN dotnet publish src/backend/Dictatia.Api/Dictatia.Api.csproj -c Release -o /app/publish --no-restore
+RUN dotnet publish src/backend/Dictatia.Api/Dictatia.Api.csproj -c Release -a "$TARGETARCH" -o /app/publish --no-restore
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+FROM build AS production-artifacts
+RUN rm /app/publish/appsettings.Development.json
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime-base
 WORKDIR /app
 ENV ASPNETCORE_URLS=http://+:8080
 EXPOSE 8080
@@ -30,6 +34,17 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
     && update-ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+
+FROM runtime-base AS production
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -m 0700 -o app -g app /var/lib/dictatia/keys /var/lib/dictatia/private-note-audio
+COPY --from=production-artifacts /app/publish .
+USER app
+ENTRYPOINT ["dotnet", "Dictatia.Api.dll"]
+
+FROM runtime-base AS runtime
 
 # The runtime also trusts the optional CA when the API calls external HTTPS
 # services through the same corporate TLS-inspecting proxy.

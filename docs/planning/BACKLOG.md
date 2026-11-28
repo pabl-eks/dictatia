@@ -455,7 +455,7 @@ and concurrency rules.
 - **Status:** IN_PROGRESS
 - **Value:** A new operator can install, protect, back up and demonstrate Dictatia.
 - **Implementation plan:** [MVP-015 Bilingual Application, Demo Data and Release Readiness](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md).
-- **Delivery order:** MVP-015.1 localization and MVP-015.2 demo data are DONE. The [integration closure](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#integration-closure) records owner acceptance and successful CI for [PR #29](https://github.com/pabl-eks/dictatia/pull/29). MVP-015.3 remains PLANNED. Rate-limit hardening and localization/AI retry idempotency follow-up are merged in PRs #27 and #28.
+- **Delivery order:** MVP-015.1 localization and MVP-015.2 demo data are DONE. The [integration closure](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#integration-closure) records owner acceptance and successful CI for [PR #29](https://github.com/pabl-eks/dictatia/pull/29). MVP-015.3 is IN_PROGRESS for production packaging. Rate-limit hardening and localization/AI retry idempotency follow-up are merged in PRs #27 and #28.
 - **Security/tests:** Keep API codes and data locale-neutral; user language is not authorization. Demo seeding remains Admin-only, opt-in, atomic, version-marked and restricted to an empty workspace. No live providers or real customer data.
 - **Dependencies:** Accepted MVP-009.1, MVP-010, MVP-011, MVP-012, MVP-012.1, MVP-012.2, MVP-012.3, MVP-012.4, MVP-013 and MVP-014. MVP-015 remains the global MVP closure gate.
 
@@ -486,7 +486,8 @@ and concurrency rules.
 
 ### MVP-015.3 — Release readiness and deployment operations
 
-- **Status:** PLANNED
+- **Status:** IN_PROGRESS — production packaging and multi-platform verification only.
+- **Plan:** [Release Readiness Plan](MVP-015.3-RELEASE-READINESS-PLAN.md). Pilot security qualification, deployment and public distribution require separate review and approval.
 - **Value:** A new operator can securely install, back up, restore and verify a production-oriented deployment.
 - **Scope:** Compose, reverse-proxy/HTTPS, persistent volumes, migrations, backup/restore drill, controlled Swagger, integration-credential walkthrough, fictional end-to-end flow, accessibility/mobile review and the final MVP acceptance matrix.
 - **Excludes:** Kubernetes and mandatory external observability.
