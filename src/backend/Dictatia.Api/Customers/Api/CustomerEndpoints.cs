@@ -185,7 +185,7 @@ public static class CustomerEndpoints
         var customer = result.Result!.Customer;
         context.Response.Headers.ETag = ETagUtility.Format(customer.ConcurrencyToken);
         context.Response.Headers.Location = $"/api/v1/customers/{customer.Id:D}";
-        var display = await actorDisplayResolver.ResolveAsync(customer, cancellationToken);
+        var display = await actorDisplayResolver.ResolveAsync(ActorReferences(customer), cancellationToken);
         return result.Result.Replayed ? Results.Ok(ToResponse(customer, display)) : Results.Created(context.Response.Headers.Location.ToString(), ToResponse(customer, display));
     }
 
@@ -195,7 +195,7 @@ public static class CustomerEndpoints
         var customer = await service.GetAsync(customerId, cancellationToken);
         if (customer is null) return await Problem(context, StatusCodes.Status404NotFound, "Not Found", "not_found");
         context.Response.Headers.ETag = ETagUtility.Format(customer.ConcurrencyToken);
-        return Results.Ok(ToResponse(customer, await actorDisplayResolver.ResolveAsync(customer, cancellationToken)));
+        return Results.Ok(ToResponse(customer, await actorDisplayResolver.ResolveAsync(ActorReferences(customer), cancellationToken)));
     }
 
     private static async Task<IResult> Delete(Guid customerId, HttpContext context, IAntiforgery antiforgery, AuthenticationService authentication, CustomerService service, CancellationToken cancellationToken)
@@ -305,7 +305,7 @@ public static class CustomerEndpoints
 
     private static async Task<IResult> Countries(HttpContext context, AuthenticationService authentication, CancellationToken cancellationToken)
     {
-        var identity = context.User.IsIntegrationPrincipal() ? context.User.TryGetIntegrationId(out _) : await authentication.GetActiveIdentityAsync(context.User, cancellationToken) is not null;
+        var identity = context.User.IsIntegrationPrincipal() ? context.User.TryGetIntegrationId(out _) : await authentication.GetActiveActorAsync(context.User, cancellationToken) is not null;
         if (!identity) return await Problem(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
         var etag = ETagUtility.Format(CountryCatalog.Version);
         context.Response.Headers.ETag = etag;
@@ -322,8 +322,8 @@ public static class CustomerEndpoints
             if (!context.User.HasIntegrationPermission(required) || !context.User.TryGetIntegrationId(out var integrationId)) { await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status403Forbidden, "Forbidden", "forbidden"); return null; }
             return new CustomerActor("integration", integrationId, null, integrationId);
         }
-        if (await authentication.GetActiveIdentityAsync(context.User, cancellationToken) is not { } identity) { await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized"); return null; }
-        return new CustomerActor("user", identity.User.Id, identity.User.Id, null);
+        if (await authentication.GetActiveActorAsync(context.User, cancellationToken) is not { } identity) { await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized"); return null; }
+        return new CustomerActor("user", identity.UserId, identity.UserId, null);
     }
 
     private static async Task<CustomerActor?> AuthorizeAdminCookieAsync(HttpContext context, AuthenticationService authentication, CancellationToken cancellationToken)
@@ -334,7 +334,7 @@ public static class CustomerEndpoints
             return null;
         }
 
-        var identity = await authentication.GetActiveIdentityAsync(context.User, cancellationToken);
+        var identity = await authentication.GetActiveActorAsync(context.User, cancellationToken);
         if (identity is null)
         {
             await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
@@ -347,7 +347,7 @@ public static class CustomerEndpoints
             return null;
         }
 
-        return new CustomerActor("user", identity.User.Id, identity.User.Id, null);
+        return new CustomerActor("user", identity.UserId, identity.UserId, null);
     }
 
     private static bool TryParseListQuery(HttpContext context, out CustomerListQuery query, out Dictionary<string, string[]> errors)
@@ -397,8 +397,11 @@ public static class CustomerEndpoints
         if (result.ConflictCode is "precondition_failed") return await Problem(context, StatusCodes.Status412PreconditionFailed, "Precondition Failed", result.ConflictCode);
         if (result.ConflictCode is not null) return await Problem(context, StatusCodes.Status409Conflict, "Customer Conflict", result.ConflictCode);
         context.Response.Headers.ETag = ETagUtility.Format(result.Customer!.ConcurrencyToken);
-        return Results.Ok(ToResponse(result.Customer, await actorDisplayResolver.ResolveAsync(result.Customer, cancellationToken)));
+        return Results.Ok(ToResponse(result.Customer, await actorDisplayResolver.ResolveAsync(ActorReferences(result.Customer), cancellationToken)));
     }
+
+    private static CustomerActorReferences ActorReferences(Customer customer) =>
+        new(customer.CreatedByUserId, customer.CreatedByIntegrationId, customer.UpdatedByUserId, customer.UpdatedByIntegrationId);
 
     private static async Task<IResult> Validation(HttpContext context, Dictionary<string, string[]> errors) { await ProblemDetailsResponse.WriteValidationAsync(context, errors); return Results.Empty; }
     private static async Task<IResult> Problem(HttpContext context, int status, string title, string code) { await ProblemDetailsResponse.WriteAsync(context, status, title, code); return Results.Empty; }

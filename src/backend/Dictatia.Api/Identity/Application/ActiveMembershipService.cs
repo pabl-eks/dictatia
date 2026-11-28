@@ -29,6 +29,14 @@ public sealed class ActiveMembershipService(DictatiaDbContext db)
                 """)
             .SingleOrDefaultAsync(cancellationToken);
 
+    public Task<bool> IsActiveAsync(Guid userId, CancellationToken cancellationToken) =>
+        db.Memberships.AsNoTracking().AnyAsync(
+            membership => membership.InstanceId == Instance.SingletonId && membership.UserId == userId && membership.IsActive,
+            cancellationToken);
+
+    public async Task<bool> LockActiveAsync(Guid userId, CancellationToken cancellationToken) =>
+        await LockForUserAsync(userId, cancellationToken) is not null;
+
     public static bool TryGetUserId(ClaimsPrincipal principal, out Guid userId)
     {
         return Guid.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out userId);

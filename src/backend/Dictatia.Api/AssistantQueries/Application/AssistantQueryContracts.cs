@@ -6,6 +6,7 @@ public enum AssistantQueryIntent
     PENDING_COMMITMENTS,
     RECENT_VISITS,
     RECENT_CALLS,
+    RECENT_ACTIVITIES,
     UPCOMING_ACTIVITIES,
     CUSTOMER_LAST_VISIT,
     CUSTOMER_LAST_CALL,
@@ -64,12 +65,25 @@ public enum AssistantQueryCustomerFilterAction
 public enum AssistantQueryTemporalKind
 {
     NONE,
+    CLEAR,
     CALENDAR_PERIOD,
     ROLLING_WINDOW,
     ABSOLUTE_RANGE,
     RELATIVE_POINT,
     MODIFY_PREVIOUS,
     AMBIGUOUS
+}
+
+public enum AssistantQuerySortOrder { DEFAULT, ASC, DESC }
+
+internal static class AssistantQueryLimits
+{
+    public const int MaximumResults = 25;
+    public const int MaximumItemTitleLength = 300;
+    public const int MaximumTitleLength = 120;
+    public const int MaximumTitleTerms = 6;
+    public static string[] TitleTerms(string? search) =>
+        search?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) ?? [];
 }
 
 public enum AssistantQueryTemporalUnit
@@ -94,7 +108,10 @@ public enum AssistantQueryTemporalOperation
 {
     EXPAND,
     SHRINK,
-    SHIFT
+    SHIFT,
+    EXPAND_BY,
+    SHRINK_BY,
+    SET_END
 }
 
 public enum AssistantQueryTemporalEdge
@@ -115,6 +132,9 @@ public enum AssistantQueryRangeKind
 }
 
 public sealed record AssistantQueryCustomerReference(int Ordinal, Guid CustomerId);
+
+public sealed record AssistantQueryExchangeSummary(
+    AssistantQueryIntent Intent, AssistantQueryScope Scope, int Total, bool HasMore, bool OverdueOnly);
 
 public sealed record AssistantQueryTemporalIntent(
     AssistantQueryTemporalKind Kind,
@@ -139,7 +159,13 @@ public sealed record AssistantQueryConversationContext(
     AssistantQueryRangeKind RangeKind = AssistantQueryRangeKind.NONE,
     AssistantQueryTemporalDirection? RangeDirection = null,
     AssistantQueryTemporalUnit? RangeUnit = null,
-    int? RangeAmount = null);
+    int? RangeAmount = null,
+    IReadOnlyList<AssistantQueryExchangeSummary>? RecentExchanges = null,
+    AssistantQueryConversationContext? PendingCustomerSelection = null,
+    bool UnrestrictedPeriod = false,
+    string? TitleSearch = null,
+    int? ResultLimit = null,
+    AssistantQuerySortOrder? SortOrder = null);
 
 public sealed record AssistantQueryInterpretation(
     AssistantQueryIntent Intent,
@@ -155,7 +181,10 @@ public sealed record AssistantQueryInterpretation(
     AssistantQueryOverdueAction OverdueAction = AssistantQueryOverdueAction.SET,
     AssistantQueryActivityAction ActivityAction = AssistantQueryActivityAction.SET,
     AssistantQueryCustomerFilterAction CustomerFilterAction = AssistantQueryCustomerFilterAction.NONE,
-    AssistantQueryTemporalIntent? Temporal = null);
+    AssistantQueryTemporalIntent? Temporal = null,
+    string? TitleSearch = null,
+    int? ResultLimit = null,
+    AssistantQuerySortOrder? SortOrder = null);
 
 public interface IAssistantQueryIntentInterpreter
 {
@@ -211,7 +240,8 @@ public sealed record AssistantQueryAnswer(
     string? ClarificationCode,
     string? TranscribedQueryText = null,
     AssistantQueryConversationContext? ConversationContext = null,
-    AssistantQueryAppliedPeriod? AppliedPeriod = null);
+    AssistantQueryAppliedPeriod? AppliedPeriod = null,
+    Guid? ResolvedCustomerId = null);
 
 public sealed record AssistantQueryAppliedPeriod(
     AssistantQueryRangeKind Kind,

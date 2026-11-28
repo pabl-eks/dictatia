@@ -4,10 +4,27 @@ using System.Text.Json;
 using Dictatia.Api.Activities.Application;
 using Dictatia.Api.Activities.Domain;
 using Dictatia.Api.Customers.Application;
-using Dictatia.Api.Maps.Api;
 using Microsoft.AspNetCore.DataProtection;
 
 namespace Dictatia.Api.Maps.Application;
+
+public sealed record MapCoordinates(decimal Latitude, decimal Longitude);
+
+public sealed record MapCustomerAddressItem(
+    Guid AddressId,
+    Guid CustomerId,
+    string LegalName,
+    string? TradeName,
+    MapCoordinates Coordinates);
+
+public sealed record MapVisitItem(
+    Guid ActivityId,
+    Guid CustomerId,
+    string CustomerLegalName,
+    string Title,
+    ActivityStatus Status,
+    DateTime StartsAtUtc,
+    MapCoordinates Coordinates);
 
 public sealed record MapViewport(decimal West, decimal South, decimal East, decimal North)
 {

@@ -1,3 +1,4 @@
+using Dictatia.Api.Shared.Application;
 using System.Net.Mail;
 using Dictatia.Api.Activities.Application;
 using Dictatia.Api.Customers.Domain;
@@ -27,8 +28,15 @@ public interface ICustomerPrivateNoteReferenceChecker
     Task<bool> HasPrivateNotesAsync(Guid customerId, CancellationToken cancellationToken);
 }
 
-public sealed class CustomerService(DictatiaDbContext db, ICustomerContactReferenceChecker contactReferences, ICustomerActivityReferenceChecker activityReferences, ICustomerCommitmentReferenceChecker commitmentReferences, ICustomerPrivateNoteReferenceChecker privateNoteReferences)
+public sealed class CustomerService(DictatiaDbContext db, IdempotencyStore idempotency, ICustomerContactReferenceChecker contactReferences, ICustomerActivityReferenceChecker activityReferences, ICustomerCommitmentReferenceChecker commitmentReferences, ICustomerPrivateNoteReferenceChecker privateNoteReferences)
 {
+
+    internal async Task<bool> HasWorkspaceDataAsync(CancellationToken cancellationToken) =>
+        await db.Customers.AnyAsync(cancellationToken) ||
+        await db.CustomerAddresses.AnyAsync(cancellationToken) ||
+        await db.CommercialGroups.AnyAsync(cancellationToken) ||
+        await db.CustomerDeletionAudits.AnyAsync(cancellationToken);
+
     public async Task<(CustomerCreateResult? Result, Dictionary<string, string[]> Errors, string? ConflictCode)> CreateAsync(
         CreateCustomerCommand request,
         CustomerActor actor,
@@ -43,9 +51,7 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
         try
         {
             var now = DateTime.UtcNow;
-            var operation = await db.CustomerCreationOperations.SingleOrDefaultAsync(
-                item => item.ActorKind == actor.Kind && item.ActorId == actor.Id && item.Operation == "customer.create" && item.IdempotencyKey == idempotencyKey,
-                cancellationToken);
+            var operation = await idempotency.FindAsync(actor.Kind, actor.Id, "customer.create", null, idempotencyKey, cancellationToken);
             if (operation is not null && operation.ExpiresAtUtc > now)
             {
                 await transaction.CommitAsync(cancellationToken);
@@ -56,7 +62,7 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
                     ? (null, [], "customer_idempotency_conflict")
                     : (new CustomerCreateResult(replay, true), [], null);
             }
-            if (operation is not null) db.CustomerCreationOperations.Remove(operation);
+            if (operation is not null) idempotency.Remove(operation);
 
             if (request.CommercialGroupId is { } requestedGroupId && await LockCommercialGroupAsync(requestedGroupId, cancellationToken) is null)
             {
@@ -80,7 +86,7 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
                 customer.Addresses.Add(entity);
             }
             db.Customers.Add(customer);
-            db.CustomerCreationOperations.Add(new CustomerCreationOperation(actor.Kind, actor.Id, "customer.create", idempotencyKey, fingerprint, customer.Id, null, null, now));
+            idempotency.Record(actor.Kind, actor.Id, "customer.create", idempotencyKey, fingerprint, customer.Id, null, null, now);
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return (new CustomerCreateResult(customer, false), [], null);
@@ -88,9 +94,7 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
         catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
             await transaction.RollbackAsync(cancellationToken);
-            var operation = await db.CustomerCreationOperations.SingleOrDefaultAsync(
-                item => item.ActorKind == actor.Kind && item.ActorId == actor.Id && item.Operation == "customer.create" && item.IdempotencyKey == idempotencyKey,
-                cancellationToken);
+            var operation = await idempotency.FindAsync(actor.Kind, actor.Id, "customer.create", null, idempotencyKey, cancellationToken);
             if (operation is not null)
             {
                 if (!string.Equals(operation.RequestFingerprint, fingerprint, StringComparison.Ordinal)) return (null, [], "customer_idempotency_conflict");
@@ -112,23 +116,32 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
     public Task<Customer?> GetAsync(Guid id, CancellationToken cancellationToken) =>
         db.Customers.Include(customer => customer.Addresses).SingleOrDefaultAsync(customer => customer.Id == id, cancellationToken);
 
-    public Task<Customer?> LockCustomerForContactAsync(Guid customerId, CancellationToken cancellationToken) =>
-        LockCustomerAsync(customerId, cancellationToken);
+    public async Task<bool> LockCustomerReferenceAsync(Guid customerId, CancellationToken cancellationToken) =>
+        await LockCustomerAsync(customerId, cancellationToken) is not null;
 
     public Task<bool> CustomerExistsAsync(Guid customerId, CancellationToken cancellationToken) =>
         db.Customers.AsNoTracking().AnyAsync(customer => customer.Id == customerId, cancellationToken);
 
-    public async Task<(Customer? Customer, Dictionary<string, string[]> Errors)> CreateForAiProposalInTransactionAsync(
+    /// <summary>Composes current group membership into a query on the same scoped context.</summary>
+    public IQueryable<Guid> CustomerIdsInCommercialGroup(Guid groupId) =>
+        db.Customers.AsNoTracking().Where(customer => customer.CommercialGroupId == groupId)
+            .Select(customer => customer.Id);
+
+    public async Task<CoordinatedCreateResult> CreateForAiProposalInTransactionAsync(
         CreateCustomerCommand request, Guid confirmingUserId, CancellationToken cancellationToken)
     {
-        return await CreateInTransactionAsync(request, confirmingUserId, DateTime.UtcNow,
+        var result = await CreateInTransactionAsync(request, confirmingUserId, DateTime.UtcNow,
             CustomerCreationOrigin.HUMAN_CONFIRMED_AI_PROPOSAL, saveChanges: true, cancellationToken);
+        return new(result.Customer?.Id, result.Errors);
     }
 
-    internal Task<(Customer? Customer, Dictionary<string, string[]> Errors)> CreateForDemoDataInTransactionAsync(
-        CreateCustomerCommand request, Guid administratorUserId, DateTime nowUtc, CancellationToken cancellationToken) =>
-        CreateInTransactionAsync(request, administratorUserId, nowUtc, CustomerCreationOrigin.STANDARD,
+    internal async Task<CoordinatedCreateResult> CreateForDemoDataInTransactionAsync(
+        CreateCustomerCommand request, Guid administratorUserId, DateTime nowUtc, CancellationToken cancellationToken)
+    {
+        var result = await CreateInTransactionAsync(request, administratorUserId, nowUtc, CustomerCreationOrigin.STANDARD,
             saveChanges: false, cancellationToken);
+        return new(result.Customer?.Id, result.Errors);
+    }
 
     private async Task<(Customer? Customer, Dictionary<string, string[]> Errors)> CreateInTransactionAsync(
         CreateCustomerCommand request, Guid actorUserId, DateTime nowUtc, CustomerCreationOrigin creationOrigin,
@@ -222,9 +235,7 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
         var customer = await LockCustomerAsync(customerId, cancellationToken);
         if (customer is null) return AddressMutationResult.NotFound;
         await db.Entry(customer).Collection(item => item.Addresses).LoadAsync(cancellationToken);
-        var existingOperation = await db.CustomerCreationOperations.SingleOrDefaultAsync(item =>
-            item.ActorKind == actor.Kind && item.ActorId == actor.Id && item.Operation == "address.create" &&
-            item.TargetCustomerId == customerId && item.IdempotencyKey == idempotencyKey, cancellationToken);
+        var existingOperation = await idempotency.FindAsync(actor.Kind, actor.Id, "address.create", customerId, idempotencyKey, cancellationToken);
         if (existingOperation is not null && existingOperation.ExpiresAtUtc > DateTime.UtcNow)
         {
             if (!string.Equals(existingOperation.RequestFingerprint, fingerprint, StringComparison.Ordinal)) return AddressMutationResult.Conflict("customer_idempotency_conflict");
@@ -233,7 +244,7 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
             await transaction.CommitAsync(cancellationToken);
             return new AddressMutationResult(replayAddress, customer, true, [], null);
         }
-        if (existingOperation is not null) db.CustomerCreationOperations.Remove(existingOperation);
+        if (existingOperation is not null) idempotency.Remove(existingOperation);
 
         if (!ETagMatches(customer.ConcurrencyToken, ifMatch)) return AddressMutationResult.PreconditionFailed;
         var errors = ValidateAddress(request, out var normalized);
@@ -246,8 +257,8 @@ public sealed class CustomerService(DictatiaDbContext db, ICustomerContactRefere
             DateTime.UtcNow, actor.UserId, actor.IntegrationId, coordinates: normalized.Coordinates);
         db.CustomerAddresses.Add(entity);
         customer.Touch(DateTime.UtcNow, actor.UserId, actor.IntegrationId);
-        db.CustomerCreationOperations.Add(new CustomerCreationOperation(actor.Kind, actor.Id, "address.create", idempotencyKey,
-            fingerprint, customerId, customerId, entity.Id, DateTime.UtcNow));
+        idempotency.Record(actor.Kind, actor.Id, "address.create", idempotencyKey,
+            fingerprint, customerId, customerId, entity.Id, DateTime.UtcNow);
         try
         {
             await db.SaveChangesAsync(cancellationToken);

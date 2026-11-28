@@ -17,6 +17,7 @@ export type ActivityRouteState = {
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export const isRecordId = (value: string) => UUID_PATTERN.test(value)
 const LOCAL_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 const LOCAL_TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/
 
@@ -35,7 +36,7 @@ export function parseActivityRoute(search: string): ActivityRouteState {
   const startAtUtc = query.get('newActivityStartsAtUtc') ?? undefined
 
   if (activityId !== null) {
-    if (!customerId || !UUID_PATTERN.test(customerId) || !UUID_PATTERN.test(activityId)) {
+    if (!customerId || !isRecordId(customerId) || !isRecordId(activityId)) {
       return { customerFilterId: customerId, activity: null, creation: null, error: 'This Activity link is invalid. Open the Activity again from its Customer, Calendar or Map.' }
     }
     if (localDate !== null || localTime !== undefined || startAtUtc !== undefined) {

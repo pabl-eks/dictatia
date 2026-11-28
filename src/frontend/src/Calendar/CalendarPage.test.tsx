@@ -1,7 +1,9 @@
-import { createElement, useEffect, type ReactNode } from 'react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { createElement, useEffect, useImperativeHandle, useRef, type ReactNode, type Ref } from 'react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CalendarPage, formatCalendarDayNumber, toLocalDateSeed, toLocalTimeSeed } from './CalendarPage'
+import App from '../App'
+import { serverStateCache } from '../serverStateCache'
 
 type CalendarMockEvent = {
   id: string
@@ -26,6 +28,8 @@ type CalendarEventApiMock = CalendarMockEvent & { startStr: string; endStr: stri
 
 type CalendarMockProps = {
   initialView: string
+  initialDate?: string
+  ref?: Ref<{ getApi: () => { getDate: () => Date } }>
   firstDay: number
   events: CalendarMockEvent[]
   dayCellClass: (arg: { date: Date; isOther: boolean; isToday: boolean }) => string
@@ -39,6 +43,8 @@ type CalendarMockProps = {
 
 vi.mock('@fullcalendar/react', () => ({
   default: (props: CalendarMockProps) => {
+    const anchor = useRef(props.initialDate ? new Date(props.initialDate + 'T12:00:00') : new Date(2026, 2, 29))
+    useImperativeHandle(props.ref, () => ({ getApi: () => ({ getDate: () => anchor.current }) }))
     useEffect(() => {
       props.datesSet({
         start: new Date('2026-03-28T23:00:00Z'),
@@ -49,7 +55,7 @@ vi.mock('@fullcalendar/react', () => ({
 
     const todayCell = { date: new Date(2026, 10, 25), dayNumberText: '25', isOther: false, isToday: true }
     const outsideMonthCell = { date: new Date(2026, 9, 1), dayNumberText: '1', isOther: true, isToday: false }
-    return createElement('div', { 'data-testid': 'calendar-mock', 'data-initial-view': props.initialView, 'data-first-day': props.firstDay }, [
+    return createElement('div', { 'data-testid': 'calendar-mock', 'data-initial-view': props.initialView, 'data-initial-date': props.initialDate, 'data-first-day': props.firstDay }, [
       createElement('div', { key: 'today-cell', 'data-testid': 'calendar-today-cell', className: props.dayCellClass(todayCell) },
         createElement('span', { className: props.dayCellTopInnerClass(todayCell) }, props.dayCellTopContent(todayCell))),
       createElement('div', { key: 'outside-month-cell', 'data-testid': 'calendar-outside-month-cell', className: props.dayCellClass(outsideMonthCell) },
@@ -64,11 +70,14 @@ vi.mock('@fullcalendar/react', () => ({
       }, 'Next calendar range'),
       createElement('button', {
         key: 'fall-range',
-        onClick: () => props.datesSet({
-          start: new Date('2026-10-24T22:00:00Z'),
-          end: new Date('2026-10-25T23:00:00Z'),
-          view: { title: 'October 25, 2026', type: 'timeGridDay' },
-        }),
+        onClick: () => {
+          anchor.current = new Date(2026, 9, 25)
+          props.datesSet({
+            start: new Date('2026-10-24T22:00:00Z'),
+            end: new Date('2026-10-25T23:00:00Z'),
+            view: { title: 'October 25, 2026', type: 'timeGridDay' },
+          })
+        },
       }, 'Set fall range'),
       createElement('button', {
         key: 'month-date',
@@ -229,11 +238,48 @@ describe('CalendarPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Click timed slot' }))
     fireEvent.click(screen.getByRole('button', { name: 'Click fall-back slot' }))
 
-    expect(createActivity).toHaveBeenNthCalledWith(1, '2026-11-18', undefined, undefined)
+    const state = expect.objectContaining({ date: '2026-03-29', view: 'dayGridMonth' })
+    expect(createActivity).toHaveBeenNthCalledWith(1, '2026-11-18', undefined, undefined, state)
     const timedSlot = new Date(2026, 10, 18, 10, 30)
-    expect(createActivity).toHaveBeenNthCalledWith(2, '2026-11-18', toLocalTimeSeed(timedSlot), timedSlot.toISOString())
+    expect(createActivity).toHaveBeenNthCalledWith(2, '2026-11-18', toLocalTimeSeed(timedSlot), timedSlot.toISOString(), state)
     const fallSlot = new Date('2026-10-25T00:30:00Z')
-    expect(createActivity).toHaveBeenNthCalledWith(3, toLocalDateSeed(fallSlot), toLocalTimeSeed(fallSlot), '2026-10-25T00:30:00.000Z')
+    expect(createActivity).toHaveBeenNthCalledWith(3, toLocalDateSeed(fallSlot), toLocalTimeSeed(fallSlot), '2026-10-25T00:30:00.000Z', state)
+  })
+
+  it.each([false, true])('returns from activity cancellation to the same calendar and filters (dirty=%s)', async dirty => {
+    serverStateCache.clear()
+    window.history.replaceState({}, '', '/calendar')
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path === '/health/ready') return jsonResponse({ status: 'Healthy' })
+      if (path === '/api/v1/auth/bootstrap/status') return jsonResponse({ available: false })
+      if (path === '/api/v1/auth/me') return jsonResponse({ id: 'member', email: 'test@example.test', displayName: 'Member', role: 'MEMBER' })
+      return jsonResponse(calendarResponse([]))
+    })
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Set fall range' }))
+    const filters = screen.getByRole('region', { name: 'Calendar filters' })
+    const type = within(filters).getByRole('combobox', { name: 'Activity type' })
+    fireEvent.change(type, { target: { value: 'CALL' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Click month date' }))
+    const draft = await screen.findByRole('dialog')
+    if (dirty) fireEvent.change(within(draft).getByLabelText('Title *'), { target: { value: 'Unsaved activity' } })
+    fireEvent.click(within(draft).getByRole('button', { name: 'Cancel' }))
+    if (dirty) fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }))
+    const restored = await screen.findByTestId('calendar-mock')
+    expect(window.location.pathname).toBe('/calendar')
+    expect(restored).toHaveAttribute('data-initial-date', '2026-10-25')
+    expect(restored).toHaveAttribute('data-initial-view', 'timeGridDay')
+    expect(within(screen.getByRole('region', { name: 'Calendar filters' })).getByRole('combobox', { name: 'Activity type' })).toHaveValue('CALL')
+    expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+    if (!dirty) {
+      fireEvent.click(screen.getByRole('button', { name: 'Activities' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'New activity' }))
+      const activityDraft = await screen.findByRole('dialog')
+      fireEvent.click(within(activityDraft).getByRole('button', { name: 'Cancel' }))
+      expect(window.location.pathname).toBe('/activities')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    }
   })
 
   it('pages explicitly and preserves already loaded activities when a later page fails', async () => {

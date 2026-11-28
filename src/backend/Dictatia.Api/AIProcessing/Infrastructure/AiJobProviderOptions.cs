@@ -14,6 +14,7 @@ public sealed class AiJobProviderOptions
     public int TimeoutSeconds { get; set; } = 180;
     public long MaxAudioBytes { get; set; } = 25_000_000;
     public int MaxOutputTokens { get; set; } = 15_000;
+    public int AssistantQueryMaxOutputTokens { get; set; } = 2_048;
 }
 
 public sealed class AiJobProviderOptionsValidator : IValidateOptions<AiJobProviderOptions>
@@ -34,6 +35,9 @@ public sealed class AiJobProviderOptionsValidator : IValidateOptions<AiJobProvid
 
         if (options.MaxOutputTokens is < 256 or > 15_000)
             failures.Add("AIProcessing:Provider:MaxOutputTokens must be between 256 and 15000.");
+
+        if (options.AssistantQueryMaxOutputTokens is < 512 or > 15_000)
+            failures.Add("AIProcessing:Provider:AssistantQueryMaxOutputTokens must be between 512 and 15000.");
 
         if (!string.IsNullOrWhiteSpace(options.ReasoningEffort) &&
             options.ReasoningEffort is not ("none" or "minimal" or "low" or "medium" or "high" or "xhigh" or "max"))

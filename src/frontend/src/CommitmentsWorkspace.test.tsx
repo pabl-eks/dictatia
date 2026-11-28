@@ -38,6 +38,18 @@ afterEach(() => {
 })
 
 describe('CommitmentsWorkspace', () => {
+  it.each([403, 404])('shows the same unavailable message for a direct record with status %s', async status => {
+    const fetcher = baseFetch()
+    const original = fetcher.getMockImplementation()!
+    fetcher.mockImplementation(async (input, init) => String(input) === '/api/v1/commitments/' + commitmentId
+      ? new Response('sensitive detail', { status }) : original(input, init))
+    render(<CommitmentsWorkspace currentUserId={userId} directCommitmentId={commitmentId}
+      readProblem={async () => 'sensitive detail'} onEditingChange={vi.fn()} onOperationPendingChange={vi.fn()} navigate={vi.fn(() => true)} />)
+    expect(await screen.findByText('This record is no longer available.')).toBeInTheDocument()
+    expect(screen.queryByText('sensitive detail')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'New commitment' })).toBeEnabled()
+  })
+
   it('does not flash customer or activity UUIDs while commitment references resolve', async () => {
     const customerReferenceResolvers: Array<(response: Response) => void> = []
     const activityReferenceResolvers: Array<(response: Response) => void> = []

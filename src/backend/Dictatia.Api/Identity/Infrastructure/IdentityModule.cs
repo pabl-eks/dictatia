@@ -132,6 +132,7 @@ public static class IdentityModule
         services.AddScoped<InvitationEmailNotificationService>();
         services.AddScoped<InvitationCryptoService>();
         services.AddScoped<IntegrationService>();
+        services.AddScoped<Dictatia.Api.Shared.Application.IdempotencyStore>();
         services.AddScoped<Dictatia.Api.Customers.Application.CustomerService>();
         services.AddScoped<Dictatia.Api.Customers.Application.CustomerQueryService>();
         services.AddOptions<Dictatia.Api.Customers.Infrastructure.GeoapifyOptions>()
@@ -146,7 +147,6 @@ public static class IdentityModule
         services.AddScoped<Dictatia.Api.Contacts.Application.ContactService>();
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityService>();
         services.AddScoped<Dictatia.Api.Commitments.Application.CommitmentService>();
-        services.AddScoped<Dictatia.Api.Commitments.Application.CommitmentAssignedUserLookup>();
         services.AddScoped<Dictatia.Api.Customers.Application.ICustomerCommitmentReferenceChecker, Dictatia.Api.Commitments.Application.CommitmentReferenceChecker>();
         services.AddScoped<Dictatia.Api.Customers.Application.ICustomerPrivateNoteReferenceChecker, Dictatia.Api.Recordings.Application.PrivateNoteReferenceChecker>();
         services.AddScoped<Dictatia.Api.Recordings.Application.PrivateNoteService>();
@@ -219,7 +219,7 @@ public static class IdentityModule
                 : serviceProvider.GetRequiredService<Dictatia.Api.AssistantQueries.Application.FakeAssistantQueryIntentInterpreter>();
         });
         services.AddScoped<Dictatia.Api.Activities.Application.ActivityQueryService>();
-        services.AddScoped<Dictatia.Api.Activities.Application.ActivityResponsibleUserLookup>();
+        services.AddScoped<UserDisplayNameLookup>();
         services.AddOptions<Dictatia.Api.Activities.Application.ActivitySummaryOptions>()
             .Bind(configuration.GetSection(Dictatia.Api.Activities.Application.ActivitySummaryOptions.SectionName))
             .ValidateDataAnnotations()

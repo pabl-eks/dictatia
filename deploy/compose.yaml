@@ -61,6 +61,7 @@ services:
       AIProcessing__Provider__ApiKey: ${DICTATIA_AI_JOB_API_KEY:-}
       AIProcessing__Provider__TranscriptionModel: ${DICTATIA_AI_JOB_TRANSCRIPTION_MODEL:-gpt-transcribe}
       AIProcessing__Provider__ExtractionModel: ${DICTATIA_AI_JOB_EXTRACTION_MODEL:-gpt-6-luna}
+      AIProcessing__Provider__AssistantQueryMaxOutputTokens: ${DICTATIA_ASSISTANT_QUERY_MAX_OUTPUT_TOKENS:-2048}
       AIProcessing__Provider__ReasoningEffort: ${DICTATIA_AI_JOB_REASONING_EFFORT-none}
       AIProcessing__Provider__TimeoutSeconds: ${DICTATIA_AI_JOB_PROVIDER_TIMEOUT_SECONDS:-180}
       AIProcessing__Provider__MaxAudioBytes: ${DICTATIA_AI_JOB_MAX_AUDIO_BYTES:-25000000}

@@ -1,12 +1,11 @@
 using Dictatia.Api.Customers.Application;
-using Dictatia.Api.Customers.Domain;
 using Microsoft.EntityFrameworkCore;
 
 namespace Dictatia.Api.Identity.Infrastructure;
 
 public sealed class CustomerActorDisplayResolver(DictatiaDbContext db) : ICustomerActorDisplayResolver
 {
-    public async Task<CustomerActorDisplay> ResolveAsync(Customer customer, CancellationToken cancellationToken)
+    public async Task<CustomerActorDisplay> ResolveAsync(CustomerActorReferences customer, CancellationToken cancellationToken)
     {
         var userIds = new[] { customer.CreatedByUserId, customer.UpdatedByUserId }.Where(id => id.HasValue).Select(id => id!.Value).Distinct().ToArray();
         var integrationIds = new[] { customer.CreatedByIntegrationId, customer.UpdatedByIntegrationId }.Where(id => id.HasValue).Select(id => id!.Value).Distinct().ToArray();

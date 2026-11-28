@@ -230,6 +230,52 @@ describe('App', () => {
     await waitFor(() => expect(calls.filter(path => path.startsWith('/api/v1/ai-proposals')).length).toBe(1))
     expect(calls.some(path => path.includes('/api/v1/private-notes') || path.startsWith('/api/v1/ai-jobs'))).toBe(false)
   })
+  it('opens an assistant commitment beyond the active list and returns without losing the conversation', async () => {
+    serverStateCache.clear()
+    window.history.replaceState({}, '', '/')
+    const id = '00000000-0000-0000-0000-000000000711'
+    const record = { id, description: 'Current commitment details', category: 'TASK', status: 'COMPLETED',
+      assignedUserId: 'member', assignedUserDisplayName: 'Member', dueDate: null, customerId: null, activityId: null,
+      createdAtUtc: '2026-11-20T10:00:00Z', updatedAtUtc: '2026-11-25T10:00:00Z' }
+    const calls: string[] = []
+    const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200 })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      calls.push(path)
+      if (path === '/health/ready') return json({ status: 'Healthy' })
+      if (path === '/api/v1/auth/bootstrap/status') return json({ available: false })
+      if (path === '/api/v1/auth/me') return json({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' })
+      if (path === '/api/v1/auth/csrf') return json({ token: 'test-csrf' })
+      if (path === '/api/v1/assistant/queries') return json({
+        status: 'ANSWER', intent: 'PENDING_COMMITMENTS', scope: 'PERSONAL', total: 1, hasMore: false,
+        items: [{ recordType: 'COMMITMENT', recordId: id, title: 'Historical answer title', status: 'OPEN', href: '/commitments' }],
+        conversationContext: null,
+      })
+      if (path === '/api/v1/commitments/' + id) return json(record)
+      return json({ items: [], page: 1, pageSize: 10, total: 0, timelineReference: 'timeline-test' })
+    })
+    render(<App />)
+    const field = await screen.findByRole('textbox', { name: 'Your question' })
+    fireEvent.change(field, { target: { value: 'What is still open?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    const link = await screen.findByRole('link', { name: 'Historical answer title' })
+    expect(link).toHaveAttribute('href', '/commitments?commitmentId=' + id + '&from=assistant')
+    fireEvent.change(field, { target: { value: 'What about the team?' } })
+    fireEvent.click(link)
+    expect(window.location.pathname).toBe('/commitments')
+    expect(await screen.findByText('Current commitment details')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Selected record' })).toHaveFocus()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    act(() => window.history.back())
+    const previousLink = await screen.findByRole('link', { name: 'Historical answer title' })
+    fireEvent.click(previousLink)
+    expect(await screen.findByText('Current commitment details')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('link', { name: 'Back to conversation' }))
+    expect(screen.getByRole('textbox', { name: 'Your question' })).toHaveValue('What about the team?')
+    expect(screen.getByRole('link', { name: 'Historical answer title' })).toBeInTheDocument()
+    expect(calls.filter(path => path === '/api/v1/assistant/queries')).toHaveLength(1)
+  })
+
   it('renders the login fields in a vertical form', async () => {
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
@@ -582,13 +628,16 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clientes' }))
     await screen.findByRole('button', { name: /Acme Services/ })
     fireEvent.click(screen.getByRole('button', { name: /Acme Services/ }))
-    await screen.findByRole('button', { name: 'Editar cliente' })
-    fireEvent.click(screen.getByRole('button', { name: 'Editar cliente' }))
+    const customerDetails = await screen.findByRole('region', { name: 'Información del cliente' })
+    fireEvent.click(within(customerDetails).getByRole('button', { name: 'Editar cliente' }))
 
-    expect(await screen.findByRole('button', { name: 'Guardar cliente' })).toBeInTheDocument()
+    const editor = await screen.findByRole('dialog', { name: 'Editar cliente' })
+    expect(within(editor).getByRole('button', { name: 'Guardar cliente' })).toBeInTheDocument()
     expect(screen.queryByText(/ETag/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/Te damos la bienvenida|Has iniciado sesión/i)).not.toBeInTheDocument()
+    fireEvent.click(within(editor).getByRole('button', { name: 'Cancelar' }))
     fireEvent.click(screen.getByRole('tab', { name: /Direcciones/ }))
+    expect(await screen.findByRole('heading', { name: 'Direcciones' })).toBeInTheDocument()
     expect(screen.queryByText(/ETag/i)).not.toBeInTheDocument()
   })
 
@@ -810,6 +859,34 @@ describe('App', () => {
       legalName: 'Created Customer', tradeName: 'Created', email: 'created@example.com',
       addresses: [{ label: 'Head office', addressLine1: 'Main street', addressLine2: null, addressLine3: null, locality: 'Madrid', province: null, postalCode: null, countryCode: null, isPrimary: true, coordinates: null }],
     }))
+  })
+
+  it('localizes the customer creation button before, during and after a failed submission', async () => {
+    const { fetchMock } = mockNavigationApi([])
+    const navigationFetch = fetchMock.getMockImplementation()!
+    let resolveCreate!: (response: Response) => void
+    const pendingCreate = new Promise<Response>(resolve => { resolveCreate = resolve })
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/api/v1/auth/me') {
+        return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER', preferredLanguage: 'es-ES' }))
+      }
+      if (path.startsWith('/api/v1/customers/duplicate-check?')) return new Response(JSON.stringify([]))
+      if (path === '/api/v1/customers' && init?.method === 'POST') return pendingCreate
+      return navigationFetch(input, init)
+    })
+
+    window.history.replaceState({}, '', '/customers/new')
+    render(<App />)
+
+    const dialog = await screen.findByRole('dialog', { name: 'Nuevo cliente' })
+    fireEvent.change(within(dialog).getByLabelText('Razón social'), { target: { value: 'Fictional Customer' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Crear cliente' }))
+    expect(await within(dialog).findByRole('button', { name: 'Creando cliente…' })).toBeDisabled()
+
+    resolveCreate(new Response(JSON.stringify({ code: 'validation_error' }), { status: 422 }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Revisa los campos resaltados e inténtalo de nuevo.')
+    expect(within(dialog).getByRole('button', { name: 'Crear cliente' })).toBeEnabled()
   })
 
   it('closes the new customer form on the first click', async () => {
@@ -1492,6 +1569,61 @@ describe('App', () => {
     await screen.getByRole('button', { name: 'Customers' }).click()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Customers' })).toBeInTheDocument())
     expect(screen.queryByText('The invitation was created. An email delivery attempt was made; the recipient can open the email link and request an OTP.')).not.toBeInTheDocument()
+  })
+
+  it.each(['logout', 'expiry', 'late'] as const)('isolates authenticated invitation notices on %s', async ending => {
+    serverStateCache.clear()
+    window.history.replaceState({}, '', '/admin/invitations')
+    const spanish = ending === 'logout'
+    const id = '00000000-0000-0000-0000-000000000752'
+    const invitation = { id, email: 'member@example.test', status: 'PENDING', createdAtUtc: '2026-01-01T00:00:00Z',
+      expiresAtUtc: '2026-01-31T00:00:00Z', lastInvitationEmailDeliveryStatus: 'SENT' }
+    const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status })
+    let releaseInvitation!: (response: Response) => void
+    let newIdentity = false
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path === '/health/ready') return json({ status: 'Healthy' })
+      if (path === '/api/v1/auth/bootstrap/status') return json({ available: false })
+      if (path === '/api/v1/auth/me') return json(newIdentity
+        ? { id: 'other-user', email: 'other@example.test', displayName: 'New user', role: 'MEMBER' }
+        : { id: 'admin', email: 'admin@example.test', displayName: 'Admin', role: 'ADMIN', preferredLanguage: spanish ? 'es-ES' : 'en' })
+      if (path === '/api/v1/auth/csrf') return json({ token: 'csrf' })
+      if (path === '/api/v1/auth/logout') return new Response(null, { status: 204 })
+      if (path === '/api/v1/auth/login') return ending === 'late'
+        ? new Response(null, { status: 204 }) : json({ code: 'authentication_failed' }, 401)
+      if (path === '/api/v1/admin/invitations' && init?.method === 'POST')
+        return ending === 'late' ? new Promise<Response>(resolve => { releaseInvitation = resolve }) : json(invitation, 201)
+      if (path === '/api/v1/admin/invitations/' + id + '/revoke') return new Response(null, { status: 401 })
+      if (path.startsWith('/api/v1/admin/invitations?')) return json({ items: [invitation] })
+      return json({ items: [], page: 1, pageSize: 5, total: 0, timelineReference: 'test-timeline' })
+    })
+    render(<App />)
+    const field = await screen.findByLabelText(spanish ? 'Correo de invitación' : 'Invite email')
+    fireEvent.change(field, { target: { value: 'member@example.test' } })
+    fireEvent.submit(field.closest('form')!)
+    const notice = spanish ? /Se ha creado la invitación/ : /The invitation was created/
+    if (ending === 'late') await waitFor(() => expect(releaseInvitation).toBeDefined())
+    else expect(await screen.findByText(notice)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: ending === 'expiry' ? 'Revoke invitation' : spanish ? 'Cerrar sesión' : 'Sign out' }))
+    await screen.findByRole('heading', { name: spanish ? 'Iniciar sesión en Dictatia' : 'Sign in to Dictatia' })
+    expect(screen.queryByText(notice)).not.toBeInTheDocument()
+    expect(document.querySelector('.login-experience-message, .login-experience-error')).toBeNull()
+
+    if (ending === 'late') {
+      newIdentity = true
+      fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'other@example.test' } })
+      fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'TestPassword123!' } })
+      fireEvent.submit(screen.getByLabelText('Email').closest('form')!)
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument())
+      await act(async () => releaseInvitation(json(invitation, 201)))
+      expect(screen.queryByText(notice)).not.toBeInTheDocument()
+      expect(screen.queryByRole('status', { name: 'Sending invitation email...' })).not.toBeInTheDocument()
+    } else if (spanish) {
+      const form = document.querySelector('form.login-experience-form')!
+      fireEvent.submit(form)
+      expect(await screen.findByRole('alert')).toHaveTextContent('El correo electrónico o la contraseña no son correctos.')
+    }
   })
 
   it('keeps administrator user actions in a wrapping row', async () => {

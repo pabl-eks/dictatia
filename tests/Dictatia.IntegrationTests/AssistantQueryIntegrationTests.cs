@@ -205,8 +205,62 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
         integration.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secret);
 
         var denied = await QueryAsync(integration, "What calls did the team make?", csrf: null);
+        var deniedLatest = await QueryAsync(integration, "¿Cuándo fue la última llamada?", csrf: null);
 
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, deniedLatest.StatusCode);
+    }
+
+    [Fact]
+    public async Task Latest_call_example_searches_all_history_and_a_named_customer_still_filters_results()
+    {
+        await postgres.ResetAsync();
+        var now = new DateTimeOffset(2026, 11, 25, 12, 0, 0, TimeSpan.Zero);
+        using var factory = CreateFactory(new FakeAssistantQueryIntentInterpreter(), new FixedTimeProvider(now));
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var userId = await GetUserIdAsync(client);
+        var csrf = await GetCsrfAsync(client);
+        var firstCustomer = await SeedCustomerAsync(factory, userId, "Fictional Acme");
+        var secondCustomer = await SeedCustomerAsync(factory, userId, "Fictional Northwind");
+        await SeedActivityAsync(factory, firstCustomer, userId, userId, "Older call with Acme", now.UtcDateTime.AddDays(-80), now.UtcDateTime, type: ActivityType.CALL);
+        await SeedActivityAsync(factory, secondCustomer, userId, userId, "Latest completed call", now.UtcDateTime.AddDays(-45), now.UtcDateTime, type: ActivityType.CALL);
+        await SeedActivityAsync(factory, firstCustomer, userId, userId, "Newer visit", now.UtcDateTime.AddDays(-1), now.UtcDateTime);
+        await SeedActivityAsync(factory, firstCustomer, userId, userId, "Planned call", now.UtcDateTime.AddDays(-2), now.UtcDateTime, status: ActivityStatus.PLANNED, type: ActivityType.CALL);
+
+        var namedResponse = await QueryAsync(client, "¿Cuándo fue la última llamada con Fictional Acme?", csrf);
+        Assert.Equal(HttpStatusCode.OK, namedResponse.StatusCode);
+        var named = (await namedResponse.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal("CUSTOMER_LAST_CALL", named.Intent);
+        Assert.Equal("Older call with Acme", Assert.Single(named.Items).Title);
+
+        var response = await QueryAsync(client, "¿Cuándo fue la última llamada?", csrf,
+            conversationContext: ToApplicationContext(named.ConversationContext!));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = (await response.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal("ANSWER", result.Status);
+        Assert.Equal("RECENT_CALLS", result.Intent);
+        Assert.Equal("Latest completed call", Assert.Single(result.Items).Title);
+    }
+
+    [Theory]
+    [InlineData("When was the last call?")]
+    [InlineData("¿Cuándo fue la última llamada?")]
+    public async Task Latest_call_example_handles_empty_history_without_the_model(string question)
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory(new ThrowingInterpreter());
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+
+        var response = await QueryAsync(client, question, await GetCsrfAsync(client));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = (await response.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal("ANSWER", result.Status);
+        Assert.Equal("RECENT_CALLS", result.Intent);
+        Assert.Equal(0, result.Total);
+        Assert.Empty(result.Items);
     }
 
     [Fact]
@@ -267,22 +321,42 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
 
         await SeedCustomerAsync(factory, userId, "Ambiguous Acme");
         await SeedCustomerAsync(factory, userId, "Ambiguous Acme");
-        var ambiguousResponse = await QueryAsync(client, "When was the last visit to Ambiguous Acme?", csrf);
+        var ambiguousResponse = await QueryAsync(client, "When was the last visit to Ambiguous Acme?", csrf,
+            conversationContext: ToApplicationContext(gapResult.ConversationContext!));
         Assert.Equal(HttpStatusCode.OK, ambiguousResponse.StatusCode);
         var ambiguousResult = (await ambiguousResponse.Content.ReadFromJsonAsync<QueryResponse>())!;
         Assert.Equal("CLARIFICATION", ambiguousResult.Status);
         Assert.Equal("AMBIGUOUS_CUSTOMER", ambiguousResult.ClarificationCode);
         Assert.Equal(2, ambiguousResult.Items.Length);
         Assert.All(ambiguousResult.Items, item => Assert.Equal("CUSTOMER", item.RecordType));
-        Assert.Equal(2, ambiguousResult.ConversationContext!.CustomerReferences.Length);
+        Assert.Equal("CUSTOMER_ACTIVITY_GAPS", ambiguousResult.ConversationContext!.Intent);
+        Assert.Equal(2, ambiguousResult.ConversationContext.PendingCustomerSelection!.CustomerReferences.Length);
+
+        var capability = await QueryAsync(client, "What can I ask?", csrf,
+            conversationContext: ToApplicationContext(ambiguousResult.ConversationContext));
+        var preserved = (await capability.Content.ReadFromJsonAsync<QueryResponse>())!.ConversationContext!;
+        Assert.Equal("CUSTOMER_ACTIVITY_GAPS", preserved.Intent);
+        Assert.NotNull(preserved.PendingCustomerSelection);
 
         var selectedResponse = await QueryAsync(client,
             "Use customer number 1 from the candidates to answer my previous question.", csrf, "UTC",
-            ToApplicationContext(ambiguousResult.ConversationContext));
+            ToApplicationContext(preserved));
         Assert.Equal(HttpStatusCode.OK, selectedResponse.StatusCode);
         var selectedResult = (await selectedResponse.Content.ReadFromJsonAsync<QueryResponse>())!;
         Assert.Equal("ANSWER", selectedResult.Status);
         Assert.Equal("CUSTOMER_LAST_VISIT", selectedResult.Intent);
+        Assert.Empty(selectedResult.Items);
+        var selectedContext = selectedResult.ConversationContext!;
+        Assert.Equal(ambiguousResult.Items[0].RecordId, selectedContext.CustomerFilterId);
+        Assert.Null(selectedContext.PendingCustomerSelection);
+        Assert.Equal(2, selectedContext.RecentExchanges!.Length);
+
+        var callResponse = await QueryAsync(client, "And the last call?", csrf,
+            conversationContext: ToApplicationContext(selectedContext));
+        var call = (await callResponse.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal("ANSWER", call.Status);
+        Assert.Equal("CUSTOMER_LAST_CALL", call.Intent);
+        Assert.Equal(selectedContext.CustomerFilterId, call.ConversationContext!.CustomerFilterId);
 
         await SeedCustomerAsync(factory, userId, "Cliente Demo Este 02, S.L.");
         await SeedCustomerAsync(factory, userId, "Cliente Demo Ebro 05, S.L.");
@@ -482,6 +556,22 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
         Assert.Equal(acmeId, acmeResult.ConversationContext!.CustomerFilterId);
         Assert.True(acmeResult.ConversationContext.OverdueOnly);
 
+        var missing = await QueryAsync(client, "And those for Unlisted Fictional Company?", csrf, "UTC",
+            ToApplicationContext(acmeResult.ConversationContext));
+        var missingResult = (await missing.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal("CLARIFICATION", missingResult.Status);
+        Assert.Empty(missingResult.Items);
+        Assert.Equal(acmeId, missingResult.ConversationContext!.CustomerFilterId);
+        Assert.Null(missingResult.ConversationContext.PendingCustomerSelection);
+
+        var independent = await QueryAsync(client, "What commitments do I have next month?", csrf, "UTC",
+            ToApplicationContext(missingResult.ConversationContext));
+        var independentResult = (await independent.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal("Beta next-month task", Assert.Single(independentResult.Items).Title);
+        Assert.Equal("PERSONAL", independentResult.Scope);
+        Assert.Null(independentResult.ConversationContext!.CustomerFilterId);
+        Assert.False(independentResult.ConversationContext.OverdueOnly);
+        Assert.Equal(5, independentResult.ConversationContext.RecentExchanges!.Length);
     }
 
     [Fact]
@@ -504,6 +594,183 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
         Assert.Equal(customerId, result.ConversationContext!.CustomerFilterId);
         Assert.True(result.ConversationContext.OverdueOnly);
         Assert.Equal(new DateOnly(2026, 11, 1), result.ConversationContext.FromDate);
+    }
+
+    [Theory]
+    [InlineData(300, false)]
+    [InlineData(301, false)]
+    [InlineData(320, true)]
+    public async Task Commitment_query_bounds_the_title_without_changing_the_description_or_search(int descriptionLength, bool splitsSurrogatePair)
+    {
+        const string searchTerm = "glasses";
+        var leadingText = splitsSurrogatePair ? new string('a', 299) + "\U0001F600" : string.Empty;
+        var description = leadingText + new string('b', descriptionLength - leadingText.Length - searchTerm.Length - 1)
+            + " " + searchTerm;
+        var now = new DateTimeOffset(2026, 11, 27, 12, 0, 0, TimeSpan.Zero);
+        var interpretation = new SelectionInterpreter(question => new AssistantQueryInterpretation(
+            AssistantQueryIntent.PENDING_COMMITMENTS, AssistantQueryScope.PERSONAL,
+            TitleSearch: question.Contains(searchTerm, StringComparison.Ordinal) ? searchTerm : null));
+        await postgres.ResetAsync();
+        using var factory = CreateFactory(interpretation, new FixedTimeProvider(now));
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var user = await GetUserIdAsync(client);
+        var customer = await SeedCustomerAsync(factory, user, "Fictional customer");
+        var csrf = await GetCsrfAsync(client);
+        using var create = new HttpRequestMessage(HttpMethod.Post, "/api/v1/commitments")
+        {
+            Content = JsonContent.Create(new { description, category = "TASK", assignedUserId = user, customerId = customer })
+        };
+        create.Headers.Add("X-CSRF-TOKEN", csrf);
+        create.Headers.Add("Idempotency-Key", "assistant-title-length-test");
+        using var created = await client.SendAsync(create);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var commitment = (await created.Content.ReadFromJsonAsync<CommitmentDescription>())!;
+
+        using var response = await QueryAsync(client, "Show my open commitments", csrf);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var answer = (await response.Content.ReadFromJsonAsync<QueryResponse>())!;
+        var item = Assert.Single(answer.Items);
+        var expectedLength = splitsSurrogatePair ? 299 : 300;
+        Assert.Equal(description[..expectedLength], item.Title);
+        Assert.Equal("COMMITMENT", item.RecordType);
+        Assert.Equal(commitment.Id, item.RecordId);
+        Assert.Equal(customer, item.CustomerId);
+        Assert.Equal("/commitments", item.Href);
+
+        using var detail = await client.GetAsync($"/api/v1/commitments/{item.RecordId:D}");
+        Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
+        Assert.Equal(description, (await detail.Content.ReadFromJsonAsync<CommitmentDescription>())!.Description);
+
+        using var searched = await QueryAsync(client, $"Show commitments about {searchTerm}", csrf);
+        Assert.Equal(HttpStatusCode.OK, searched.StatusCode);
+        var searchAnswer = (await searched.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal(commitment.Id, Assert.Single(searchAnswer.Items).RecordId);
+    }
+
+    [Fact]
+    public async Task V8_open_period_ordering_grounded_subject_and_selective_continuity_work_in_postgresql()
+    {
+        await postgres.ResetAsync();
+        var now = DateTimeOffset.Parse("2026-11-25T12:00:00Z");
+        using var factory = CreateFactory(new SelectionInterpreter(question =>
+        {
+            var completed = new AssistantQueryInterpretation(AssistantQueryIntent.RECENT_VISITS, AssistantQueryScope.PERSONAL);
+            return question switch
+            {
+                "Current month" => completed with
+                {
+                    Temporal = new(AssistantQueryTemporalKind.CALENDAR_PERIOD,
+                    AssistantQueryTemporalDirection.CURRENT, AssistantQueryTemporalUnit.MONTH)
+                },
+                "First on record" => completed with
+                {
+                    Temporal = new(AssistantQueryTemporalKind.CLEAR),
+                    ResultLimit = 1,
+                    SortOrder = AssistantQuerySortOrder.ASC,
+                    Continuity = AssistantQueryContinuity.REFINEMENT
+                },
+                "GLASSES quote" => completed with { TitleSearch = "GLASSES   quote", Continuity = AssistantQueryContinuity.REFINEMENT },
+                "Literal %" => completed with { TitleSearch = "%", Continuity = AssistantQueryContinuity.REFINEMENT },
+                "Remove subject" => completed with
+                {
+                    TitleSearch = "",
+                    ResultLimit = 100,
+                    SortOrder = AssistantQuerySortOrder.DESC,
+                    Continuity = AssistantQueryContinuity.REFINEMENT
+                },
+                "Unrelated wording" => completed with { TitleSearch = "invented" },
+                _ => new(AssistantQueryIntent.UPCOMING_ACTIVITIES, AssistantQueryScope.PERSONAL,
+                    ActivityType: AssistantQueryActivityType.CALL, Temporal: new(AssistantQueryTemporalKind.CLEAR),
+                    ResultLimit: 1, SortOrder: AssistantQuerySortOrder.ASC)
+            };
+        }), new FixedTimeProvider(now));
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var user = await GetUserIdAsync(client);
+        var other = await CreateMemberAsync(factory, "v8-other@example.test");
+        var customer = await SeedCustomerAsync(factory, user, "Fictional V8 Customer");
+        await SeedActivityAsync(factory, customer, user, user, "Old quote for glossed glasses", now.UtcDateTime.AddYears(-2), now.UtcDateTime);
+        await SeedActivityAsync(factory, customer, user, user, "A Recent 20% visit", now.UtcDateTime.AddDays(-2), now.UtcDateTime);
+        await SeedActivityAsync(factory, customer, other, user, "Other user's glasses quote", now.UtcDateTime.AddDays(-3), now.UtcDateTime);
+        await SeedActivityAsync(factory, customer, user, user, "First future call", now.UtcDateTime.AddDays(60), now.UtcDateTime, ActivityStatus.PLANNED, ActivityType.CALL);
+        await SeedActivityAsync(factory, customer, user, user, "Second future call", now.UtcDateTime.AddDays(80), now.UtcDateTime, ActivityStatus.PLANNED, ActivityType.CALL);
+        var csrf = await GetCsrfAsync(client);
+
+        async Task<QueryResponse> Ask(string question, ConversationContextResponse? context = null)
+        {
+            using var response = await QueryAsync(client, question, csrf, "UTC", context is null ? null : ToApplicationContext(context));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return (await response.Content.ReadFromJsonAsync<QueryResponse>())!;
+        }
+
+        var month = await Ask("Current month");
+        Assert.Single(month.Items);
+        var first = await Ask("First on record", month.ConversationContext);
+        Assert.Equal("Old quote for glossed glasses", Assert.Single(first.Items).Title);
+        Assert.Equal(2, first.Total);
+        Assert.True(first.HasMore);
+        Assert.True(first.ConversationContext!.UnrestrictedPeriod);
+        Assert.Null(first.AppliedPeriod);
+
+        var title = await Ask("GLASSES quote", first.ConversationContext);
+        Assert.Equal("GLASSES quote", title.ConversationContext!.TitleSearch);
+        Assert.Equal(1, title.Total);
+        Assert.Equal("Old quote for glossed glasses", Assert.Single(title.Items).Title);
+        var literal = await Ask("Literal %", title.ConversationContext);
+        Assert.Equal("A Recent 20% visit", Assert.Single(literal.Items).Title);
+        var cleared = await Ask("Remove subject", literal.ConversationContext);
+        Assert.Equal(25, cleared.ConversationContext!.ResultLimit);
+        Assert.Null(cleared.ConversationContext.TitleSearch);
+        Assert.Equal("A Recent 20% visit", cleared.Items[0].Title);
+        var invalid = await Ask("Unrelated wording", cleared.ConversationContext);
+        Assert.Equal("INVALID_INTENT_RESPONSE", invalid.ClarificationCode);
+        Assert.True(invalid.ConversationContext!.UnrestrictedPeriod);
+
+        var upcoming = await Ask("Next call", month.ConversationContext);
+        Assert.Equal("First future call", Assert.Single(upcoming.Items).Title);
+        Assert.Equal(2, upcoming.Total);
+        Assert.Null(upcoming.ConversationContext!.TitleSearch);
+    }
+
+    [Fact]
+    public async Task V8_commitment_subject_customer_and_overdue_filters_and_typed_inactivity_are_independent()
+    {
+        await postgres.ResetAsync();
+        var now = DateTimeOffset.Parse("2026-11-25T12:00:00Z");
+        var interpretation = new SelectionInterpreter(question => question == "Show overdue glasses for North"
+            ? new(AssistantQueryIntent.PENDING_COMMITMENTS, AssistantQueryScope.PERSONAL, CustomerName: "North", OverdueOnly: true,
+                CustomerFilterAction: AssistantQueryCustomerFilterAction.SET_NAME, TitleSearch: "glasses", ResultLimit: 1)
+            : new(AssistantQueryIntent.CUSTOMER_ACTIVITY_GAPS, AssistantQueryScope.TEAM,
+                ActivityType: question == "Visit gaps" ? AssistantQueryActivityType.VISIT : null));
+        using var factory = CreateFactory(interpretation, new FixedTimeProvider(now));
+        using var client = factory.CreateClient();
+        await BootstrapAsync(client);
+        var user = await GetUserIdAsync(client);
+        var north = await SeedCustomerAsync(factory, user, "North");
+        var south = await SeedCustomerAsync(factory, user, "South");
+        var central = await SeedCustomerAsync(factory, user, "Central");
+        await SeedActivityAsync(factory, north, user, user, "Recent call", now.UtcDateTime.AddDays(-2), now.UtcDateTime, type: ActivityType.CALL);
+        await SeedActivityAsync(factory, south, user, user, "Recent visit", now.UtcDateTime.AddDays(-2), now.UtcDateTime);
+        await SeedCommitmentAsync(factory, user, "Send quotation for safety glasses", new(2026, 11, 24), now.UtcDateTime, north);
+        await SeedCommitmentAsync(factory, user, "Future glasses", new(2026, 12, 1), now.UtcDateTime, north);
+        await SeedCommitmentAsync(factory, user, "Wrong customer glasses", new(2026, 11, 24), now.UtcDateTime, south);
+        await SeedCommitmentAsync(factory, user, "Different subject", new(2026, 11, 24), now.UtcDateTime, north);
+        var csrf = await GetCsrfAsync(client);
+
+        using var commitmentResponse = await QueryAsync(client, "Show overdue glasses for North", csrf, "UTC");
+        var commitments = (await commitmentResponse.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal("Send quotation for safety glasses", Assert.Single(commitments.Items).Title);
+        Assert.Equal(1, commitments.Total);
+
+        using var visitResponse = await QueryAsync(client, "Visit gaps", csrf, "UTC", ToApplicationContext(commitments.ConversationContext!));
+        var visits = (await visitResponse.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal(new[] { central, north }, visits.Items.Select(item => item.RecordId));
+        Assert.Equal(90, visits.AppliedPeriod!.Amount);
+
+        using var generalResponse = await QueryAsync(client, "Any activity gaps", csrf, "UTC");
+        var general = (await generalResponse.Content.ReadFromJsonAsync<QueryResponse>())!;
+        Assert.Equal(central, Assert.Single(general.Items).RecordId);
     }
 
     [Fact]
@@ -765,7 +1032,13 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
         Enum.Parse<AssistantQueryRangeKind>(response.RangeKind),
         response.RangeDirection is null ? null : Enum.Parse<AssistantQueryTemporalDirection>(response.RangeDirection),
         response.RangeUnit is null ? null : Enum.Parse<AssistantQueryTemporalUnit>(response.RangeUnit),
-        response.RangeAmount);
+        response.RangeAmount,
+        response.RecentExchanges?.Select(exchange => new AssistantQueryExchangeSummary(
+            Enum.Parse<AssistantQueryIntent>(exchange.Intent), Enum.Parse<AssistantQueryScope>(exchange.Scope),
+            exchange.Total, exchange.HasMore, exchange.OverdueOnly)).ToArray(),
+        response.PendingCustomerSelection is { } pending ? ToApplicationContext(pending) : null,
+        response.UnrestrictedPeriod, response.TitleSearch, response.ResultLimit,
+        response.SortOrder is null ? null : Enum.Parse<AssistantQuerySortOrder>(response.SortOrder));
 
     private static async Task<Guid> SeedCustomerAsync(WebApplicationFactory<Program> factory, Guid userId, string legalName)
     {
@@ -873,6 +1146,9 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
                 ? new AssistantQueryInterpretation(AssistantQueryIntent.CUSTOMER_ACTIVITY_GAPS, AssistantQueryScope.TEAM, 90)
                 : queryText.Contains("Demo Este", StringComparison.OrdinalIgnoreCase)
                     ? new AssistantQueryInterpretation(AssistantQueryIntent.CUSTOMER_LAST_CALL, AssistantQueryScope.TEAM, CustomerName: "Demo Este 02, S.L.")
+                    : queryText == "And the last call?"
+                        ? new AssistantQueryInterpretation(AssistantQueryIntent.CUSTOMER_LAST_CALL, AssistantQueryScope.TEAM,
+                            Continuity: AssistantQueryContinuity.REFINEMENT, ScopeAction: AssistantQueryScopeAction.PRESERVE)
                     : queryText.Contains("number 1", StringComparison.OrdinalIgnoreCase)
                         ? new AssistantQueryInterpretation(AssistantQueryIntent.CUSTOMER_LAST_VISIT, AssistantQueryScope.TEAM,
                             CustomerReferenceOrdinal: 1, Continuity: AssistantQueryContinuity.REFINEMENT,
@@ -923,8 +1199,14 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
             return Task.FromResult(interpretation);
         }
     }
+    private sealed class SelectionInterpreter(Func<string, AssistantQueryInterpretation> interpret) : IAssistantQueryIntentInterpreter
+    {
+        public Task<AssistantQueryInterpretation> InterpretAsync(string queryText, CancellationToken cancellationToken) =>
+            Task.FromResult(interpret(queryText));
+    }
 
     private sealed record AuthenticatedUser(Guid Id);
+    private sealed record CommitmentDescription(Guid Id, string Description);
     private sealed record CsrfToken(string Token);
     private sealed record CredentialSecret(string Secret);
     private sealed record QueryResponse(string Status, string Intent, string? Scope, string AnswerText, DateTime AsOfUtc,
@@ -935,7 +1217,10 @@ public sealed class AssistantQueryIntegrationTests(IdentityPostgresFixture postg
     private sealed record ConversationContextResponse(string Intent, string Scope, DateOnly? FromDate, DateOnly? ToDate,
         string? ActivityType, CustomerReferenceResponse[] CustomerReferences, bool OverdueOnly = false,
         Guid? CustomerFilterId = null, string RangeKind = "NONE", string? RangeDirection = null,
-        string? RangeUnit = null, int? RangeAmount = null);
+        string? RangeUnit = null, int? RangeAmount = null, ExchangeSummaryResponse[]? RecentExchanges = null,
+        ConversationContextResponse? PendingCustomerSelection = null, bool UnrestrictedPeriod = false,
+        string? TitleSearch = null, int? ResultLimit = null, string? SortOrder = null);
+    private sealed record ExchangeSummaryResponse(string Intent, string Scope, int Total, bool HasMore, bool OverdueOnly);
     private sealed record CustomerReferenceResponse(int Ordinal, Guid CustomerId);
     private sealed record AppliedPeriodResponse(string Kind, string? Direction, string? Unit, int? Amount,
         DateOnly? FromDate, DateOnly? ToDate);

@@ -324,13 +324,13 @@ public static class PrivateNoteEndpoints
             await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status403Forbidden, "Forbidden", "forbidden");
             return null;
         }
-        var identity = await authentication.GetActiveIdentityAsync(context.User, cancellationToken);
-        if (identity is null)
+        var userId = await authentication.GetActiveUserIdAsync(context.User, cancellationToken);
+        if (userId is null)
         {
             await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
             return null;
         }
-        return identity.User.Id;
+        return userId;
     }
 
     private static bool TryParseListQuery(HttpContext context, out PrivateNoteListQuery query, out Dictionary<string, string[]> errors)

@@ -1,3 +1,4 @@
+using Dictatia.Api.Identity.Infrastructure;
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using Dictatia.Api.Identity.Application;

@@ -5182,7 +5182,7 @@ components:
           enum: [ANSWER, CLARIFICATION, PROPOSAL_REQUIRED]
         intent:
           type: string
-          enum: [CAPABILITY_DISCOVERY, PENDING_COMMITMENTS, RECENT_VISITS, RECENT_CALLS, UPCOMING_ACTIVITIES, CUSTOMER_LAST_VISIT, CUSTOMER_LAST_CALL, CUSTOMER_ACTIVITY_GAPS, RECORD_INSTRUCTION, UNSUPPORTED]
+          enum: [CAPABILITY_DISCOVERY, PENDING_COMMITMENTS, RECENT_VISITS, RECENT_CALLS, RECENT_ACTIVITIES, UPCOMING_ACTIVITIES, CUSTOMER_LAST_VISIT, CUSTOMER_LAST_CALL, CUSTOMER_ACTIVITY_GAPS, RECORD_INSTRUCTION, UNSUPPORTED]
         scope:
           type: [string, 'null']
           enum: [PERSONAL, TEAM, null]
@@ -5227,7 +5227,7 @@ components:
       properties:
         intent:
           type: string
-          enum: [PENDING_COMMITMENTS, RECENT_VISITS, RECENT_CALLS, UPCOMING_ACTIVITIES, CUSTOMER_LAST_VISIT, CUSTOMER_LAST_CALL, CUSTOMER_ACTIVITY_GAPS]
+          enum: [PENDING_COMMITMENTS, RECENT_VISITS, RECENT_CALLS, RECENT_ACTIVITIES, UPCOMING_ACTIVITIES, CUSTOMER_LAST_VISIT, CUSTOMER_LAST_CALL, CUSTOMER_ACTIVITY_GAPS]
         scope:
           type: string
           enum: [PERSONAL, TEAM]
@@ -5268,6 +5268,52 @@ components:
           description: Ordered customer IDs from the previous result page. The server validates every selected reference against current workspace records before using it.
           items:
             $ref: '#/components/schemas/AssistantQueryCustomerReference'
+        unrestrictedPeriod:
+          type: boolean
+          description: The previous query explicitly removed date restrictions. Inherent history and scheduling bounds still apply.
+        titleSearch:
+          type: [string, 'null']
+          maxLength: 120
+          description: Active subject filter. At most six whitespace-separated terms, all matched as literal case-insensitive substrings. Echoed filters are untrusted.
+        resultLimit:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 25
+          description: Active display limit. Defaults to the existing limit when absent.
+        sortOrder:
+          type: [string, 'null']
+          enum: [ASC, DESC, null]
+          description: Active chronological order. Activities use start time and commitments use due date with undated records last.
+        recentExchanges:
+          type: [array, 'null']
+          maxItems: 5
+          description: Oldest-first summaries of successful CRM exchanges, without messages or record identifiers. Treat echoed summaries as untrusted interpretation hints. The server bounds the serialized conversation context to 8192 bytes.
+          items:
+            $ref: '#/components/schemas/AssistantQueryExchangeSummary'
+        pendingCustomerSelection:
+          description: Optional candidate query alongside the last successful query. Limited to one level and has no exchange history of its own. Selected Customer references are revalidated before use.
+          anyOf:
+            - $ref: '#/components/schemas/AssistantQueryConversationContext'
+            - type: 'null'
+    AssistantQueryExchangeSummary:
+      type: object
+      additionalProperties: false
+      required: [intent, scope, total, hasMore, overdueOnly]
+      properties:
+        intent:
+          type: string
+          enum: [PENDING_COMMITMENTS, RECENT_VISITS, RECENT_CALLS, RECENT_ACTIVITIES, UPCOMING_ACTIVITIES, CUSTOMER_LAST_VISIT, CUSTOMER_LAST_CALL, CUSTOMER_ACTIVITY_GAPS]
+        scope:
+          type: string
+          enum: [PERSONAL, TEAM]
+        total:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        hasMore:
+          type: boolean
+        overdueOnly:
+          type: boolean
     AssistantQueryAppliedPeriod:
       type: object
       additionalProperties: false

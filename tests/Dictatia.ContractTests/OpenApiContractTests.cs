@@ -1022,6 +1022,19 @@ public sealed class OpenApiContractTests
         var customerReferences = Mapping(contextProperties, "customerReferences");
         Assert.Equal("10", Scalar(customerReferences, "maxItems"));
         Assert.Equal("#/components/schemas/AssistantQueryCustomerReference", Scalar(Mapping(customerReferences, "items"), "$ref"));
+        var recentExchanges = Mapping(contextProperties, "recentExchanges");
+        Assert.Equal("5", Scalar(recentExchanges, "maxItems"));
+        Assert.Equal("#/components/schemas/AssistantQueryExchangeSummary", Scalar(Mapping(recentExchanges, "items"), "$ref"));
+        var requiredContextFields = Sequence(semanticContextSchema, "required").Children.Select(node => node.ToString());
+        Assert.DoesNotContain("recentExchanges", requiredContextFields);
+        foreach (var field in new[] { "unrestrictedPeriod", "titleSearch", "resultLimit", "sortOrder" })
+        {
+            Assert.Contains(contextProperties.Children.Keys, key => key.ToString() == field);
+            Assert.DoesNotContain(field, requiredContextFields);
+        }
+        Assert.Equal("120", Scalar(Mapping(contextProperties, "titleSearch"), "maxLength"));
+        Assert.Equal("25", Scalar(Mapping(contextProperties, "resultLimit"), "maximum"));
+        Assert.DoesNotContain("pendingCustomerSelection", requiredContextFields);
         var response = Mapping(schemas, "AssistantQueryResponse");
         Assert.Equal(2, Sequence(Mapping(Mapping(response, "properties"), "conversationContext"), "oneOf").Children.Count);
         Assert.Equal(2, Sequence(Mapping(Mapping(response, "properties"), "appliedPeriod"), "oneOf").Children.Count);

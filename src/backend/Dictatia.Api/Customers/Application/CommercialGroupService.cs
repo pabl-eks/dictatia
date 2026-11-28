@@ -1,3 +1,4 @@
+using Dictatia.Api.Shared.Application;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dictatia.Api.Customers.Domain;
@@ -101,7 +102,7 @@ public sealed class CommercialGroupService(DictatiaDbContext db)
         }
     }
 
-    internal Task<CommercialGroupCreateResult> CreateForDemoDataInTransactionAsync(
+    internal Task<Guid?> CreateForDemoDataInTransactionAsync(
         string? name, string? description, Guid administratorUserId, DateTime nowUtc,
         CancellationToken cancellationToken)
     {
@@ -109,17 +110,17 @@ public sealed class CommercialGroupService(DictatiaDbContext db)
         if (db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("Demo CommercialGroup creation requires the seed transaction.");
         if (administratorUserId == Guid.Empty)
-            return Task.FromResult(CommercialGroupCreateResult.Conflict("commercial_group_reference_not_found"));
+            return Task.FromResult<Guid?>(null);
 
         var errors = Validate(name, description, out var normalizedName, out var normalizedDescription);
-        if (errors.Count > 0) return Task.FromResult(CommercialGroupCreateResult.Validation(errors));
+        if (errors.Count > 0) return Task.FromResult<Guid?>(null);
         var normalizedComparison = CommercialGroupNameNormalization.NormalizeComparison(normalizedName);
         if (db.CommercialGroups.Local.Any(group => group.NormalizedName == normalizedComparison))
-            return Task.FromResult(CommercialGroupCreateResult.Conflict("commercial_group_name_conflict"));
+            return Task.FromResult<Guid?>(null);
 
         var group = new CommercialGroup(normalizedName, normalizedDescription, nowUtc, administratorUserId, null);
         db.CommercialGroups.Add(group);
-        return Task.FromResult(CommercialGroupCreateResult.Created(group, replayed: false));
+        return Task.FromResult<Guid?>(group.Id);
     }
 
     public async Task<CommercialGroupListResult> ListAsync(CommercialGroupListQuery request, CancellationToken cancellationToken)

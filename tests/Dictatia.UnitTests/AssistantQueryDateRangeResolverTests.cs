@@ -148,6 +148,24 @@ public sealed class AssistantQueryDateRangeResolverTests
         Assert.Equal(new DateOnly(2026, 11, 25), shrink.Range.ToInclusive);
     }
 
+    [Theory]
+    [InlineData(AssistantQueryTemporalOperation.EXPAND, 8, "2027-01-17")]
+    [InlineData(AssistantQueryTemporalOperation.EXPAND_BY, 8, "2027-01-24")]
+    [InlineData(AssistantQueryTemporalOperation.SET_END, 8, "2027-01-20")]
+    public void Modification_of_a_current_week_preserves_the_anchor_and_distinguishes_end_semantics(
+        AssistantQueryTemporalOperation operation, int weeks, string end)
+    {
+        var previous = new AssistantQueryConversationContext(AssistantQueryIntent.PENDING_COMMITMENTS,
+            AssistantQueryScope.PERSONAL, new DateOnly(2026, 11, 23), new DateOnly(2026, 11, 29), null, [],
+            RangeKind: AssistantQueryRangeKind.CALENDAR_PERIOD, RangeDirection: AssistantQueryTemporalDirection.CURRENT);
+        var result = AssistantQueryDateRangeResolver.Resolve(new AssistantQueryTemporalIntent(
+            AssistantQueryTemporalKind.MODIFY_PREVIOUS, Unit: AssistantQueryTemporalUnit.WEEK,
+            Amount: weeks, Operation: operation), previous, TimeZoneInfo.Utc, NowUtc);
+
+        Assert.Equal(previous.FromDate, result.Range!.FromInclusive);
+        Assert.Equal(DateOnly.ParseExact(end, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), result.Range.ToInclusive);
+    }
+
     private static AssistantQueryDateRangeResolution Resolve(string query, string timeZoneId, DateTime nowUtc) =>
         AssistantQueryDateRangeResolver.Resolve(query, TimeZoneInfo.FindSystemTimeZoneById(timeZoneId), nowUtc);
 }

@@ -204,9 +204,9 @@ public static class AiProposalEndpoints
     private static async Task<Guid?> AuthorizeAsync(HttpContext context, AuthenticationService authentication, CancellationToken cancellationToken)
     {
         if (context.User.IsIntegrationPrincipal()) { await Problem(context, StatusCodes.Status403Forbidden, "Forbidden", "forbidden"); return null; }
-        var identity = await authentication.GetActiveIdentityAsync(context.User, cancellationToken);
-        if (identity is null) { await Problem(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized"); return null; }
-        return identity.User.Id;
+        var userId = await authentication.GetActiveUserIdAsync(context.User, cancellationToken);
+        if (userId is null) { await Problem(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized"); return null; }
+        return userId;
     }
 
     private static async Task<bool> ValidateCsrfAsync(HttpContext context, IAntiforgery antiforgery)

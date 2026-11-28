@@ -407,12 +407,12 @@ public static class AssistantQueryEndpoints
             }
             return new AssistantQueryActor(null, true, permissions);
         }
-        if (await authentication.GetActiveIdentityAsync(context.User, cancellationToken) is not { } identity)
+        if (await authentication.GetActiveUserIdAsync(context.User, cancellationToken) is not { } userId)
         {
             await ProblemDetailsResponse.WriteAsync(context, 401, "Unauthorized", "unauthorized");
             return null;
         }
-        return new AssistantQueryActor(identity.User.Id, false, new HashSet<string>(StringComparer.Ordinal));
+        return new AssistantQueryActor(userId, false, new HashSet<string>(StringComparer.Ordinal));
     }
 
     private static async Task<bool> TryConsumeRateLimitAsync(HttpContext context, AuthRateLimiter limiter, AssistantQueryActor actor, ILogger logger)
@@ -474,12 +474,12 @@ public static class AssistantQueryEndpoints
 public sealed record AssistantQueryRequest([property: Required, StringLength(2_000, MinimumLength = 1)] string? QueryText, [property: StringLength(64, MinimumLength = 1)] string? TimeZoneId, AssistantQueryConversationContext? ConversationContext);
 public sealed record AssistantQueryVoiceRequest([property: Required] Microsoft.AspNetCore.Http.IFormFile Audio, [property: StringLength(64, MinimumLength = 1)] string? TimeZoneId, AssistantQueryConversationContext? ConversationContext);
 public enum AssistantQueryResponseStatus { ANSWER, CLARIFICATION, PROPOSAL_REQUIRED }
-public enum AssistantQueryResponseIntent { CAPABILITY_DISCOVERY, PENDING_COMMITMENTS, RECENT_VISITS, RECENT_CALLS, UPCOMING_ACTIVITIES, CUSTOMER_LAST_VISIT, CUSTOMER_LAST_CALL, CUSTOMER_ACTIVITY_GAPS, RECORD_INSTRUCTION, UNSUPPORTED }
+public enum AssistantQueryResponseIntent { CAPABILITY_DISCOVERY, PENDING_COMMITMENTS, RECENT_VISITS, RECENT_CALLS, RECENT_ACTIVITIES, UPCOMING_ACTIVITIES, CUSTOMER_LAST_VISIT, CUSTOMER_LAST_CALL, CUSTOMER_ACTIVITY_GAPS, RECORD_INSTRUCTION, UNSUPPORTED }
 public enum AssistantQueryRecordType { COMMITMENT, ACTIVITY, CUSTOMER }
 public enum AssistantQueryClarificationCode { AMBIGUOUS_INTENT, AMBIGUOUS_CUSTOMER, TEMPORAL_REFERENCE_UNRESOLVED, UNSUPPORTED_INTENT, RECORD_REVIEW_REQUIRED, INVALID_INTENT_RESPONSE }
 public sealed record AssistantQueryResponse(AssistantQueryResponseStatus Status, AssistantQueryResponseIntent Intent,
     AssistantQueryScope? Scope, [property: Required, StringLength(1_000, MinimumLength = 1)] string AnswerText, DateTime AsOfUtc, IReadOnlyList<AssistantQueryItemResponse> Items,
     int Total, bool HasMore, AssistantQueryClarificationCode? ClarificationCode, [property: StringLength(2_000)] string? TranscribedQueryText, AssistantQueryConversationContext? ConversationContext,
     AssistantQueryAppliedPeriod? AppliedPeriod);
-public sealed record AssistantQueryItemResponse(AssistantQueryRecordType RecordType, Guid RecordId, [property: Required, StringLength(300, MinimumLength = 1)] string Title,
+public sealed record AssistantQueryItemResponse(AssistantQueryRecordType RecordType, Guid RecordId, [property: Required, StringLength(AssistantQueryLimits.MaximumItemTitleLength, MinimumLength = 1)] string Title,
     [property: StringLength(500)] string? Detail, DateOnly? DueDate, DateTime? StartsAtUtc, [property: StringLength(32)] string? Status, [property: Required, StringLength(200, MinimumLength = 1)] string Href, Guid? CustomerId);

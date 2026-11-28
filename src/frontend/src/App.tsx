@@ -1,13 +1,15 @@
 import { Fragment, FormEvent, KeyboardEvent, ReactNode, Suspense, lazy, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { NavigationIcon, type NavigationIconName } from './icons'
 import { ActivityTimelinePage } from './Activities'
+import type { CalendarViewState } from './Calendar/CalendarPage'
 import { activityCreationPath, activityDetailPath, parseActivityRoute } from './activityNavigation'
 import { resolveMapTileConfiguration } from './mapTileConfiguration'
 import { AddressAutocomplete, type AddressSuggestion } from './AddressAutocomplete'
 import { CommitmentsWorkspace } from './CommitmentsWorkspace'
 import { HomeDashboard } from './HomeDashboard'
 import { AssistantQueryPanel } from './AssistantQueryPanel'
-import { AssistantQuerySessionProvider } from './AssistantQuerySession'
+import { AssistantQuerySessionProvider, useAssistantQuerySession } from './AssistantQuerySession'
+import { isFromAssistant, useSelectedRecordFocus } from './assistantNavigation'
 import { PrivateNotesPage } from './PrivateNotes'
 import { LoginExperience } from './LoginExperience'
 import { ConfirmationDialog, type ConfirmationDialogConfig } from './ConfirmationDialog'
@@ -183,6 +185,8 @@ function DictatiaApplication() {
   const [demoDataError, setDemoDataError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
+  const [workspaceError, updateWorkspaceError] = useState<string | null>(null)
+  const [workspaceMessage, updateWorkspaceMessage] = useState<string | null>(null)
   const [emailSendingMessage, setEmailSendingMessage] = useState<string | null>(null)
   const [locationPath, setLocationPath] = useState(() => window.location.pathname + window.location.search)
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false)
@@ -220,6 +224,15 @@ function DictatiaApplication() {
   const pendingNavigationRef = useRef<{ path: string; replace: boolean; returnFocus: HTMLElement | null } | null>(null)
   const previousNotificationContext = useRef<string | null>(null)
   const sessionCacheContext = useRef<string | null>(null)
+  const workspaceGeneration = useRef(0)
+  const emailActionGeneration = useRef(0)
+  const calendarCreationOrigin = useRef<{ path: string; view: CalendarViewState } | null>(null)
+  const calendarReturnView = useRef<CalendarViewState | undefined>(undefined)
+  const workspaceEpoch = workspaceGeneration.current
+  const isCurrentWorkspace = () => workspaceGeneration.current === workspaceEpoch && sessionCacheContext.current !== null
+  const setWorkspaceError = (value: string | null) => { if (isCurrentWorkspace()) updateWorkspaceError(value) }
+  const setWorkspaceMessage = (value: string | null) => { if (isCurrentWorkspace()) updateWorkspaceMessage(value) }
+
 
   locationPathRef.current = locationPath
   addressEditingRef.current = addressEditing
@@ -254,18 +267,68 @@ function DictatiaApplication() {
 
   useEffect(() => {
     if (notificationContext !== null && previousNotificationContext.current !== null && previousNotificationContext.current !== notificationContext) {
-      setMessage(null)
-      setError(null)
+      updateWorkspaceMessage(null)
+      updateWorkspaceError(null)
     }
     if (notificationContext !== null) previousNotificationContext.current = notificationContext
   }, [notificationContext])
 
+  useEffect(() => {
+    if (!isCalendarPath(locationPath)) calendarReturnView.current = undefined
+  }, [locationPath])
+
   const navigate = useCallback((path: string, replace = false) => {
+    const previousPath = locationPathRef.current
+    if (getPathWithoutQuery(path) === getPathWithoutQuery(previousPath) &&
+        customerIdFromPath(path) && isFromAssistant(previousPath) && !isFromAssistant(path)) {
+      path += (path.includes('?') ? '&' : '?') + 'from=assistant'
+    }
     if (replace) window.history.replaceState({}, '', path)
     else window.history.pushState({}, '', path)
     setLocationPath(path)
     setMobileNavigationOpen(false)
   }, [])
+
+  const resetWorkspaceFeedback = useCallback(() => {
+    workspaceGeneration.current += 1
+    emailActionGeneration.current += 1
+    previousNotificationContext.current = null
+    calendarCreationOrigin.current = null
+    calendarReturnView.current = undefined
+    adminLoadStarted.current = false
+    demoDataIdempotencyKey.current = null
+    updateWorkspaceMessage(null)
+    updateWorkspaceError(null)
+    setEmailSendingMessage(null)
+    setSecretResponse(null)
+    setShowDemoDataPrompt(false)
+    setDemoDataSeedPending(false)
+    setDemoDataError(null)
+    setNavigationWarning(null)
+    pendingNavigationRef.current = null
+    setPendingNavigation(null)
+    setInvitations([])
+    setUsers([])
+    setIntegrations([])
+    setIntegrationsLoaded(false)
+    setIntegrationPage(1)
+    setIntegrationTotalCount(0)
+    setCredentialsByIntegration({})
+    setCredentialPages({})
+    setCredentialTotals({})
+  }, [])
+
+  const expireAuthenticatedSession = useCallback(() => {
+    if (sessionCacheContext.current === null) return
+    resetWorkspaceFeedback()
+    serverStateCache.clear()
+    sessionCacheContext.current = null
+    setError(null)
+    setMessage(null)
+    setUser(null)
+    setScreen('login')
+    navigate('/', true)
+  }, [navigate, resetWorkspaceFeedback])
 
   const guardedNavigate = useCallback((path: string, replace = false): boolean => {
     if (creationLockRef.current) {
@@ -344,23 +407,33 @@ function DictatiaApplication() {
     const localizedUser = { ...nextUser, preferredLanguage: languageDecision.locale }
     const nextContext = cacheContextKey(localizedUser.id, localizedUser.role)
     if (sessionCacheContext.current !== nextContext) serverStateCache.clear()
+    resetWorkspaceFeedback()
+    const generation = workspaceGeneration.current
     sessionCacheContext.current = nextContext
+    setMessage(null)
+    setError(null)
     if (resetCustomerDetail && customerIdFromPath(window.location.pathname + window.location.search) !== undefined) navigate('/customers', true)
     setUser(localizedUser)
     setScreen('authenticated')
     if (languageDecision.shouldPersist && Object.prototype.hasOwnProperty.call(nextUser, 'preferredLanguage')) {
-      void savePreferredLanguage(languageDecision.locale).then(saved => {
-        if (!saved) setMessage(tRef.current('language.saveFailed'))
-      }).catch(() => setMessage(tRef.current('language.saveFailed')))
+      const warn = () => {
+        if (workspaceGeneration.current === generation) updateWorkspaceMessage(tRef.current('language.saveFailed'))
+      }
+      void savePreferredLanguage(languageDecision.locale).then(saved => { if (!saved) warn() }).catch(warn)
     }
-  }, [getSelectionRevision, navigate, reconcileUserPreference])
+  }, [getSelectionRevision, navigate, reconcileUserPreference, resetWorkspaceFeedback])
 
   const onAuthenticatedLanguageChange = useCallback((language: Locale) => {
-    setMessage(null)
+    const generation = workspaceGeneration.current
+    const warn = () => {
+      if (workspaceGeneration.current === generation) updateWorkspaceMessage(tRef.current('language.saveFailed'))
+    }
+    updateWorkspaceMessage(null)
     void savePreferredLanguage(language).then(saved => {
-      if (!saved) setMessage(tRef.current('language.saveFailed'))
+      if (workspaceGeneration.current !== generation) return
+      if (!saved) warn()
       else setUser(current => current ? { ...current, preferredLanguage: language } : current)
-    }).catch(() => setMessage(tRef.current('language.saveFailed')))
+    }).catch(warn)
   }, [])
 
   useEffect(() => {
@@ -492,8 +565,11 @@ function DictatiaApplication() {
   }, [loginRateLimitError, loginRetryAfterSeconds, loginRetryUntil])
 
   const runEmailAction = async (label: string, action: () => Promise<Response>) => {
+    const generation = ++emailActionGeneration.current
     setEmailSendingMessage(label)
-    try { return await action() } finally { setEmailSendingMessage(null) }
+    try { return await action() } finally {
+      if (emailActionGeneration.current === generation) setEmailSendingMessage(null)
+    }
   }
 
   const initialize = useCallback(async () => {
@@ -558,6 +634,7 @@ function DictatiaApplication() {
     const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
     if (!csrfResponse.ok) throw new Error(t('error.csrfTokenUnavailable'))
     const csrf = await csrfResponse.json() as { token: string }
+    if (workspaceGeneration.current !== workspaceEpoch) throw new DOMException('Session changed', 'AbortError')
     return fetch(path, {
       method: 'POST', credentials: 'include',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf.token, ...headers },
@@ -570,6 +647,7 @@ function DictatiaApplication() {
     const csrfResponse = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
     if (!csrfResponse.ok) throw new Error(t('error.csrfTokenUnavailable'))
     const csrf = await csrfResponse.json() as { token: string }
+    if (workspaceGeneration.current !== workspaceEpoch) throw new DOMException('Session changed', 'AbortError')
     return fetch(path, {
       method: 'PATCH', credentials: 'include',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf.token },
@@ -577,7 +655,8 @@ function DictatiaApplication() {
     })
   }
 
-  const readProblem = async (response: Response) => {
+  const readProblem = useCallback(async (response: Response) => {
+    if (response.status === 401 && workspaceGeneration.current === workspaceEpoch) expireAuthenticatedSession()
     let problem: Problem = {}
     try { problem = await response.json() as Problem } catch { /* use the status fallback below */ }
 
@@ -629,7 +708,10 @@ function DictatiaApplication() {
     if (problem.code === 'not_found') return t('error.notFound')
     if (problem.code === 'validation_error') return t('error.validation')
     return t('error.unknownStatus', { status: response.status })
-  }
+  }, [expireAuthenticatedSession, t, workspaceEpoch])
+
+  const readWorkspaceProblem = async (response: Response) =>
+    isCurrentWorkspace() ? await readProblem(response) : ''
 
   const submitBootstrap = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -686,20 +768,23 @@ function DictatiaApplication() {
   }
 
   const seedDemoData = async () => {
+    if (!isCurrentWorkspace()) return
     if (demoDataSeedPending) return
-    setError(null); setMessage(null); setDemoDataSeedPending(true)
+    setWorkspaceError(null); setWorkspaceMessage(null); setDemoDataSeedPending(true)
     setDemoDataError(null)
     const key = demoDataIdempotencyKey.current ?? crypto.randomUUID()
     demoDataIdempotencyKey.current = key
     try {
       const response = await postWithCsrf('/api/v1/admin/demo-data/seed', undefined, { 'Idempotency-Key': key })
+      if (!isCurrentWorkspace()) return
       if (!response.ok) {
-        const problem = await readProblem(response)
-        setError(problem); setDemoDataError(problem)
+        const problem = await readWorkspaceProblem(response)
+        if (isCurrentWorkspace()) { setWorkspaceError(problem); setDemoDataError(problem) }
         return
       }
       const result = await response.json() as { groupCount: number; customerCount: number; contactCount: number; activityCount: number; commitmentCount: number; replayed: boolean }
-      setMessage(t('admin.demoDataLoaded', {
+      if (!isCurrentWorkspace()) return
+      setWorkspaceMessage(t('admin.demoDataLoaded', {
         groups: formatNumber(result.groupCount),
         customers: formatNumber(result.customerCount),
         contacts: formatNumber(result.contactCount),
@@ -707,7 +792,7 @@ function DictatiaApplication() {
         commitments: formatNumber(result.commitmentCount),
       }))
       setShowDemoDataPrompt(false)
-    } catch { setError(t('error.requestFailed')); setDemoDataError(t('error.requestFailed')) } finally { setDemoDataSeedPending(false) }
+    } catch { setWorkspaceError(t('error.requestFailed')); if (isCurrentWorkspace()) setDemoDataError(t('error.requestFailed')) } finally { if (isCurrentWorkspace()) setDemoDataSeedPending(false) }
   }
 
   const submitOtpRequest = async (event: FormEvent<HTMLFormElement>) => {
@@ -786,42 +871,51 @@ function DictatiaApplication() {
       const response = await postWithCsrf('/api/v1/auth/password/change', {
         currentPassword: form.get('currentPassword'), newPassword: form.get('newPassword'),
       })
+      if (!isCurrentWorkspace()) return
       if (!response.ok) {
-        if (response.status === 401) { serverStateCache.clear(); sessionCacheContext.current = null; setUser(null); setScreen('login') }
-        setError(await readProblem(response)); return
+        if (response.status === 401) { expireAuthenticatedSession(); return }
+        const problem = await readProblem(response)
+        if (isCurrentWorkspace()) setError(problem)
+        return
       }
-       serverStateCache.clear(); sessionCacheContext.current = null; setUser(null)
-       navigate('/', true)
-       setMessage(t('auth.passwordChangeCompleted'))
-      setScreen('login')
-    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
+      expireAuthenticatedSession()
+      setMessage(t('auth.passwordChangeCompleted'))
+    } catch (reason) { if (isCurrentWorkspace()) setError(localizedFailureMessage(reason, t)) }
   }
 
   const logout = async () => {
-    setError(null)
+    if (!isCurrentWorkspace()) return
+    setWorkspaceError(null)
     try {
       const response = await postWithCsrf('/api/v1/auth/logout')
-      if (!response.ok) { setError(await readProblem(response)); return }
-      serverStateCache.clear(); sessionCacheContext.current = null; setUser(null); adminLoadStarted.current = false; navigate('/', true); setScreen('login')
-    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
+      if (!isCurrentWorkspace()) return
+      if (!response.ok) { setWorkspaceError(await readWorkspaceProblem(response)); return }
+      expireAuthenticatedSession()
+    } catch (reason) { setWorkspaceError(localizedFailureMessage(reason, t)) }
   }
 
   const loadIntegrationCredentials = async (integration: Integration, page = credentialPages[integration.id] ?? 1) => {
+    if (!isCurrentWorkspace()) return
     try {
       const response = await fetch(`/api/v1/admin/integrations/${integration.id}/credentials?page=${page}&pageSize=25`, { credentials: 'include', cache: 'no-store' })
-      if (!response.ok) return
+      if (!isCurrentWorkspace()) return
+      if (!response.ok) { if (response.status === 401) expireAuthenticatedSession(); return }
       const result = await response.json() as PagedResponse<IntegrationCredential>
+      if (!isCurrentWorkspace()) return
       setCredentialsByIntegration(previous => ({ ...previous, [integration.id]: result.items }))
       setCredentialPages(previous => ({ ...previous, [integration.id]: result.page }))
       setCredentialTotals(previous => ({ ...previous, [integration.id]: result.totalCount }))
-    } catch { setError(t('error.integrationCredentialsLoad')) }
+    } catch { setWorkspaceError(t('error.integrationCredentialsLoad')) }
   }
 
   const loadIntegrations = async (page = integrationPage) => {
+    if (!isCurrentWorkspace()) return
     try {
       const response = await fetch(`/api/v1/admin/integrations?page=${page}&pageSize=10`, { credentials: 'include', cache: 'no-store' })
-      if (!response.ok) { setIntegrationsLoaded(true); return }
+      if (!isCurrentWorkspace()) return
+      if (!response.ok) { if (response.status === 401) expireAuthenticatedSession(); else setIntegrationsLoaded(true); return }
       const result = await response.json() as PagedResponse<Integration>
+      if (!isCurrentWorkspace()) return
       setIntegrations(result.items)
       setIntegrationsLoaded(true)
       setIntegrationPage(result.page)
@@ -830,32 +924,41 @@ function DictatiaApplication() {
       setCredentialPages({})
       setCredentialTotals({})
       await Promise.all(result.items.map(integration => loadIntegrationCredentials(integration, 1)))
-    } catch { setError(t('error.integrationDataLoad')) }
+    } catch { setWorkspaceError(t('error.integrationDataLoad')) }
   }
 
   const loadAdministration = async (page = integrationPage) => {
+    if (!isCurrentWorkspace()) return
     try {
       const [invitationResponse, usersResponse] = await Promise.all([
         fetch('/api/v1/admin/invitations?page=1&pageSize=25', { credentials: 'include', cache: 'no-store' }),
         fetch('/api/v1/admin/users?page=1&pageSize=25', { credentials: 'include', cache: 'no-store' }),
       ])
+      if (!isCurrentWorkspace()) return
+      if (invitationResponse.status === 401 || usersResponse.status === 401) { expireAuthenticatedSession(); return }
       if (invitationResponse.ok) {
         const invitationResult = await invitationResponse.json() as { items: Invitation[] }
+        if (!isCurrentWorkspace()) return
         setInvitations(invitationResult.items)
         if ((getPathWithoutQuery(locationPath) === '/' || getPathWithoutQuery(locationPath) === '/admin/invitations') && invitationResult.items.length === 0 && usersResponse.ok) {
           const usersResult = await usersResponse.clone().json() as { items: AdminUser[] }
+          if (!isCurrentWorkspace()) return
           if (usersResult.items.length > 0) navigate('/admin/users', true)
         }
       }
-      if (usersResponse.ok) setUsers((await usersResponse.json() as { items: AdminUser[] }).items)
-    } catch { setError(t('error.administrationDataLoad')) }
+      if (usersResponse.ok) {
+        const result = await usersResponse.json() as { items: AdminUser[] }
+        if (isCurrentWorkspace()) setUsers(result.items)
+      }
+    } catch { setWorkspaceError(t('error.administrationDataLoad')) }
   }
 
   const createIntegration = async (event: FormEvent<HTMLFormElement>) => {
+    if (!isCurrentWorkspace()) return
     event.preventDefault()
     const formElement = event.currentTarget
     const form = new FormData(formElement)
-    setError(null); setMessage(null)
+    setWorkspaceError(null); setWorkspaceMessage(null)
     try {
       const response = await postWithCsrf('/api/v1/admin/integrations', {
         identifier: form.get('identifier'),
@@ -864,102 +967,121 @@ function DictatiaApplication() {
         permissions: ['integration.self.read'],
         expiresInDays: Number(form.get('expiresInDays') || 365),
       }, { 'Idempotency-Key': crypto.randomUUID() })
-      if (!response.ok) { setError(await readProblem(response)); return }
+      if (!isCurrentWorkspace()) return
+      if (!response.ok) { setWorkspaceError(await readWorkspaceProblem(response)); return }
       const result = await response.json() as IntegrationSecretResponse
+      if (!isCurrentWorkspace()) return
       if (result.secret) setSecretResponse(result)
-      setMessage(t(result.replayed ? 'admin.integrationReplayed' : 'admin.integrationCreated'))
+      setWorkspaceMessage(t(result.replayed ? 'admin.integrationReplayed' : 'admin.integrationCreated'))
       formElement.reset()
       await loadIntegrations()
-    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
+    } catch (reason) { setWorkspaceError(localizedFailureMessage(reason, t)) }
   }
 
   const createIntegrationCredential = async (integration: Integration, event: FormEvent<HTMLFormElement>) => {
+    if (!isCurrentWorkspace()) return
     event.preventDefault()
     const formElement = event.currentTarget
     const form = new FormData(formElement)
-    setError(null); setMessage(null)
+    setWorkspaceError(null); setWorkspaceMessage(null)
     try {
       const response = await postWithCsrf(`/api/v1/admin/integrations/${integration.id}/credentials`, {
         credentialName: form.get('credentialName'),
         permissions: ['integration.self.read'],
         expiresInDays: Number(form.get('expiresInDays') || 365),
       }, { 'Idempotency-Key': crypto.randomUUID() })
-      if (!response.ok) { setError(await readProblem(response)); return }
+      if (!isCurrentWorkspace()) return
+      if (!response.ok) { setWorkspaceError(await readWorkspaceProblem(response)); return }
       const result = await response.json() as IntegrationSecretResponse
+      if (!isCurrentWorkspace()) return
       if (result.secret) setSecretResponse(result)
-      setMessage(t(result.replayed ? 'admin.credentialReplayed' : 'admin.credentialCreated'))
+      setWorkspaceMessage(t(result.replayed ? 'admin.credentialReplayed' : 'admin.credentialCreated'))
       formElement.reset()
       await loadIntegrationCredentials(integration, credentialPages[integration.id] ?? 1)
-    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
+    } catch (reason) { setWorkspaceError(localizedFailureMessage(reason, t)) }
   }
 
   const revokeIntegrationCredential = async (integration: Integration, credential: IntegrationCredential) => {
-    setError(null)
+    if (!isCurrentWorkspace()) return
+    setWorkspaceError(null)
     try {
       const response = await postWithCsrf(`/api/v1/admin/integrations/${integration.id}/credentials/${credential.id}/revoke`)
-      if (!response.ok) { setError(await readProblem(response)); return }
+      if (!isCurrentWorkspace()) return
+      if (!response.ok) { setWorkspaceError(await readWorkspaceProblem(response)); return }
       await loadIntegrationCredentials(integration)
-    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
+    } catch (reason) { setWorkspaceError(localizedFailureMessage(reason, t)) }
   }
 
   const deactivateIntegration = async (integration: Integration) => {
-    setError(null)
+    if (!isCurrentWorkspace()) return
+    setWorkspaceError(null)
     try {
       const response = await postWithCsrf(`/api/v1/admin/integrations/${integration.id}/deactivate`)
-      if (!response.ok) { setError(await readProblem(response)); return }
+      if (!isCurrentWorkspace()) return
+      if (!response.ok) { setWorkspaceError(await readWorkspaceProblem(response)); return }
       await loadIntegrations()
-    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
+    } catch (reason) { setWorkspaceError(localizedFailureMessage(reason, t)) }
   }
 
   const createInvitation = async (event: FormEvent<HTMLFormElement>) => {
+    if (!isCurrentWorkspace()) return
     event.preventDefault()
     const formElement = event.currentTarget
     const form = new FormData(formElement)
-    setError(null); setMessage(null)
+    setWorkspaceError(null); setWorkspaceMessage(null)
     try {
       const preferredLanguage = form.get('preferredLanguage')
       const response = await runEmailAction(t('admin.invitationSending'), () => postWithCsrf('/api/v1/admin/invitations', { email: form.get('email'), preferredLanguage: isSupportedLanguage(preferredLanguage) ? preferredLanguage : locale }, { 'Idempotency-Key': crypto.randomUUID() }))
-      if (!response.ok) { setError(await readProblem(response)); return }
+      if (!isCurrentWorkspace()) return
+      if (!response.ok) { setWorkspaceError(await readWorkspaceProblem(response)); return }
       const invitation = await response.json() as Invitation
-      setMessage(invitation.lastInvitationEmailDeliveryStatus === 'FAILED'
+      if (!isCurrentWorkspace()) return
+      setWorkspaceMessage(invitation.lastInvitationEmailDeliveryStatus === 'FAILED'
         ? t('admin.invitationEmailFailed')
         : t('admin.invitationCreated'))
       formElement.reset()
       await loadAdministration()
-    } catch { setError(t('error.requestFailed')) }
+    } catch { setWorkspaceError(t('error.requestFailed')) }
   }
 
   const revokeInvitation = async (invitation: Invitation) => {
-    setError(null)
+    if (!isCurrentWorkspace()) return
+    setWorkspaceError(null)
     try {
       const response = await postWithCsrf(`/api/v1/admin/invitations/${invitation.id}/revoke`)
-      if (!response.ok) { setError(await readProblem(response)); return }
+      if (!isCurrentWorkspace()) return
+      if (!response.ok) { setWorkspaceError(await readWorkspaceProblem(response)); return }
       await loadAdministration()
-    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
+    } catch (reason) { setWorkspaceError(localizedFailureMessage(reason, t)) }
   }
 
   const resendInvitation = async (invitation: Invitation) => {
-    setError(null)
+    if (!isCurrentWorkspace()) return
+    setWorkspaceError(null)
     try {
       const response = await runEmailAction(t('admin.resendingInvitation'), () => postWithCsrf(`/api/v1/admin/invitations/${invitation.id}/resend`, undefined, { 'Idempotency-Key': crypto.randomUUID() }))
-      if (!response.ok) { setError(await readProblem(response)); return }
+      if (!isCurrentWorkspace()) return
+      if (!response.ok) { setWorkspaceError(await readWorkspaceProblem(response)); return }
       const result = await response.json() as { status: 'PENDING' | 'SENT' | 'FAILED' }
-      setMessage(result.status === 'FAILED'
+      if (!isCurrentWorkspace()) return
+      setWorkspaceMessage(result.status === 'FAILED'
         ? t('admin.invitationResendFailed')
         : result.status === 'PENDING'
           ? t('admin.deliveryUnknown')
           : t('admin.emailAccepted'))
       await loadAdministration()
-    } catch { setError(t('error.requestFailed')) }
+    } catch { setWorkspaceError(t('error.requestFailed')) }
   }
 
   const updateUserStatus = async (member: AdminUser) => {
-    setError(null)
+    if (!isCurrentWorkspace()) return
+    setWorkspaceError(null)
     try {
       const response = await patchWithCsrf(`/api/v1/admin/users/${member.id}`, { isActive: !member.isActive })
-      if (!response.ok) { setError(await readProblem(response)); return }
+      if (!isCurrentWorkspace()) return
+      if (!response.ok) { setWorkspaceError(await readWorkspaceProblem(response)); return }
       await loadAdministration()
-    } catch (reason) { setError(localizedFailureMessage(reason, t)) }
+    } catch (reason) { setWorkspaceError(localizedFailureMessage(reason, t)) }
   }
 
   const renderContent = () => {
@@ -972,7 +1094,7 @@ function DictatiaApplication() {
       message={message}
       loginRetryAfterSeconds={loginRetryAfterSeconds}
       onForgotPassword={() => { setError(null); setMessage(null); setScreen('password-recovery-request') }}
-      onCompleteInvitation={() => { setError(null); setScreen('invite-request') }}
+      onCompleteInvitation={() => { setError(null); setMessage(null); setScreen('invite-request') }}
     />
     if (screen === 'invite-request') return <AuthForm title={t('auth.requestInvitationCode')} submitLabel={t('auth.sendVerificationCode')} onSubmit={submitOtpRequest} fields={['email']} initialEmail={invitationEmail} error={error} message={message} footer={<button className="link-button" type="button" onClick={() => { setError(null); setMessage(null); setScreen('login') }}>{t('auth.backToSignIn')}</button>} />
     if (screen === 'invite-accept') return <InvitationForm email={invitationEmail} onSubmit={submitInvitation} error={error} message={message} onBack={() => setScreen('invite-request')} />
@@ -982,7 +1104,20 @@ function DictatiaApplication() {
     if (screen === 'change-password') return <ChangePasswordForm onSubmit={submitPasswordChange} error={error} onBack={() => setScreen('authenticated')} />
 
     const adminSection = adminSectionFromPath(locationPath) ?? 'invitations'
-    const activityRoute = parseActivityRoute(locationPath.split('?')[1] ?? '')
+    const routeQuery = new URLSearchParams(locationPath.split('?')[1])
+    const activityRoute = parseActivityRoute(routeQuery.toString())
+    const fromAssistant = isFromAssistant(locationPath)
+    const calendarOrigin = calendarCreationOrigin.current?.path === locationPath ? calendarCreationOrigin.current : null
+    const cancelCalendarCreation = activityRoute.creation && calendarOrigin ? () => {
+      calendarReturnView.current = calendarOrigin.view
+      navigate('/calendar', true)
+    } : undefined
+
+    const dismissSelection = (...keys: string[]) => {
+      const query = new URLSearchParams(routeQuery)
+      keys.forEach(key => query.delete(key))
+      return guardedNavigate(getPathWithoutQuery(locationPath) + (query.size ? '?' + query.toString() : ''), true)
+    }
     const mapTiles = resolveMapTileConfiguration(import.meta.env.VITE_MAP_TILE_URL, import.meta.env.VITE_MAP_TILE_ATTRIBUTION)
     const navigationBlocked = creationLock || addressEditing || commercialGroupOperationPending || activityOperationPending || commitmentOperationPending || privateNoteOperationPending
     const navigationBlockedReason = activityOperationPending
@@ -991,23 +1126,36 @@ function DictatiaApplication() {
       : privateNoteOperationPending ? PRIVATE_NOTE_EDITING_REASON
       : commercialGroupOperationPending ? COMMERCIAL_GROUP_EDITING_REASON : commercialGroupEditing ? COMMERCIAL_GROUP_EDITING_REASON : ADDRESS_EDITING_REASON
     return <ApplicationShell user={user as User} path={locationPath} mobileOpen={mobileNavigationOpen} collapsed={sidebarCollapsed} navigationBlocked={navigationBlocked} navigationBlockedReason={navigationBlockedReason} onToggleMobile={() => setMobileNavigationOpen(value => !value)} onToggleCollapsed={() => setSidebarCollapsed(value => !value)} onNavigate={guardedNavigate} onLanguageChange={onAuthenticatedLanguageChange} onChangePassword={() => { if (!creationLockRef.current && !addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current && !commercialGroupOperationPendingRef.current && !activityEditingRef.current && !commitmentEditingRef.current && !commitmentOperationPendingRef.current && !privateNoteEditingRef.current && !privateNoteOperationPendingRef.current) setScreen('change-password') }} onLogout={() => { if (!creationLockRef.current && !addressEditingRef.current && !generalEditingRef.current && !commercialGroupEditingRef.current && !commercialGroupOperationPendingRef.current && !activityEditingRef.current && !commitmentEditingRef.current && !commitmentOperationPendingRef.current && !privateNoteEditingRef.current && !privateNoteOperationPendingRef.current) void logout() }}>
-      <AssistantQuerySessionProvider key={user!.id}>
-      {message && <p role="status" className="feedback success-feedback">{message}</p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{localizedNavigationWarning && <p role="status" className="feedback warning-feedback">{localizedNavigationWarning}</p>}
-      {isHomePath(locationPath) && <HomeDashboard readProblem={readProblem} navigate={guardedNavigate} assistantSlot={<AssistantQueryPanel />} />}
+      {fromAssistant && <AssistantReturn navigate={guardedNavigate} />}
+      {workspaceMessage && <p role="status" className="feedback success-feedback">{workspaceMessage}</p>}{workspaceError && <p role="alert" className="feedback error-feedback">{workspaceError}</p>}{localizedNavigationWarning && <p role="status" className="feedback warning-feedback">{localizedNavigationWarning}</p>}
+      {isHomePath(locationPath) && <HomeDashboard readProblem={readProblem} navigate={guardedNavigate} assistantSlot={<AssistantQueryPanel navigate={guardedNavigate} />} />}
       {isCustomerPath(locationPath) && <CustomerArea locationPath={locationPath} navigate={guardedNavigate} forceNavigate={navigate} readProblem={readProblem} role={user!.role} creationLock={creationLock} activityOperationPending={activityOperationPending} commitmentEditing={commitmentEditing} commitmentOperationPending={commitmentOperationPending} onAddressEditingChange={setAddressEditing} onGeneralEditingChange={setGeneralEditing} onActivityEditingChange={setActivityEditing} onActivityOperationPendingChange={setActivityOperationPending} onCommitmentEditingChange={setCommitmentEditing} onCommitmentOperationPendingChange={setCommitmentOperationPending} onCreationLockChange={setCreationLockImmediate} currentUserId={user!.id} />}
-      {isActivitiesPath(locationPath) && <ActivityTimelinePage scope="global" groupId={new URLSearchParams(locationPath.split('?')[1] ?? '').get('commercialGroupId') ?? undefined} customerFilterId={activityRoute.customerFilterId} directActivity={activityRoute.activity} creationSeed={activityRoute.creation} navigationError={activityRoute.error} currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setActivityEditing} onOperationPendingChange={setActivityOperationPending} onCreationLockChange={setCreationLockImmediate} />}
-      {isCalendarPath(locationPath) && <Suspense fallback={<p role="status">{t('calendar.loading')}</p>}><CalendarPage onOpenActivity={(customerId, activityId) => { guardedNavigate(activityDetailPath(customerId, activityId)) }} onCreateActivity={(localDate, localTime, startsAtUtc) => { guardedNavigate(activityCreationPath(localDate, localTime, startsAtUtc)) }} /></Suspense>}
+      {isActivitiesPath(locationPath) && <ActivityTimelinePage scope="global" groupId={new URLSearchParams(locationPath.split('?')[1] ?? '').get('commercialGroupId') ?? undefined} customerFilterId={fromAssistant && activityRoute.activity ? undefined : activityRoute.customerFilterId} directActivity={activityRoute.activity} onDismissActivity={activityRoute.activity ? () => dismissSelection('activityId', 'customerId') : undefined} creationSeed={activityRoute.creation} onCancelCreation={cancelCalendarCreation} navigationError={activityRoute.error} currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setActivityEditing} onOperationPendingChange={setActivityOperationPending} onCreationLockChange={setCreationLockImmediate} />}
+      {isCalendarPath(locationPath) && <Suspense fallback={<p role="status">{t('calendar.loading')}</p>}><CalendarPage initialState={calendarReturnView.current} onOpenActivity={(customerId, activityId) => { guardedNavigate(activityDetailPath(customerId, activityId)) }} onCreateActivity={(localDate, localTime, startsAtUtc, view) => {
+        const path = activityCreationPath(localDate, localTime, startsAtUtc)
+        if (guardedNavigate(path)) calendarCreationOrigin.current = { path, view }
+      }} /></Suspense>}
       {isMapsPath(locationPath) && <Suspense fallback={<p role="status">{t('maps.loading')}</p>}>{mapTiles.problem && <p role="status" className="feedback warning-feedback">{t('maps.tilesConfigurationProblem')}</p>}<MapWorkspace tileLayerUrl={mapTiles.tileLayerUrl} tileAttribution={mapTiles.tileAttribution} onOpenActivity={(customerId, activityId) => { guardedNavigate(activityDetailPath(customerId, activityId)) }} onOpenCustomer={customerId => { guardedNavigate('/customers/' + encodeURIComponent(customerId)) }} /></Suspense>}
-      {isCommitmentsPath(locationPath) && <CommitmentsWorkspace currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setCommitmentEditing} onOperationPendingChange={setCommitmentOperationPending} navigate={guardedNavigate} />}
+      {isCommitmentsPath(locationPath) && <CommitmentsWorkspace currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setCommitmentEditing} onOperationPendingChange={setCommitmentOperationPending} navigate={guardedNavigate} directCommitmentId={routeQuery.get('commitmentId')} onDismissCommitment={() => dismissSelection('commitmentId')} />}
       {isCommercialGroupsPath(locationPath) && <CommercialGroupsPage currentUserId={user!.id} role={user!.role} readProblem={readProblem} onEditingChange={setCommercialGroupEditing} onOperationPendingChange={setCommercialGroupOperationPending} navigate={guardedNavigate} onCreationLockChange={setCreationLockImmediate} />}
       {isPrivateNotesPath(locationPath) && <PrivateNotesPage currentUserId={user!.id} readProblem={readProblem} onEditingChange={setPrivateNoteEditing} onOperationPendingChange={setPrivateNoteOperationPending} onCreationLockChange={setCreationLockImmediate} />}
       {user?.role === 'ADMIN' && adminSectionFromPath(locationPath) !== null && <AdminPanel section={adminSection} invitations={invitations} users={users} integrations={integrations} integrationsLoaded={integrationsLoaded} integrationPage={integrationPage} integrationTotalCount={integrationTotalCount} credentialsByIntegration={credentialsByIntegration} credentialPages={credentialPages} credentialTotals={credentialTotals} onCreate={createInvitation} onRevokeInvitation={revokeInvitation} onResendInvitation={resendInvitation} onToggleUser={updateUserStatus} onCreateIntegration={createIntegration} onCreateCredential={createIntegrationCredential} onRevokeCredential={revokeIntegrationCredential} onDeactivateIntegration={deactivateIntegration} onLoadIntegrations={loadIntegrations} onLoadCredentials={loadIntegrationCredentials} onSeedDemoData={seedDemoData} demoDataSeedPending={demoDataSeedPending} demoDataError={demoDataError} />}
       {!isHomePath(locationPath) && !isCustomerPath(locationPath) && !isActivitiesPath(locationPath) && !isCalendarPath(locationPath) && !isMapsPath(locationPath) && !isCommitmentsPath(locationPath) && !isCommercialGroupsPath(locationPath) && !isPrivateNotesPath(locationPath) && adminSectionFromPath(locationPath) === null && <section className="page-section welcome-page"><h2>{t('workspace.chooseArea')}</h2><p className="page-description">{t('workspace.chooseAreaDescription', { adminSuffix: user?.role === 'ADMIN' ? t('workspace.administrationSuffix') : '' })}</p></section>}
-      </AssistantQuerySessionProvider>
     </ApplicationShell>
   }
 
-  return <>{renderContent()}{pendingNavigation && <ConfirmationDialog title={privateNoteEditing ? t('navigation.privateNoteDiscardTitle') : commitmentEditing ? t('navigation.commitmentDiscardTitle') : activityEditing ? t('navigation.activityDiscardTitle') : commercialGroupEditing ? t('navigation.groupDiscardTitle') : t('navigation.customerDiscardTitle')} description={privateNoteEditing ? t('navigation.privateNoteDiscardDescription') : commitmentEditing ? t('navigation.commitmentDiscardDescription') : activityEditing ? t('navigation.activityDiscardDescription') : commercialGroupEditing ? t('navigation.groupDiscardDescription') : t('navigation.customerDiscardDescription')} confirmLabel={t('common.discardChanges')} returnFocus={pendingNavigation.returnFocus} onCancel={() => { pendingNavigationRef.current = null; setPendingNavigation(null) }} onConfirm={confirmPendingNavigation} />}{showDemoDataPrompt && user?.role === 'ADMIN' && <DemoDataWelcomeDialog error={demoDataError} isSubmitting={demoDataSeedPending} onLoad={() => void seedDemoData()} onSkip={() => setShowDemoDataPrompt(false)} />}{emailSendingMessage && <EmailSendingOverlay message={emailSendingMessage} />}{secretResponse && <IntegrationSecretModal result={secretResponse} onClose={() => setSecretResponse(null)} />}</>
+  return <>{user ? <AssistantQuerySessionProvider key={user.id} onSessionExpired={expireAuthenticatedSession}>{renderContent()}</AssistantQuerySessionProvider> : renderContent()}{pendingNavigation && <ConfirmationDialog title={privateNoteEditing ? t('navigation.privateNoteDiscardTitle') : commitmentEditing ? t('navigation.commitmentDiscardTitle') : activityEditing ? t('navigation.activityDiscardTitle') : commercialGroupEditing ? t('navigation.groupDiscardTitle') : t('navigation.customerDiscardTitle')} description={privateNoteEditing ? t('navigation.privateNoteDiscardDescription') : commitmentEditing ? t('navigation.commitmentDiscardDescription') : activityEditing ? t('navigation.activityDiscardDescription') : commercialGroupEditing ? t('navigation.groupDiscardDescription') : t('navigation.customerDiscardDescription')} confirmLabel={t('common.discardChanges')} returnFocus={pendingNavigation.returnFocus} onCancel={() => { pendingNavigationRef.current = null; setPendingNavigation(null) }} onConfirm={confirmPendingNavigation} />}{showDemoDataPrompt && user?.role === 'ADMIN' && <DemoDataWelcomeDialog error={demoDataError} isSubmitting={demoDataSeedPending} onLoad={() => void seedDemoData()} onSkip={() => setShowDemoDataPrompt(false)} />}{emailSendingMessage && <EmailSendingOverlay message={emailSendingMessage} />}{secretResponse && <IntegrationSecretModal result={secretResponse} onClose={() => setSecretResponse(null)} />}</>
+}
+
+function AssistantReturn({ navigate }: { navigate: (path: string) => boolean }) {
+  const { conversation } = useAssistantQuerySession()
+  const { t } = useLocalization()
+  if (!conversation.length) return null
+  return <a className="link-button assistant-return-link" href="/" onClick={event => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    navigate('/')
+  }}>{t('assistant.backToConversation')}</a>
 }
 
 function ApplicationShell({ user, path, mobileOpen, collapsed, navigationBlocked, navigationBlockedReason, onToggleMobile, onToggleCollapsed, onNavigate, onLanguageChange, onChangePassword, onLogout, children }: {
@@ -1545,6 +1693,8 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
   const previousLocationPath = useRef(locationPath)
   const route = getPathWithoutQuery(locationPath)
   const customerId = customerIdFromPath(locationPath)
+  const customerFromAssistant = isFromAssistant(locationPath)
+  const selectedCustomerHeading = useSelectedRecordFocus(customerFromAssistant && selected?.id === customerId ? selected?.id : null)
   const isList = route === '/customers'
   const isCreate = route === '/customers/new'
   const isDetail = customerId !== undefined
@@ -1867,7 +2017,8 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     } catch (reason) {
       if (isCurrentCustomerLoad(id, requestId)) {
         if (isAccessFailure(reason)) setCurrentCustomer(null, null)
-        setError(localizedFailureMessage(reason, t))
+        setError([403, 404].some(status => reason instanceof ServerQueryError && reason.status === status)
+          ? t('assistant.recordUnavailable') : localizedFailureMessage(reason, t))
       }
     } finally {
       if (isCurrentCustomerLoad(id, requestId)) setLoading(false)
@@ -2383,14 +2534,14 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
          <fieldset><legend><Phrase source={"Identity"} /></legend><div className="form-grid"><label><Phrase source={"Legal name"} /><input name="legalName" required maxLength={100} data-dialog-autofocus /></label><label><Phrase source={"Trade name"} /><input name="tradeName" maxLength={100} /></label><label><Phrase source={"Tax identifier"} /><input name="taxIdentifier" maxLength={20} /></label><label><Phrase source={"Tax country"} /><select name="taxCountryCode" defaultValue="ES"><option value="ES"><Phrase source={"Spain (ES)"} /></option>{countries.filter(country => country.code !== 'ES').map(country => <option key={country.code} value={country.code}>{formatCountryName(country.code, country.name)} ({country.code})</option>)}</select></label><CommercialGroupSelect groups={commercialGroups} loading={commercialGroupsLoading} error={commercialGroupsError} onRetry={retryCommercialGroups} /></div></fieldset>
         <fieldset><legend><Phrase source={"Contact"} /></legend><div className="form-grid"><label><Phrase source={"Email"} /><input name="email" type="email" /></label><label><Phrase source={"Phone"} /><input name="phone" /></label><label><Phrase source={"Website"} /><input name="website" type="url" /></label><label><Phrase source={"Notes"} /><textarea name="notes" maxLength={4000} /></label></div></fieldset>
         <fieldset><legend><Phrase source={"Initial address (optional)"} /></legend><AddressFields countries={countries} countryFieldName="addressCountryCode" value={{ isPrimary: true }} requiredFields={false} getCsrfToken={csrf} /></fieldset>
-         {error && <p role="alert" className="feedback error-feedback">{error}</p>}<div className="record-actions"><button type="submit" disabled={customerSubmitting}>{customerSubmitting ? 'Creating customer…' : 'Create customer'}</button><button type="button" className="secondary-button" onClick={() => { if (!customerSubmitting) { onCreationLockChange(false); forceNavigate('/customers') } }} disabled={customerSubmitting}><Phrase source={"Cancel"} /></button></div>
+         {error && <p role="alert" className="feedback error-feedback">{error}</p>}<div className="record-actions"><button type="submit" disabled={customerSubmitting}>{t(customerSubmitting ? 'customer.creating' : 'customer.create')}</button><button type="button" className="secondary-button" onClick={() => { if (!customerSubmitting) { onCreationLockChange(false); forceNavigate('/customers') } }} disabled={customerSubmitting}><Phrase source={"Cancel"} /></button></div>
       </form>
     </EntityFormDialog>
     {confirmationDialog && <ConfirmationDialog {...confirmationDialog} onCancel={() => settleConfirmation(false)} onConfirm={() => settleConfirmation(true)} />}
   </section>
   if (isCreate) return <section className="page-section customer-page" aria-labelledby="customer-create-title"><div className="page-header"><div><p className="eyebrow"><Phrase source={"Customers"} /></p><h2 id="customer-create-title"><Phrase source={"New customer"} /></h2><p className="page-description"><Phrase source={"Create a shared customer record and, optionally, its first address."} /></p></div><button type="button" className="secondary-button" onClick={() => { onCreationLockChange(false); forceNavigate('/customers') }}><Phrase source={"Cancel"} /></button></div><form className="customer-form" onSubmit={createCustomer}><fieldset><legend><Phrase source={"Identity"} /></legend><div className="form-grid"><label><Phrase source={"Legal name"} /><input name="legalName" required maxLength={100} /></label><label><Phrase source={"Trade name"} /><input name="tradeName" maxLength={100} /></label><label><Phrase source={"Tax identifier"} /><input name="taxIdentifier" maxLength={20} /></label><label><Phrase source={"Tax country"} /><select name="taxCountryCode" defaultValue="ES"><option value="ES"><Phrase source={"Spain (ES)"} /></option>{countries.filter(country => country.code !== 'ES').map(country => <option key={country.code} value={country.code}>{formatCountryName(country.code, country.name)} ({country.code})</option>)}</select></label></div></fieldset><fieldset><legend><Phrase source={"Contact"} /></legend><div className="form-grid"><label><Phrase source={"Email"} /><input name="email" type="email" /></label><label><Phrase source={"Phone"} /><input name="phone" /></label><label><Phrase source={"Website"} /><input name="website" type="url" /></label><label><Phrase source={"Notes"} /><textarea name="notes" maxLength={4000} /></label></div></fieldset><fieldset><legend><Phrase source={"Initial address"} /></legend><div className="form-grid"><label><Phrase source={"Address line"} /><input name="addressLine1" maxLength={50} /></label><label><Phrase source={"Locality"} /><input name="locality" maxLength={50} /></label><label><Phrase source={"Country"} /><select name="addressCountryCode" defaultValue="ES">{countries.map(country => <option key={country.code} value={country.code}>{formatCountryName(country.code, country.name)} ({country.code})</option>)}</select></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" defaultChecked /> <Phrase source={"Primary address"} /></label></div></fieldset>{error && <p role="alert" className="feedback error-feedback">{error}</p>}<button type="submit"><Phrase source={"Create customer"} /></button></form></section>
   if (isDetail && selected) return <section className="page-section customer-page" aria-labelledby="customer-detail-title">
-     <div className="page-header customer-detail-header"><div><p className="eyebrow"><Phrase source={"Customers / Detail"} /></p><h2 id="customer-detail-title"><Phrase source={"Customer detail"} /></h2><div className="customer-identity"><strong>{selected.legalName}</strong>{selected.tradeName && <span>{selected.tradeName}</span>}<span className={`status-pill ${selected.isActive ? 'status-active' : 'status-inactive'}`}>{t(selected.isActive ? 'common.active' : 'common.inactive') }</span></div></div><div className="customer-detail-actions">{detailTab === 'general' && !generalFormOpen && <button type="button" onClick={event => openGeneralForm(event.currentTarget)} disabled={navigationBlocked} title={navigationBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined}><Phrase source={"Edit customer"} /></button>}{role === 'ADMIN' && <button type="button" className="danger-action" disabled={detailControlsBlocked} title={detailControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={detailControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => setDeleteDialogOpen(true)}><Phrase source={"Delete customer"} /></button>}<button type="button" className="secondary-button" disabled={navigationControlsBlocked} title={navigationControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => navigate('/customers')}><Phrase source={"Back to customers"} /></button></div></div>
+     <div className="page-header customer-detail-header"><div><p className="eyebrow"><Phrase source={"Customers / Detail"} /></p><h2 id="customer-detail-title" ref={selectedCustomerHeading} tabIndex={customerFromAssistant ? -1 : undefined}><Phrase source={"Customer detail"} /></h2><div className={customerFromAssistant ? "customer-identity selected-record" : "customer-identity"}><strong>{selected.legalName}</strong>{customerFromAssistant && <small>{t('assistant.selectedRecord')}</small>}{selected.tradeName && <span>{selected.tradeName}</span>}<span className={`status-pill ${selected.isActive ? 'status-active' : 'status-inactive'}`}>{t(selected.isActive ? 'common.active' : 'common.inactive') }</span></div></div><div className="customer-detail-actions">{detailTab === 'general' && !generalFormOpen && <button type="button" onClick={event => openGeneralForm(event.currentTarget)} disabled={navigationBlocked} title={navigationBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationBlocked ? ADDRESS_EDITING_HELP_ID : undefined}><Phrase source={"Edit customer"} /></button>}{role === 'ADMIN' && <button type="button" className="danger-action" disabled={detailControlsBlocked} title={detailControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={detailControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => setDeleteDialogOpen(true)}><Phrase source={"Delete customer"} /></button>}<button type="button" className="secondary-button" disabled={navigationControlsBlocked} title={navigationControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} onClick={() => navigate('/customers')}><Phrase source={"Back to customers"} /></button></div></div>
      <div className="detail-tabs" role="tablist" aria-label={phrase("Customer sections")}><button type="button" role="tab" aria-selected={detailTab === 'general'} disabled={navigationControlsBlocked} title={navigationControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'general' ? 'active' : ''} onClick={() => { if (navigationControlsBlocked) return; if (navigate(`/customers/${selected.id}?tab=general`)) setDetailTab('general') }}><Phrase source={"General"} /></button><button type="button" role="tab" aria-selected={detailTab === 'addresses'} disabled={navigationControlsBlocked} title={navigationControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'addresses' ? 'active' : ''} onClick={() => { if (navigationControlsBlocked) return; if (navigate(`/customers/${selected.id}?tab=addresses`)) setDetailTab('addresses') }}><Phrase source={"Addresses"} /> <span className="tab-count">{selected.addresses.length}</span></button><button type="button" role="tab" aria-selected={detailTab === 'contacts'} disabled={navigationControlsBlocked} title={navigationControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'contacts' ? 'active' : ''} onClick={() => { if (navigationControlsBlocked) return; if (navigate(`/customers/${selected.id}?tab=contacts`)) { setDetailTab('contacts'); setContactFormMode(null); setEditingContact(null); resetContactForm() } }}><Phrase source={"Contacts"} /> <span className="tab-count">{contactsTotal}</span></button><button type="button" role="tab" aria-selected={detailTab === 'activities'} disabled={navigationControlsBlocked} title={navigationControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'activities' ? 'active' : ''} onClick={() => { if (navigationControlsBlocked) return; if (navigate(`/customers/${selected.id}?tab=activities`)) setDetailTab('activities') }}><Phrase source={"Activities"} /></button><button type="button" role="tab" aria-selected={detailTab === 'commitments'} disabled={navigationControlsBlocked} title={navigationControlsBlocked ? ADDRESS_EDITING_REASON : undefined} aria-describedby={navigationControlsBlocked ? ADDRESS_EDITING_HELP_ID : undefined} className={detailTab === 'commitments' ? 'active' : ''} onClick={() => { if (navigationControlsBlocked) return; if (navigate(`/customers/${selected.id}?tab=commitments`)) setDetailTab('commitments') }}><Phrase source={"Commitments"} /></button></div>
      {error && (!generalFormOpen || detailTab !== 'general') && <p role="alert" className="feedback error-feedback">{error}</p>}
      {detailTab === 'general' ? generalFormOpen ? <EntityFormDialog open size="lg" title={phrase('Edit customer')} description={phrase('Update the shared customer record.')} isSubmitting={customerSubmitting} returnFocus={generalEditTriggerRef.current} onRequestClose={() => void closeGeneralForm(document.activeElement instanceof HTMLElement ? document.activeElement : null)}>
@@ -2409,7 +2560,6 @@ function CustomerArea({ locationPath, navigate, forceNavigate, readProblem, role
     {confirmationDialog && <ConfirmationDialog {...confirmationDialog} onCancel={() => settleConfirmation(false)} onConfirm={() => settleConfirmation(true)} />}
   </section>
   if (isDetail && !selected) return <section className="page-section customer-page"><p role={loading ? 'status' : 'alert'}>{loading ? t('customer.loading') : error ?? t('error.notFound')}</p><button type="button" className="secondary-button" onClick={() => navigate('/customers')}><Phrase source={"Back to customers"} /></button></section>
-  if (isDetail && selected) return <section className="page-section customer-page" aria-labelledby="customer-detail-title"><div className="page-header customer-detail-header"><div><p className="eyebrow"><Phrase source={"Customers / Detail"} /></p><h2 id="customer-detail-title"><Phrase source={"Customer detail"} /></h2><div className="customer-identity"><strong>{selected.legalName}</strong>{selected.tradeName && <span>{selected.tradeName}</span>}<span className={`status-pill ${selected.isActive ? 'status-active' : 'status-inactive'}`}>{t(selected.isActive ? 'common.active' : 'common.inactive') }</span></div></div><div className="customer-detail-actions">{role === 'ADMIN' && <button type="button" className="danger-action" onClick={() => setDeleteDialogOpen(true)}><Phrase source={"Delete customer"} /></button>}<button type="button" className="secondary-button" onClick={() => navigate('/customers')}><Phrase source={"Back to customers"} /></button></div></div><div className="detail-tabs" role="tablist" aria-label={phrase("Customer sections")}><button type="button" role="tab" aria-selected={detailTab === 'general'} className={detailTab === 'general' ? 'active' : ''} onClick={() => { setDetailTab('general'); navigate(`/customers/${selected.id}?tab=general`) }}><Phrase source={"General"} /></button><button type="button" role="tab" aria-selected={detailTab === 'addresses'} className={detailTab === 'addresses' ? 'active' : ''} onClick={() => { setDetailTab('addresses'); navigate(`/customers/${selected.id}?tab=addresses`) }}><Phrase source={"Addresses"} /> <span className="tab-count">{selected.addresses.length}</span></button></div>{error && <p role="alert" className="feedback error-feedback">{error}</p>}{detailTab === 'general' ? <form className="customer-form" onSubmit={updateCustomer}><fieldset><legend><Phrase source={"General information"} /></legend><div className="form-grid"><label><Phrase source={"Legal name"} /><input name="legalName" required maxLength={100} defaultValue={selected.legalName} /></label><label><Phrase source={"Trade name"} /><input name="tradeName" maxLength={100} defaultValue={selected.tradeName ?? ''} /></label><label><Phrase source={"Email"} /><input name="email" type="email" defaultValue={selected.email ?? ''} /></label><label><Phrase source={"Phone"} /><input name="phone" defaultValue={selected.phone ?? ''} /></label><label><Phrase source={"Website"} /><input name="website" type="url" defaultValue={selected.website ?? ''} /></label><label><Phrase source={"Notes"} /><textarea name="notes" defaultValue={selected.notes ?? ''} maxLength={4000} /></label></div></fieldset><p className="concurrency-note"><Phrase source={"Changes use the current customer ETag and preserve the draft when the server reports a conflict."} /></p><button type="submit"><Phrase source={"Save customer"} /></button></form> : <section className="address-section" aria-labelledby="addresses-title"><div className="section-heading"><div><h3 id="addresses-title"><Phrase source={"Addresses"} /></h3><p className="page-description"><Phrase source={"Address changes update the customer ETag."} /></p></div></div><ul className="record-list">{selected.addresses.map(address => <li className="record-card" key={address.id}><form className="address-edit-form" onSubmit={event => void updateAddress(address, event)}><label><Phrase source={"Address line"} /><input name="addressLine1" maxLength={50} defaultValue={address.addressLine1 ?? ''} /></label><label><Phrase source={"Locality"} /><input name="locality" maxLength={50} defaultValue={address.locality ?? ''} /></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" defaultChecked={address.isPrimary} /> <Phrase source={"Primary"} /></label><div className="record-actions"><button type="submit"><Phrase source={"Save address"} /></button><button type="button" className="danger-action" onClick={() => void deleteAddress(address)}><Phrase source={"Delete address"} /></button></div></form></li>)}</ul><form className="customer-form address-create-form" onSubmit={addAddress}><fieldset><legend><Phrase source={"Add address"} /></legend><div className="form-grid"><label><Phrase source={"Label"} /><input name="label" maxLength={50} /></label><label><Phrase source={"Address line"} /><input name="addressLine1" maxLength={50} /></label><label><Phrase source={"Locality"} /><input name="locality" maxLength={50} /></label><label><Phrase source={"Country"} /><select name="countryCode" defaultValue="ES">{countries.map(country => <option key={country.code} value={country.code}>{formatCountryName(country.code, country.name)} ({country.code})</option>)}</select></label><label className="checkbox-label"><input name="isPrimary" type="checkbox" /> <Phrase source={"Primary"} /></label></div></fieldset><button type="submit"><Phrase source={"Add address"} /></button></form></section>}<>{deleteDialogOpen && <div className="customer-delete-overlay"><div className="customer-delete-dialog" role="dialog" aria-modal="true" aria-labelledby="customer-delete-title" aria-describedby="customer-delete-description"><h2 id="customer-delete-title"><Phrase source={"Delete customer?"} /></h2><p id="customer-delete-description"><Phrase source={"This will permanently delete "} /><strong>{selected.legalName}</strong> <Phrase source={"and its addresses. This action cannot be undone."} /></p>{error && <p role="alert" className="feedback error-feedback">{error}</p>}<div className="customer-delete-actions"><button type="button" className="secondary-button" onClick={() => setDeleteDialogOpen(false)} disabled={deleteSubmitting}><Phrase source={"Cancel"} /></button><button type="button" className="danger-action" onClick={() => void deleteCustomer()} disabled={deleteSubmitting}>{deleteSubmitting ? t('activity.deleting') : phrase('Delete')}</button></div></div></div>}</></section>
   return <section className="page-section customer-page" aria-labelledby="customers-title"><div className="page-header"><div><p className="eyebrow"><Phrase source={"Workspace"} /></p><h2 id="customers-title"><Phrase source={"Customers"} /></h2><p className="page-description"><Phrase source={"Shared customer records for your workspace."} /></p></div><button type="button" onClick={() => navigate('/customers/new')}><Phrase source={"New customer"} /></button></div><div className="customer-filters"><label><Phrase source={"Search customers"} /><input aria-label={phrase("Search customers")} value={query} maxLength={100} onChange={event => updateListQuery('q', event.target.value)} /></label><label><Phrase source={"Locality"} /><input aria-label={phrase("Filter by locality")} value={locality} maxLength={50} onChange={event => updateListQuery('locality', event.target.value)} /></label><label><Phrase source={"Status"} /><select aria-label={phrase("Filter by status")} value={activeFilter} onChange={event => updateListQuery('isActive', event.target.value)}><option value=""><Phrase source={"All statuses"} /></option><option value="true"><Phrase source={"Active"} /></option><option value="false"><Phrase source={"Inactive"} /></option></select></label><label><Phrase source={"Country"} /><select aria-label={phrase("Filter by country")} value={countryCode} onChange={event => updateListQuery('countryCode', event.target.value)}><option value=""><Phrase source={"All countries"} /></option>{countries.map(country => <option key={country.code} value={country.code}>{formatCountryName(country.code, country.name)} ({country.code})</option>)}</select></label><label><Phrase source={"Sort"} /><select aria-label={phrase("Sort customers")} value={sort} onChange={event => updateListQuery('sort', event.target.value)}><option value="legalName"><Phrase source={"Name"} /></option><option value="updatedAt"><Phrase source={"Recently updated"} /></option></select></label></div>{loading && <p role="status"><Phrase source={"Loading customers…"} /></p>}{error && <p role="alert" className="feedback error-feedback">{error}</p>}{!loading && items.length === 0 && <p role="status" className="empty-state"><Phrase source={"No customers found."} /></p>}{items.length > 0 && <><div className="customer-table-wrap"><table className="customer-table"><caption className="visually-hidden"><Phrase source={"Customer list"} /></caption><thead><tr><th scope="col"><Phrase source={"Customer"} /></th><th scope="col"><Phrase source={"Tax identifier"} /></th><th scope="col"><Phrase source={"Contact"} /></th><th scope="col"><Phrase source={"Status"} /></th></tr></thead><tbody>{items.map(item => <tr key={item.id}><td><button type="button" className="customer-link" onClick={() => navigate(`/customers/${item.id}`)}><strong>{item.legalName}</strong>{item.tradeName && <small>{item.tradeName}</small>}</button></td><td>{item.taxIdentifier ?? '—'}</td><td>{item.email ?? item.phone ?? '—'}</td><td><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{t(item.isActive ? 'common.active' : 'common.inactive')}</span></td></tr>)}</tbody></table></div><div className="customer-cards" aria-label={t('customer.customerCards')}>{items.map(item => <a href={`/customers/${item.id}`} className="customer-card" key={item.id} onClick={event => { event.preventDefault(); navigate(`/customers/${item.id}`) }}><span><strong>{item.legalName}</strong><small>{item.tradeName ?? item.taxIdentifier ?? t('customer.noAdditionalIdentification')}</small></span><span className={`status-pill ${item.isActive ? 'status-active' : 'status-inactive'}`}>{t(item.isActive ? 'common.active' : 'common.inactive')}</span></a>)}</div></>}<div className="list-footer"><span>{t(total === 1 ? 'customer.customerCount.one' : 'customer.customerCount.many', { count: formatNumber(total) })}</span><nav aria-label={phrase("Customer pagination")} className="customer-pagination"><button type="button" disabled={page <= 1} onClick={() => updateListQuery('page', String(Math.max(1, page - 1)), Math.max(1, page - 1))}><Phrase source={"Previous"} /></button><span><PageCount page={page} total={pageCount} /></span><button type="button" disabled={page >= pageCount} onClick={() => updateListQuery('page', String(Math.min(pageCount, page + 1)), Math.min(pageCount, page + 1))}><Phrase source={"Next"} /></button></nav></div></section>
 }
 

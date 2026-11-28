@@ -52,8 +52,8 @@ public sealed class PasswordRecoveryIntegrationTests(IdentityPostgresFixture pos
         using (var dbScope = factory.Services.CreateScope())
         {
             var db = dbScope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
-            var userManager = dbScope.ServiceProvider.GetRequiredService<UserManager<Dictatia.Api.Identity.Domain.ApplicationUser>>();
-            var inactiveUser = new Dictatia.Api.Identity.Domain.ApplicationUser
+            var userManager = dbScope.ServiceProvider.GetRequiredService<UserManager<Dictatia.Api.Identity.Infrastructure.ApplicationUser>>();
+            var inactiveUser = new Dictatia.Api.Identity.Infrastructure.ApplicationUser
             {
                 UserName = "inactive@example.com",
                 Email = "inactive@example.com",

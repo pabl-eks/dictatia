@@ -19,6 +19,7 @@ public sealed record AssistantQueryDateRangeResolution(
     AssistantQueryAppliedPeriod? AppliedPeriod = null)
 {
     public static AssistantQueryDateRangeResolution None { get; } = new(AssistantQueryDateRangeState.None, null);
+    public static AssistantQueryDateRangeResolution Cleared { get; } = new(AssistantQueryDateRangeState.Resolved, new(null, null));
     public static AssistantQueryDateRangeResolution Unresolved { get; } = new(AssistantQueryDateRangeState.Unresolved, null);
     public static AssistantQueryDateRangeResolution Resolved(DateOnly? fromInclusive, DateOnly? toInclusive) =>
         Resolved(fromInclusive, toInclusive, new AssistantQueryAppliedPeriod(
@@ -168,6 +169,8 @@ public static class AssistantQueryDateRangeResolver
             {
                 case AssistantQueryTemporalKind.NONE:
                     return AssistantQueryDateRangeResolution.None;
+                case AssistantQueryTemporalKind.CLEAR:
+                    return AssistantQueryDateRangeResolution.Cleared;
                 case AssistantQueryTemporalKind.AMBIGUOUS:
                     return AssistantQueryDateRangeResolution.Unresolved;
                 case AssistantQueryTemporalKind.CALENDAR_PERIOD:
@@ -667,10 +670,12 @@ public static class AssistantQueryDateRangeResolver
         {
             AssistantQueryTemporalDirection.PAST => AssistantQueryTemporalDirection.PAST,
             AssistantQueryTemporalDirection.FUTURE => AssistantQueryTemporalDirection.FUTURE,
-            _ => previous.RangeDirection
+            _ => previous.RangeDirection is AssistantQueryTemporalDirection.PAST or AssistantQueryTemporalDirection.FUTURE
+                ? previous.RangeDirection
+                : previous.Intent is AssistantQueryIntent.PENDING_COMMITMENTS or AssistantQueryIntent.UPCOMING_ACTIVITIES
+                    ? AssistantQueryTemporalDirection.FUTURE
+                    : AssistantQueryTemporalDirection.PAST
         };
-        if (direction is not (AssistantQueryTemporalDirection.PAST or AssistantQueryTemporalDirection.FUTURE))
-            return AssistantQueryDateRangeResolution.Unresolved;
 
         if (operation == AssistantQueryTemporalOperation.SHIFT)
         {
@@ -684,15 +689,30 @@ public static class AssistantQueryDateRangeResolver
                 : AssistantQueryDateRangeResolution.Unresolved;
         }
 
-        var edge = temporal.Edge ?? (direction == AssistantQueryTemporalDirection.FUTURE
+        var edge = temporal.Edge ?? (operation == AssistantQueryTemporalOperation.SET_END || direction == AssistantQueryTemporalDirection.FUTURE
             ? AssistantQueryTemporalEdge.END
             : AssistantQueryTemporalEdge.START);
-        if (edge == AssistantQueryTemporalEdge.BOTH)
+        if (edge == AssistantQueryTemporalEdge.BOTH ||
+            operation == AssistantQueryTemporalOperation.SET_END && edge != AssistantQueryTemporalEdge.END)
             return AssistantQueryDateRangeResolution.Unresolved;
 
         DateOnly? from = previous.FromDate;
         DateOnly? to = previous.ToDate;
-        if (edge == AssistantQueryTemporalEdge.END)
+        if (operation == AssistantQueryTemporalOperation.SET_END)
+        {
+            to = AddUnits(today, unit, direction == AssistantQueryTemporalDirection.PAST ? -amount : amount);
+        }
+        else if (operation is AssistantQueryTemporalOperation.EXPAND_BY or AssistantQueryTemporalOperation.SHRINK_BY)
+        {
+            var change = operation == AssistantQueryTemporalOperation.EXPAND_BY ? amount : -amount;
+            if (edge == AssistantQueryTemporalEdge.END && to is { } end)
+                to = AddUnits(end, unit, change);
+            else if (edge == AssistantQueryTemporalEdge.START && from is { } start)
+                from = AddUnits(start, unit, -change);
+            else
+                return AssistantQueryDateRangeResolution.Unresolved;
+        }
+        else if (edge == AssistantQueryTemporalEdge.END)
         {
             if (from is null) return AssistantQueryDateRangeResolution.Unresolved;
             var requestedEnd = AddUnits(from.Value, unit, amount).AddDays(-1);

@@ -265,6 +265,11 @@ button:disabled { cursor: wait; opacity: .65; }
 .activity-card-details { display: grid; gap: .35rem; padding-top: .65rem; border-top: 1px solid #294453; color: #d6e0e9; }
 .activity-card-details p { margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
 .focused-activity { margin-block: 1rem; padding: 1rem; border: 1px solid var(--accent, #74d1c3); border-radius: .75rem; }
+.selected-record { outline: 2px solid var(--accent, #74d1c3); outline-offset: 2px; }
+.selected-record-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: .5rem 1rem; }
+.selected-record-heading h3 { margin-block: 0 .25rem; }
+.selected-record-heading h3, .customer-detail-header h2 { scroll-margin-top: 5rem; }
+.assistant-return-link { display: inline-block; margin-block-end: .5rem; }
 .commitments-section { display: grid; gap: .75rem; margin-top: .65rem; padding-top: .75rem; border-top: 1px solid #294453; }
 .commitments-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; }
 .commitments-heading h4 { margin: 0; color: #78d5c5; }

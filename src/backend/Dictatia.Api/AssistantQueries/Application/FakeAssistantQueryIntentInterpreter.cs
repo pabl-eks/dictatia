@@ -54,6 +54,19 @@ public sealed class FakeAssistantQueryIntentInterpreter : IAssistantQueryIntentI
         cancellationToken.ThrowIfCancellationRequested();
         var text = queryText.Trim();
         var current = Normalize(text);
+        if (conversationContext is not null && ContainsAny(current, "from the candidates", "de los candidatos") &&
+            ParseOrdinal(current) is { } candidateOrdinal)
+        {
+            var selection = conversationContext.PendingCustomerSelection ?? conversationContext;
+            var listFilter = selection.Intent is AssistantQueryIntent.PENDING_COMMITMENTS or AssistantQueryIntent.UPCOMING_ACTIVITIES;
+            if (listFilter || selection.Intent is AssistantQueryIntent.CUSTOMER_LAST_VISIT or AssistantQueryIntent.CUSTOMER_LAST_CALL)
+                return Task.FromResult(new AssistantQueryInterpretation(selection.Intent, selection.Scope,
+                    CustomerReferenceOrdinal: candidateOrdinal, Continuity: AssistantQueryContinuity.REFINEMENT,
+                    ScopeAction: AssistantQueryScopeAction.PRESERVE, OverdueAction: AssistantQueryOverdueAction.PRESERVE,
+                    ActivityAction: AssistantQueryActivityAction.PRESERVE,
+                    CustomerFilterAction: listFilter ? AssistantQueryCustomerFilterAction.SET_REFERENCE : AssistantQueryCustomerFilterAction.NONE));
+        }
+
         var isFollowUp = conversationContext is not null && (FollowUp.IsMatch(current) || ContainsAny(current,
             "include team", "include the team", "solo los vencidos", "only overdue", "amplia la busqueda", "expand the search", "increase the search", "increase the searching period", "reduce la busqueda"));
         var currentPersonal = Regex.IsMatch(current, @"\b(my|mine|i|me|mis|mias|mios|tengo|asignados\s+a\s+mi)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -65,6 +78,7 @@ public sealed class FakeAssistantQueryIntentInterpreter : IAssistantQueryIntentI
         var pastPeriod = ContainsAny(current, "last ", "past ", "previous ", "ultimos ", "ultimas ", "hace ", "ayer", "yesterday", "semana pasada", "mes pasado", "trimestre pasado", "ano pasado");
         var calls = Regex.IsMatch(current, @"\b(?:calls?|phone|llamadas?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         var visits = Regex.IsMatch(current, @"\b(?:visits?|visitas?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var latestCall = calls && ContainsAny(current, "last call", "latest call", "last phone call", "ultima llamada", "ultimo llamado");
 
         AssistantQueryIntent intent;
         if (ContainsAny(current, "what can i ask", "what can i do", "what can you do", "how can you help", "que puedes hacer", "que puedo hacer", "que puedo pregunt", "que puedo consultar", "para que sirves"))
@@ -77,7 +91,7 @@ public sealed class FakeAssistantQueryIntentInterpreter : IAssistantQueryIntentI
         else if (ContainsAny(current, "customer", "customers", "cliente", "clientes") &&
                  ContainsAny(current, "without activity", "no activity", "no visit", "inactive", "sin actividad", "sin visitas", "no visitad"))
             intent = AssistantQueryIntent.CUSTOMER_ACTIVITY_GAPS;
-        else if (calls && ContainsAny(current, "last call", "latest call", "last phone call", "ultima llamada", "ultimo llamado", "ultima llamada telefonica"))
+        else if (latestCall)
             intent = AssistantQueryIntent.CUSTOMER_LAST_CALL;
         else if (visits && ContainsAny(current, "last visit", "latest visit", "ultima visita", "ultimo contacto"))
             intent = AssistantQueryIntent.CUSTOMER_LAST_VISIT;
@@ -101,23 +115,41 @@ public sealed class FakeAssistantQueryIntentInterpreter : IAssistantQueryIntentI
         var activityType = calls ? AssistantQueryActivityType.CALL : visits ? AssistantQueryActivityType.VISIT : (AssistantQueryActivityType?)null;
         if (isFollowUp && activityType is null)
             activityType = conversationContext?.ActivityType;
-        var referenceOrdinal = intent is AssistantQueryIntent.CUSTOMER_LAST_CALL or AssistantQueryIntent.CUSTOMER_LAST_VISIT ? ParseOrdinal(current) : null;
-        if (referenceOrdinal is { } ordinal && conversationContext?.CustomerReferences.All(reference => reference.Ordinal != ordinal) == true)
+        var callCustomerReference = intent == AssistantQueryIntent.CUSTOMER_LAST_CALL && Regex.IsMatch(current,
+            @"\b(?:(?:first|second|third|\d{1,2}(?:st|nd|rd|th)) customer|(?:primer(?:o)?|segundo|tercer(?:o)?) cliente|(?:customer|cliente) \d{1,2})\b",
+            RegexOptions.CultureInvariant);
+        var referenceOrdinal = callCustomerReference || intent == AssistantQueryIntent.CUSTOMER_LAST_VISIT ? ParseOrdinal(current) : null;
+        if (intent == AssistantQueryIntent.CUSTOMER_LAST_VISIT && referenceOrdinal is { } ordinal &&
+            conversationContext?.CustomerReferences.All(reference => reference.Ordinal != ordinal) == true)
             referenceOrdinal = null;
 
+        var callCustomerSpecified = callCustomerReference;
         string? customerName = null;
         if (intent is AssistantQueryIntent.CUSTOMER_LAST_CALL or AssistantQueryIntent.CUSTOMER_LAST_VISIT && referenceOrdinal is null)
         {
-            var marker = calls ? (current.IndexOf(" with ", StringComparison.Ordinal) >= 0 ? " with " : " de ") : (current.IndexOf(" for ", StringComparison.Ordinal) >= 0 ? " for " : " de ");
-            var markerIndex = current.IndexOf(marker, StringComparison.Ordinal);
-            if (markerIndex >= 0)
+            var marker = Regex.Match(text, calls ? @"\s(with|con|de)\s" : @"\s(for|de)\s", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (marker.Success)
             {
-                var name = text[(markerIndex + marker.Length)..].Trim().TrimEnd('?', '.', ' ');
-                if (name.Length is > 0 and <= 100) customerName = name;
+                var name = text[(marker.Index + marker.Length)..].Trim().TrimEnd('?', '.', ' ');
+                var dateAfterDe = intent == AssistantQueryIntent.CUSTOMER_LAST_CALL &&
+                    marker.Groups[1].Value.Equals("de", StringComparison.OrdinalIgnoreCase) &&
+                    AssistantQueryDateRangeResolver.HasTemporalCue(Normalize(name));
+                callCustomerSpecified = !dateAfterDe;
+                if (!dateAfterDe && name.Length is > 0 and <= 100) customerName = name;
             }
         }
 
         var temporal = ParseTemporal(current, text, conversationContext, isFollowUp);
+        var latestCallAcrossCustomers = intent == AssistantQueryIntent.CUSTOMER_LAST_CALL && !callCustomerSpecified &&
+            !(isFollowUp && conversationContext?.CustomerFilterId is not null);
+        if (latestCallAcrossCustomers)
+        {
+            intent = AssistantQueryIntent.RECENT_CALLS;
+            if (temporal?.Kind == AssistantQueryTemporalKind.NONE && !isFollowUp)
+                temporal = new(AssistantQueryTemporalKind.CLEAR);
+        }
+        if (intent == AssistantQueryIntent.CUSTOMER_LAST_CALL)
+            activityType = null;
         var scopeAction = isFollowUp && !currentPersonal && !currentTeam
             ? AssistantQueryScopeAction.PRESERVE : AssistantQueryScopeAction.SET;
         if (isFollowUp && !currentPersonal && !currentTeam && conversationContext is not null)
@@ -127,7 +159,7 @@ public sealed class FakeAssistantQueryIntentInterpreter : IAssistantQueryIntentI
         var activityAction = calls || visits ? AssistantQueryActivityAction.SET
             : isFollowUp ? AssistantQueryActivityAction.PRESERVE : AssistantQueryActivityAction.SET;
         var customerFilterAction = AssistantQueryCustomerFilterAction.NONE;
-        var filterName = ExtractCustomerFilterName(text);
+        var filterName = intent == AssistantQueryIntent.CUSTOMER_LAST_CALL ? null : ExtractCustomerFilterName(text);
         if (filterName is not null && AssistantQueryDateRangeResolver.HasTemporalCue(Normalize(filterName)))
             filterName = null;
         if (filterName is not null)
@@ -143,10 +175,11 @@ public sealed class FakeAssistantQueryIntentInterpreter : IAssistantQueryIntentI
         return Task.FromResult(new AssistantQueryInterpretation(intent, scope, days, customerName, overdueOnly, activityType, referenceOrdinal,
             Continuity: isFollowUp ? AssistantQueryContinuity.REFINEMENT : AssistantQueryContinuity.NEW_QUERY,
             ScopeAction: scopeAction, OverdueAction: overdueAction, ActivityAction: activityAction,
-            CustomerFilterAction: customerFilterAction, Temporal: temporal));
+            CustomerFilterAction: customerFilterAction, Temporal: temporal, ResultLimit: latestCallAcrossCustomers ? 1 : null,
+            SortOrder: latestCallAcrossCustomers ? AssistantQuerySortOrder.DESC : null));
     }
 
-    private static AssistantQueryTemporalIntent ParseTemporal(string normalized, string original,
+    private static AssistantQueryTemporalIntent? ParseTemporal(string normalized, string original,
         AssistantQueryConversationContext? context, bool isFollowUp)
     {
         var number = @"(?<count>\d{1,4}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|quince|veinte|treinta|sesenta|noventa|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)";
@@ -210,7 +243,8 @@ public sealed class FakeAssistantQueryIntentInterpreter : IAssistantQueryIntentI
             var past = isAgo || ContainsAny(relative.Value, "hace");
             return new(AssistantQueryTemporalKind.RELATIVE_POINT, past ? AssistantQueryTemporalDirection.PAST : AssistantQueryTemporalDirection.FUTURE, pointUnit, pointAmount);
         }
-        return new(AssistantQueryTemporalKind.NONE);
+        // Leave unmatched date wording to the legacy resolver, including unresolved cues.
+        return AssistantQueryDateRangeResolver.HasTemporalCue(original) ? null : new(AssistantQueryTemporalKind.NONE);
     }
 
     private static string? ExtractCustomerFilterName(string original)

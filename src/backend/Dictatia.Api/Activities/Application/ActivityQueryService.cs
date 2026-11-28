@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Dictatia.Api.Activities.Domain;
+using Dictatia.Api.Customers.Application;
 using Dictatia.Api.Identity.Infrastructure;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
@@ -13,6 +14,14 @@ public enum ActivityTimelineSection
     Upcoming,
     History
 }
+
+public enum ActivitySearchType
+{
+    Visit,
+    Call
+}
+
+public sealed record ActivitySearchItem(Guid Id, Guid CustomerId, string Title, DateTime StartsAtUtc, string Status);
 
 public sealed record ActivityTimelineQuery(
     Guid? CustomerId,
@@ -53,6 +62,7 @@ public sealed record ActivityTimelineResult(
 /// </summary>
 public sealed class ActivityQueryService(
     DictatiaDbContext db,
+    CustomerService customers,
     IDataProtectionProvider dataProtectionProvider,
     TimeProvider timeProvider)
 {
@@ -65,7 +75,7 @@ public sealed class ActivityQueryService(
     public async Task<ActivityTimelineResult> ListAsync(ActivityTimelineQuery request, CancellationToken cancellationToken)
     {
         if (request.RequireCustomer && request.CustomerId is { } customerId &&
-            !await db.Customers.AsNoTracking().AnyAsync(customer => customer.Id == customerId, cancellationToken))
+            !await customers.CustomerExistsAsync(customerId, cancellationToken))
             return ActivityTimelineResult.NotFound(request.Section);
 
         var reference = DecodeTimelineReference(request);
@@ -84,8 +94,10 @@ public sealed class ActivityQueryService(
         if (request.CustomerId is { } scopedCustomerId)
             query = query.Where(activity => activity.CustomerId == scopedCustomerId);
         if (request.CommercialGroupId is { } groupId)
-            query = query.Where(activity => db.Customers.Any(customer =>
-                customer.Id == activity.CustomerId && customer.CommercialGroupId == groupId));
+        {
+            var memberIds = customers.CustomerIdsInCommercialGroup(groupId);
+            query = query.Where(activity => memberIds.Contains(activity.CustomerId));
+        }
         if (request.Type is { } type) query = query.Where(activity => activity.Type == type);
         if (request.Status is { } status) query = query.Where(activity => activity.Status == status);
         if (!string.IsNullOrWhiteSpace(request.Query))
@@ -124,6 +136,41 @@ public sealed class ActivityQueryService(
             ? EncodeCursor(request, asOfUtc, rows[^1].StartsAtUtc, rows[^1].Id, timelineReference)
             : null;
         return new ActivityTimelineResult(rows, nextCursor, hasMore, asOfUtc, request.Section, timelineReference, [], false);
+    }
+
+    // Assistant queries are single pages with a total over exactly the same filters.
+    public async Task<(IReadOnlyList<ActivitySearchItem> Items, int Total)> SearchAsync(
+        Guid? customerId, Guid? responsibleUserId, ActivitySearchType? type, bool upcoming,
+        DateTime? fromUtc, DateTime? toUtc, IReadOnlyList<string> titleTerms,
+        bool descending, int limit, CancellationToken cancellationToken)
+    {
+        var status = upcoming ? ActivityStatus.PLANNED : ActivityStatus.COMPLETED;
+        var query = db.Activities.AsNoTracking().Where(activity => activity.Status == status);
+        if (customerId is { } customer) query = query.Where(activity => activity.CustomerId == customer);
+        if (responsibleUserId is { } owner) query = query.Where(activity => activity.ResponsibleUserId == owner);
+        if (type is { } filter)
+        {
+            var activityType = ToDomainType(filter);
+            query = query.Where(activity => activity.Type == activityType);
+        }
+        if (fromUtc is { } from) query = query.Where(activity => activity.StartsAtUtc >= from);
+        if (toUtc is { } to) query = query.Where(activity => activity.StartsAtUtc <= to);
+        foreach (var term in titleTerms)
+        {
+            var pattern = $"%{EscapeLike(term)}%";
+            query = query.Where(activity => EF.Functions.ILike(activity.Title, pattern, "\\"));
+        }
+
+        var total = await query.CountAsync(cancellationToken);
+        var ordered = descending
+            ? query.OrderByDescending(activity => activity.StartsAtUtc).ThenByDescending(activity => activity.Id)
+            : query.OrderBy(activity => activity.StartsAtUtc).ThenBy(activity => activity.Id);
+        var statusName = status.ToString();
+        var items = await ordered.Take(limit)
+            .Select(activity => new ActivitySearchItem(activity.Id, activity.CustomerId, activity.Title,
+                activity.StartsAtUtc, statusName))
+            .ToListAsync(cancellationToken);
+        return (items, total);
     }
 
     public Task<int> CountCompletedVisitsSinceAsync(
@@ -173,16 +220,29 @@ public sealed class ActivityQueryService(
         DateTime fromUtc,
         DateTime toUtc,
         Guid? responsibleUserId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ActivitySearchType? type = null)
     {
         var ids = customerIds.Distinct().ToArray();
         if (ids.Length == 0) return [];
         var query = db.Activities.AsNoTracking()
             .Where(activity => ids.Contains(activity.CustomerId) && activity.StartsAtUtc >= fromUtc && activity.StartsAtUtc <= toUtc && activity.Status == ActivityStatus.COMPLETED);
         if (responsibleUserId is { } ownerId) query = query.Where(activity => activity.ResponsibleUserId == ownerId);
+        if (type is { } filter)
+        {
+            var activityType = ToDomainType(filter);
+            query = query.Where(activity => activity.Type == activityType);
+        }
         var activeIds = await query.Select(activity => activity.CustomerId).Distinct().ToListAsync(cancellationToken);
         return activeIds.ToHashSet();
     }
+
+    private static ActivityType ToDomainType(ActivitySearchType type) => type switch
+    {
+        ActivitySearchType.Visit => ActivityType.VISIT,
+        ActivitySearchType.Call => ActivityType.CALL,
+        _ => throw new ArgumentOutOfRangeException(nameof(type))
+    };
     private (TimelineReferencePayload? Value, Dictionary<string, string[]> Errors) DecodeTimelineReference(ActivityTimelineQuery request)
     {
         if (string.IsNullOrWhiteSpace(request.TimelineReference)) return (null, []);

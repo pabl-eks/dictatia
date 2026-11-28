@@ -152,7 +152,7 @@ public static class MapEndpoints
             return false;
         }
 
-        if (await authentication.GetActiveIdentityAsync(context.User, cancellationToken) is not null) return true;
+        if (await authentication.GetActiveUserIdAsync(context.User, cancellationToken) is not null) return true;
         await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized", "unauthorized");
         return false;
     }

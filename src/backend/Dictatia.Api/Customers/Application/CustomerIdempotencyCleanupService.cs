@@ -1,5 +1,6 @@
 using System.Data.Common;
 using Dictatia.Api.Identity.Infrastructure;
+using Dictatia.Api.Shared.Application;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -36,8 +37,9 @@ public sealed class CustomerIdempotencyCleanupService(
                 return 0;
             }
 
-            var deleted = await DeleteExpiredBatchAsync(db, transaction, "CustomerCreationOperations", cancellationToken);
-            deleted += await DeleteExpiredBatchAsync(db, transaction, "CommercialGroupCreationOperations", cancellationToken);
+            var idempotency = scope.ServiceProvider.GetRequiredService<IdempotencyStore>();
+            var deleted = await idempotency.DeleteExpiredBatchAsync(BatchSize, cancellationToken);
+            deleted += await DeleteExpiredCommercialGroupBatchAsync(db, transaction, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             if (deleted > 0) logger.LogInformation("Removed {Count} expired customer and commercial-group idempotency records", deleted);
             return deleted;
@@ -62,28 +64,21 @@ public sealed class CustomerIdempotencyCleanupService(
         return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
-    private static async Task<int> DeleteExpiredBatchAsync(
+    private static async Task<int> DeleteExpiredCommercialGroupBatchAsync(
         DictatiaDbContext db,
         IDbContextTransaction transaction,
-        string tableName,
         CancellationToken cancellationToken)
     {
-        var table = tableName switch
-        {
-            "CustomerCreationOperations" => "CustomerCreationOperations",
-            "CommercialGroupCreationOperations" => "CommercialGroupCreationOperations",
-            _ => throw new ArgumentOutOfRangeException(nameof(tableName))
-        };
         await using var command = CreateCommand(db, transaction, $"""
             WITH expired AS (
                 SELECT "Id"
-                FROM "dictatia"."{table}"
+                FROM "dictatia"."CommercialGroupCreationOperations"
                 WHERE "ExpiresAtUtc" < CURRENT_TIMESTAMP
                 ORDER BY "ExpiresAtUtc", "Id"
                 LIMIT {BatchSize}
                 FOR UPDATE SKIP LOCKED
             )
-            DELETE FROM "dictatia"."{table}" operation
+            DELETE FROM "dictatia"."CommercialGroupCreationOperations" operation
             USING expired
             WHERE operation."Id" = expired."Id";
             """);

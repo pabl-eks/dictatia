@@ -30,7 +30,7 @@ for their acceptance evidence and remaining manual verification.
 - MVP-015.1 Localization is DONE. It provides the English/Spanish interface and transactional email preferences; it does not close the global release gate.
 - MVP-015.2 Opt-in demo data is DONE. It is an explicit Admin action and is limited to an empty workspace.
 - Merged implementation follow-ups include PR #27 rate-limit hardening and PR #28 localization completion plus the AI Job retry idempotency CI correction. They do not change the MVP-015 slice numbers.
-- An approved unnumbered Conversational Home and Login Experience completion is implemented and awaits integrated functional validation before MVP-015.3. Home keeps only compact semantic context in authenticated-session memory, supports Visit/Call follow-ups and direct recording with a browser fallback. Login preserves the existing auth lifecycle, rate limits and localization.
+- The approved unnumbered Conversational Home and Login Experience is implemented. Home keeps compact semantic context in authenticated-session memory, supports Visit/Call follow-ups and direct recording with a browser fallback. Login preserves the existing auth lifecycle, rate limits and localization. The [final integration evidence](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#final-candidate-closure-evidence) records resolution of the architecture findings, the owner's demo regression and acceptance of assistant v8.1. Review, remote CI and integration into main precede MVP-015.3.
 - MVP-015.3 deployment, backup/restore and release verification remains PLANNED and has not started.
 
 ### MVP essentials

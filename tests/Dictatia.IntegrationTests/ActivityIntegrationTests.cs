@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Data.Common;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -11,6 +13,8 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using Xunit;
@@ -599,7 +603,8 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
     public async Task Activity_timelines_apply_customer_group_filters_and_reject_conflicting_scope()
     {
         await postgres.ResetAsync();
-        using var factory = CreateFactory();
+        var commands = new TimelineCommandRecorder();
+        using var factory = CreateFactory(timelineCommands: commands);
         using var client = factory.CreateClient();
         await BootstrapAsync(client);
         var csrf = await GetCsrfAsync(client);
@@ -613,15 +618,39 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         Assert.Equal(HttpStatusCode.Created, groupedCustomerResponse.StatusCode);
         var groupedCustomer = (await groupedCustomerResponse.Content.ReadFromJsonAsync<CustomerBody>())!;
         var otherCustomer = await CreateCustomerAsync(client, csrf, "Other timeline customer", "activity-customer-0013");
-        await CreateActivityAsync(client, groupedCustomer.Id, csrf, DateTime.UtcNow.AddMinutes(15), "activity-create-0017", "PLANNED");
-        await CreateActivityAsync(client, otherCustomer.Id, csrf, DateTime.UtcNow.AddMinutes(15), "activity-create-0018", "PLANNED");
+        var start = DateTime.UtcNow.AddMinutes(15);
+        await CreateActivityAsync(client, otherCustomer.Id, csrf, start, "activity-create-0018", "PLANNED", title: "Matching outside group");
+        await CreateActivityAsync(client, groupedCustomer.Id, csrf, start, "activity-group-excluded", "PLANNED", title: "Other subject");
+        var first = await CreateActivityAsync(client, groupedCustomer.Id, csrf, start.AddMinutes(1), "activity-create-0017", "PLANNED", title: "Matching one");
+        var second = await CreateActivityAsync(client, groupedCustomer.Id, csrf, start.AddMinutes(1), "activity-group-second", "PLANNED", title: "Matching two");
+        var path = $"/api/v1/activities?commercialGroupId={group.Id:D}&section=upcoming&q=matching&limit=1";
 
-        var groupTimeline = await GetTimelineAsync(client, $"/api/v1/activities?commercialGroupId={group.Id}&section=upcoming");
-        Assert.NotEmpty(groupTimeline.Items);
-        Assert.All(groupTimeline.Items, item => Assert.Equal(groupedCustomer.Id, item.CustomerId));
+        commands.Queries.Clear();
+        var groupTimeline = await GetTimelineAsync(client, path);
+        Assert.True(groupTimeline.HasMore);
+        Assert.NotNull(groupTimeline.NextCursor);
+        var sql = Assert.Single(commands.Queries);
+        Assert.Contains("\"Activities\"", sql, StringComparison.Ordinal);
+        Assert.Contains("\"Customers\"", sql, StringComparison.Ordinal);
+        Assert.Contains("ORDER BY", sql, StringComparison.Ordinal);
+        Assert.Contains("LIMIT", sql, StringComparison.Ordinal);
+
+        commands.Queries.Clear();
+        var nextGroupPage = await GetTimelineAsync(client, path + "&cursor=" + Uri.EscapeDataString(groupTimeline.NextCursor!));
+        Assert.False(nextGroupPage.HasMore);
+        Assert.Null(nextGroupPage.NextCursor);
+        Assert.Single(commands.Queries);
+        Assert.Equal(new[] { first.Id, second.Id }.Order(), groupTimeline.Items.Concat(nextGroupPage.Items).Select(item => item.Id));
         var customerTimeline = await GetTimelineAsync(client, $"/api/v1/customers/{groupedCustomer.Id}/activities?section=upcoming");
-        Assert.Single(customerTimeline.Items);
-        Assert.Equal(groupedCustomer.Id, customerTimeline.Items[0].CustomerId);
+        Assert.Equal(3, customerTimeline.Items.Length);
+        Assert.All(customerTimeline.Items, item => Assert.Equal(groupedCustomer.Id, item.CustomerId));
+
+        var noMatches = await GetTimelineAsync(client, $"/api/v1/activities?commercialGroupId={group.Id:D}&section=history");
+        Assert.Empty(noMatches.Items);
+        Assert.False(noMatches.HasMore);
+
+        using var missing = await client.GetAsync($"/api/v1/customers/{Guid.NewGuid():D}/activities?section=upcoming");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
 
         var conflict = await client.GetAsync($"/api/v1/activities?customerId={groupedCustomer.Id}&commercialGroupId={group.Id}");
         Assert.Equal(HttpStatusCode.BadRequest, conflict.StatusCode);
@@ -728,7 +757,7 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         Assert.Equal(HttpStatusCode.Forbidden, (await write.GetAsync("/api/v1/activities?section=upcoming")).StatusCode);
     }
 
-    private WebApplicationFactory<Program> CreateFactory(TimeProvider? timeProvider = null) => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+    private WebApplicationFactory<Program> CreateFactory(TimeProvider? timeProvider = null, TimelineCommandRecorder? timelineCommands = null) => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
     {
         builder.UseEnvironment("Testing");
         builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -738,7 +767,24 @@ public sealed class ActivityIntegrationTests(IdentityPostgresFixture postgres) :
         }));
         if (timeProvider is not null)
             builder.ConfigureTestServices(services => services.AddSingleton<TimeProvider>(timeProvider));
+        if (timelineCommands is not null)
+            builder.ConfigureTestServices(services =>
+                services.ConfigureDbContext<DictatiaDbContext>(options => options.AddInterceptors(timelineCommands)));
     });
+
+    private sealed class TimelineCommandRecorder : DbCommandInterceptor
+    {
+        public ConcurrentQueue<string> Queries { get; } = new();
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("\"Activities\"", StringComparison.Ordinal) ||
+                command.CommandText.Contains("\"Customers\"", StringComparison.Ordinal))
+                Queries.Enqueue(command.CommandText);
+            return ValueTask.FromResult(result);
+        }
+    }
 
     private static async Task BootstrapAsync(HttpClient client) =>
         Assert.Equal(HttpStatusCode.Created, (await SendJsonAsync(client, HttpMethod.Post, "/api/v1/auth/bootstrap", "{\"email\":\"admin@example.com\",\"displayName\":\"First Admin\",\"password\":\"Password123!\"}", await GetCsrfAsync(client))).StatusCode);

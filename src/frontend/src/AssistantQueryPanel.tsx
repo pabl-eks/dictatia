@@ -1,42 +1,42 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import './AssistantQueryPanel.css'
 import { useLocalization } from './localization'
-import { useAssistantQuerySession, type AssistantConversationTurn, type AssistantQueryAppliedPeriod, type AssistantQueryItem, type AssistantQueryResponse } from './AssistantQuerySession'
-
-type Problem = { code?: string; transcribedQueryText?: string }
-
-class AssistantSessionExpiredError extends Error {}
+import { assistantResultPath } from './assistantNavigation'
+import { MAX_ASSISTANT_AUDIO_UPLOAD_BYTES, useAssistantQuerySession, type AssistantConversationTurn, type AssistantQueryAppliedPeriod, type AssistantQueryItem, type AssistantQueryResponse } from './AssistantQuerySession'
 
 const MAX_RECORDING_MILLISECONDS = 60_000
-const MAX_AUDIO_UPLOAD_BYTES = 25_000_000
 const AUDIO_MIME_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']
 const SILENCE_DETECTION_INTERVAL_MILLISECONDS = 100
 const SILENCE_STOP_AFTER_MILLISECONDS = 1_500
 const VOICE_ACTIVITY_RMS_THRESHOLD = 0.018
-const MAX_VISIBLE_TURNS = 40
 
-function getTimeZoneId() {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined } catch { return undefined }
-}
-
-export function AssistantQueryPanel() {
+export function AssistantQueryPanel({ navigate }: { navigate?: (path: string) => boolean } = {}) {
   const { t, formatDate, formatNumber } = useLocalization()
-  const { conversation, setConversation, semanticContext, setSemanticContext, clearConversation } = useAssistantQuerySession()
-  const [queryText, setQueryText] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const [pending, setPending] = useState(false)
+  const { conversation, semanticContext, clearConversation, queryText, setQueryText, error, setError,
+    pending, pendingQuestion, scrollPosition, submitText: sendText, retryTextTurn: retry, submitVoice: sendVoice } = useAssistantQuerySession()
   const [recording, setRecording] = useState(false)
-  const [pendingQuestion, setPendingQuestion] = useState<string | null>(null)
   const queryInput = useRef<HTMLTextAreaElement | null>(null)
   const conversationEnd = useRef<HTMLDivElement | null>(null)
-  const currentTurnId = useRef(conversation.reduce((maximum, turn) => Math.max(maximum, turn.id), 0))
-  const requestGeneration = useRef(0)
-  const activeRequest = useRef<AbortController | null>(null)
   const followConversation = useRef(false)
-
-  const addTurn = useCallback((turn: AssistantConversationTurn) => setConversation(current => [...current, turn].slice(-MAX_VISIBLE_TURNS)), [setConversation])
-  const updateTurn = useCallback((id: number, update: Partial<AssistantConversationTurn>) => setConversation(current => current.map(turn => turn.id === id ? { ...turn, ...update } : turn)), [setConversation])
   const shouldFollowLatestMessage = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 240
+
+  useLayoutEffect(() => {
+    const position = scrollPosition.current
+    const frame = position === null ? null : window.requestAnimationFrame(() => {
+      if (window.scrollY !== position) window.scrollTo({ top: position, behavior: 'instant' })
+    })
+    return () => {
+      if (frame !== null) window.cancelAnimationFrame(frame)
+      scrollPosition.current = window.scrollY
+    }
+  }, [scrollPosition])
+
+  useLayoutEffect(() => {
+    const field = queryInput.current
+    if (!field) return
+    field.style.height = 'auto'
+    if (queryText) field.style.height = `${Math.min(field.scrollHeight, 240)}px`
+  }, [queryText])
 
   useEffect(() => {
     if (!followConversation.current) return
@@ -62,6 +62,7 @@ export function AssistantQueryPanel() {
   const speechDetected = useRef(false)
   const lastVoiceActivityAt = useRef(0)
   const discardRecordingOnStop = useRef(false)
+  const captureGeneration = useRef(0)
 
   const periodSummary = (period?: AssistantQueryAppliedPeriod | null) => {
     if (!period) return null
@@ -132,6 +133,8 @@ export function AssistantQueryPanel() {
           answer = value.total === 0 ? t('assistant.answer.noRecentVisits') : t('assistant.answer.recentVisits', { count: value.total }); break
         case 'RECENT_CALLS':
           answer = value.total === 0 ? t('assistant.answer.noRecentCalls') : t('assistant.answer.recentCalls', { count: value.total }); break
+        case 'RECENT_ACTIVITIES':
+          answer = t('assistant.answer.completedActivities', { count: formatNumber(value.total) }); break
         case 'UPCOMING_ACTIVITIES':
           answer = value.total === 0 ? t('assistant.answer.noUpcomingActivities') : t('assistant.answer.upcomingActivities', { count: value.total }); break
         case 'CUSTOMER_LAST_VISIT': {
@@ -148,13 +151,20 @@ export function AssistantQueryPanel() {
             : t('assistant.answer.noCustomerLastCall')
           break
         }
-        case 'CUSTOMER_ACTIVITY_GAPS':
-          answer = value.total === 0 ? t('assistant.answer.noCustomerGaps') : t('assistant.answer.customerGaps', { count: value.total }); break
+        case 'CUSTOMER_ACTIVITY_GAPS': {
+          const type = value.conversationContext?.activityType
+          answer = type === 'VISIT' ? t('assistant.answer.visitGaps', { count: formatNumber(value.total) })
+            : type === 'CALL' ? t('assistant.answer.callGaps', { count: formatNumber(value.total) })
+              : value.total === 0 ? t('assistant.answer.noCustomerGaps') : t('assistant.answer.customerGaps', { count: value.total })
+          break
+        }
         default:
           answer = t('assistant.answer.generic', { count: value.total }); break
       }
     }
-    const period = periodSummary(value.appliedPeriod)
+    const period = value.status === 'ANSWER' && value.conversationContext?.unrestrictedPeriod
+      ? t(value.intent === 'UPCOMING_ACTIVITIES' ? 'assistant.period.openFuture' : 'assistant.period.unrestricted')
+      : periodSummary(value.appliedPeriod)
     if (!period) return answer
     if (value.intent === 'PENDING_COMMITMENTS' && value.total === 0)
       return t('assistant.answer.noCommitmentsDuringPeriod', { period })
@@ -178,8 +188,19 @@ export function AssistantQueryPanel() {
     return null
   }
 
+  const isCurrentCandidateList = (value: AssistantQueryResponse) => {
+    if (!semanticContext?.pendingCustomerSelection && semanticContext?.recentExchanges?.length) return false
+    const current = semanticContext?.pendingCustomerSelection ?? semanticContext
+    return current?.intent === value.intent &&
+      current.customerReferences.length === value.items.length &&
+      current.customerReferences.every((reference, index) =>
+        reference.ordinal === index + 1 && reference.customerId === value.items[index].recordId)
+  }
+
   const renderAnswer = (value: AssistantQueryResponse) => <div className="assistant-query-answer">
     <p className="assistant-query-answer-text">{assistantAnswerText(value)}</p>
+    {value.status === 'ANSWER' && value.conversationContext?.titleSearch &&
+      <p>{t('assistant.titleFilter', { terms: value.conversationContext.titleSearch })}</p>}
     {value.intent === 'CAPABILITY_DISCOVERY' && <div className="assistant-query-examples" aria-label={t('assistant.examples')}>
       {(['assistant.example.commitments', 'assistant.example.visits', 'assistant.example.calls', 'assistant.example.lastCall'] as const).map(key => (
         <button type="button" key={key} onClick={() => { const example = t(key); void submitText(example) }} disabled={pending || recording}>{t(key)}</button>
@@ -187,199 +208,54 @@ export function AssistantQueryPanel() {
     </div>}
     {value.items.length > 0 && <ul className="assistant-query-results">
       {value.items.map((item, index) => <li key={`${item.recordType}:${item.recordId}`}>
-        <a href={item.href}>{item.title}</a>
+        <a href={assistantResultPath(item)} onClick={navigateLink}>{item.title}</a>
         <p>{assistantItemMeta(item)}</p>
         {value.status === 'CLARIFICATION' && value.clarificationCode === 'AMBIGUOUS_CUSTOMER' && item.recordType === 'CUSTOMER' &&
-          <button type="button" className="secondary-button" onClick={() => void submitText(t('assistant.customerOrdinalQuestion', { ordinal: formatNumber(index + 1) }))} disabled={pending || recording}>
+          <button type="button" className="secondary-button" onClick={() => void submitText(t('assistant.customerOrdinalQuestion', { ordinal: formatNumber(index + 1) }))} disabled={pending || recording || !isCurrentCandidateList(value)}>
             {t('assistant.selectCustomerCandidate', { customer: item.title })}
           </button>}
       </li>)}
     </ul>}
-    {value.hasMore && <p className="assistant-query-more">{t('assistant.moreResults')}</p>}
-    {value.status === 'PROPOSAL_REQUIRED' && <p><a href="/private-notes">{t('assistant.openPrivateNotes')}</a></p>}
+    {value.hasMore && <p className="assistant-query-more">
+      {value.conversationContext?.resultLimit && value.items.length < value.total
+        ? t('assistant.showingResults', { shown: formatNumber(value.items.length), total: formatNumber(value.total) })
+        : t('assistant.moreResults')}
+    </p>}
+    {value.status === 'PROPOSAL_REQUIRED' && <p><a href="/private-notes" onClick={navigateLink}>{t('assistant.openPrivateNotes')}</a></p>}
   </div>
 
   const resetConversation = () => {
-    requestGeneration.current += 1
-    activeRequest.current?.abort()
-    activeRequest.current = null
+    followConversation.current = false
+    captureGeneration.current += 1
     clearConversation()
-    setQueryText('')
-    setError(null)
-    setPending(false)
-    setPendingQuestion(null)
+    if (window.scrollY) window.scrollTo({ top: 0, behavior: 'instant' })
   }
 
-  const getCsrfToken = useCallback(async () => {
-    const response = await fetch('/api/v1/auth/csrf', { credentials: 'include', cache: 'no-store' })
-    if (!response.ok) {
-      if (response.status === 401) {
-        clearConversation()
-        throw new AssistantSessionExpiredError(t('auth.sessionUnverified'))
-      }
-      throw new Error(t('auth.sessionUnverified'))
-    }
-    const body = await response.json() as { token?: string }
-    if (!body.token) throw new Error(t('auth.sessionUnverified'))
-    return body.token
-  }, [clearConversation, t])
+  const navigateLink = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!navigate || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    const target = event.currentTarget.getAttribute('href')
+    if (!target) return
+    event.preventDefault()
+    navigate(target)
+  }
 
-  const readProblem = useCallback(async (response: Response): Promise<Problem> => {
-    try { return await response.json() as Problem } catch { return {} }
-  }, [])
-
-  const failureMessage = useCallback((problem: Problem, voice = false) => {
-    if (problem.code === 'csrf_validation_failed') return t('error.assistantCsrfFailed')
-    if (problem.code === 'rate_limited') return t('error.assistantRateLimited')
-    if (problem.code === 'forbidden') return t('error.assistantPermissionDenied')
-    if (problem.code === 'assistant_query_unavailable' || problem.code === 'assistant_query_transcription_unavailable') return t('error.assistantUnavailable')
-    if (problem.code === 'assistant_query_timeout' || problem.code === 'assistant_query_transcription_timeout') return t('error.assistantTimeout')
-    if (problem.code === 'validation_error' || problem.code === 'invalid_json') return t('error.assistantQueryInvalid')
-    if (problem.code === 'assistant_query_provider_failure' || problem.code === 'internal_error') return t('error.assistantFailed')
-    if (problem.code === 'assistant_query_transcription_failure') return t('error.assistantTranscriptionFailed')
-    return voice ? t('error.assistantTranscriptionFailed') : t('error.assistantFailed')
-  }, [t])
-
-  const runTextQuestion = useCallback(async (question: string, turnId: number,
-    contextSnapshot: AssistantConversationTurn['retryContext']) => {
-    const generation = ++requestGeneration.current
-    setPending(true)
-    setPendingQuestion(question)
-    setError(null)
-    updateTurn(turnId, { state: 'pending', error: undefined, retryable: false })
-    const controller = new AbortController()
-    activeRequest.current?.abort()
-    activeRequest.current = controller
-    try {
-      const csrf = await getCsrfToken()
-      if (generation !== requestGeneration.current) return
-      const response = await fetch('/api/v1/assistant/queries', {
-        method: 'POST',
-        credentials: 'include',
-        cache: 'no-store',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf },
-        body: JSON.stringify({
-          queryText: question,
-          timeZoneId: getTimeZoneId(),
-          ...(contextSnapshot ? { conversationContext: contextSnapshot } : {}),
-        }),
-        signal: controller.signal,
-      })
-      if (!response.ok) {
-        const problem = await readProblem(response)
-        if (response.status === 401) {
-          clearConversation()
-          throw new AssistantSessionExpiredError(t('auth.sessionUnverified'))
-        }
-        const retryable = [408, 429, 502, 503, 504].includes(response.status) || problem.code === 'csrf_validation_failed'
-        throw Object.assign(new Error(failureMessage(problem)), { retryable })
-      }
-      const result = await response.json() as AssistantQueryResponse
-      if (generation !== requestGeneration.current) return
-      if (result.status === 'ANSWER') setSemanticContext(result.conversationContext)
-      else if (result.status === 'CLARIFICATION' && result.conversationContext) setSemanticContext(result.conversationContext)
-      updateTurn(turnId, { state: 'answered', answer: result, retryContext: undefined, retryable: false })
-    } catch (caught) {
-      if (generation === requestGeneration.current) {
-        if (caught instanceof AssistantSessionExpiredError) {
-          clearConversation()
-          setError(caught.message)
-          return
-        }
-        const failure = caught as Error & { retryable?: boolean }
-        updateTurn(turnId, {
-          state: 'error',
-          error: failure instanceof Error ? failure.message : t('error.assistantFailed'),
-          retryable: failure.retryable ?? true,
-        })
-      }
-    } finally {
-      if (generation === requestGeneration.current) { setPending(false); setPendingQuestion(null) }
-    }
-  }, [clearConversation, failureMessage, getCsrfToken, readProblem, setSemanticContext, t, updateTurn])
-
-  const submitText = useCallback(async (text: string) => {
-    const question = text.trim()
-    if (!question || pending || recording) return
-    const turnId = ++currentTurnId.current
-    const contextSnapshot = semanticContext
+  const submitText = (text: string) => {
+    if (pending || recording) return
     followConversation.current = shouldFollowLatestMessage()
-    addTurn({ id: turnId, question, state: 'pending', retryContext: contextSnapshot })
-    setQueryText('')
-    if (queryInput.current) queryInput.current.style.height = 'auto'
-    void runTextQuestion(question, turnId, contextSnapshot)
-  }, [addTurn, pending, recording, runTextQuestion, semanticContext])
+    sendText(text)
+  }
 
-  const retryTextTurn = useCallback((turn: AssistantConversationTurn) => {
-    if (pending || recording || !turn.retryable) return
+  const retryTextTurn = (turn: AssistantConversationTurn) => {
+    if (pending || recording) return
     followConversation.current = shouldFollowLatestMessage()
-    void runTextQuestion(turn.question, turn.id, turn.retryContext ?? null)
-  }, [pending, recording, runTextQuestion])
+    retry(turn)
+  }
 
-  const submitVoice = useCallback(async (audio: Blob) => {
-    if (audio.size > MAX_AUDIO_UPLOAD_BYTES) {
-      setError(t('error.assistantAudioLimit'))
-      return
-    }
-    const generation = ++requestGeneration.current
-    const contextSnapshot = semanticContext
-    setPending(true)
-    setPendingQuestion(null)
-    setError(null)
+  const submitVoice = useCallback((audio: Blob) => {
     followConversation.current = shouldFollowLatestMessage()
-    const controller = new AbortController()
-    activeRequest.current?.abort()
-    activeRequest.current = controller
-    try {
-      const csrf = await getCsrfToken()
-      if (generation !== requestGeneration.current) return
-      const form = new FormData()
-      const mediaType = audio.type || 'audio/webm'
-      const extension = mediaType.startsWith('audio/mp4') ? 'm4a' : mediaType.startsWith('audio/wav') ? 'wav' : 'webm'
-      form.append('audio', audio, `assistant-query.${extension}`)
-      const timeZoneId = getTimeZoneId()
-      if (timeZoneId) form.append('timeZoneId', timeZoneId)
-      if (contextSnapshot) form.append('conversationContext', JSON.stringify(contextSnapshot))
-      const response = await fetch('/api/v1/assistant/queries/voice', {
-        method: 'POST', credentials: 'include', cache: 'no-store',
-        headers: { 'X-CSRF-TOKEN': csrf }, body: form, signal: controller.signal,
-      })
-      if (!response.ok) {
-        const problem = await readProblem(response)
-        if (response.status === 401) {
-          clearConversation()
-          setError(t('auth.sessionUnverified'))
-          return
-        }
-        const message = failureMessage(problem, true)
-        const transcript = response.status === 401 ? undefined : problem.transcribedQueryText?.trim()
-        if (generation === requestGeneration.current && transcript) {
-          const turnId = ++currentTurnId.current
-          const retryable = [408, 429, 502, 503, 504].includes(response.status) || problem.code === 'csrf_validation_failed'
-          addTurn({ id: turnId, question: transcript, state: 'error', error: message, retryable, retryContext: contextSnapshot })
-        } else if (generation === requestGeneration.current) setError(message)
-        return
-      }
-      const result = await response.json() as AssistantQueryResponse
-      if (generation !== requestGeneration.current) return
-      const question = result.transcribedQueryText?.trim()
-      if (!question) {
-        setError(t('error.assistantTranscriptionFailed'))
-        return
-      }
-      const turnId = ++currentTurnId.current
-      addTurn({ id: turnId, question, state: 'answered', answer: result })
-      if (result.status === 'ANSWER') setSemanticContext(result.conversationContext)
-      else if (result.status === 'CLARIFICATION' && result.conversationContext) setSemanticContext(result.conversationContext)
-      setQueryText('')
-      if (queryInput.current) queryInput.current.style.height = 'auto'
-    } catch (caught) {
-      if (generation === requestGeneration.current)
-        setError(caught instanceof Error ? caught.message : t('error.assistantTranscriptionFailed'))
-    } finally {
-      if (generation === requestGeneration.current) { setPending(false); setPendingQuestion(null) }
-    }
-  }, [addTurn, clearConversation, failureMessage, getCsrfToken, readProblem, semanticContext, setSemanticContext, t])
+    void sendVoice(audio)
+  }, [sendVoice])
+
   const stopSilenceDetection = useCallback(() => {
     if (silenceDetectionTimer.current !== null) window.clearInterval(silenceDetectionTimer.current)
     silenceDetectionTimer.current = null
@@ -439,8 +315,13 @@ export function AssistantQueryPanel() {
       setError(t('error.assistantVoiceUnavailable'))
       return
     }
+    const generation = ++captureGeneration.current
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      if (generation !== captureGeneration.current) {
+        stream.getTracks().forEach(track => track.stop())
+        return
+      }
       recordingStream.current = stream
       audioChunks.current = []
       discardRecordingOnStop.current = false
@@ -462,7 +343,7 @@ export function AssistantQueryPanel() {
         mediaRecorder.current = null
         if (discard) return
         setRecording(false)
-        if (audio.size > MAX_AUDIO_UPLOAD_BYTES) setError(t('error.assistantAudioLimit'))
+        if (audio.size > MAX_ASSISTANT_AUDIO_UPLOAD_BYTES) setError(t('error.assistantAudioLimit'))
         else if (audio.size > 0) void submitVoice(audio)
         else setError(t('error.assistantAudioEmpty'))
       }, { once: true })
@@ -471,6 +352,7 @@ export function AssistantQueryPanel() {
       startSilenceDetection(stream)
       recordingTimer.current = window.setTimeout(stopRecording, MAX_RECORDING_MILLISECONDS)
     } catch {
+      if (generation !== captureGeneration.current) return
       stopSilenceDetection()
       recordingStream.current?.getTracks().forEach(track => track.stop())
       recordingStream.current = null
@@ -479,9 +361,7 @@ export function AssistantQueryPanel() {
   }, [startSilenceDetection, stopRecording, stopSilenceDetection, submitVoice, t])
 
   useEffect(() => () => {
-    requestGeneration.current += 1
-    activeRequest.current?.abort()
-    setConversation(current => current.map(turn => turn.state === 'pending' ? { ...turn, state: 'error', error: t('assistant.queryInterrupted') } : turn))
+    captureGeneration.current += 1
     if (recordingTimer.current !== null) window.clearTimeout(recordingTimer.current)
     stopSilenceDetection()
     if (mediaRecorder.current?.state === 'recording') {
@@ -489,7 +369,7 @@ export function AssistantQueryPanel() {
       mediaRecorder.current.stop()
     }
     recordingStream.current?.getTracks().forEach(track => track.stop())
-  }, [setConversation, stopSilenceDetection, t])
+  }, [stopSilenceDetection])
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -505,7 +385,7 @@ export function AssistantQueryPanel() {
           <h2 id="assistant-query-title">{t('assistant.title')}</h2>
           <p>{t('assistant.suggestions')}</p>
         </div>
-        <button type="button" className="assistant-query-reset" onClick={resetConversation} disabled={recording || (conversation.length === 0 && !pending)}>{t('assistant.conversationReset')}</button>
+        <button type="button" className="assistant-query-reset" onClick={resetConversation} disabled={recording || (conversation.length === 0 && !pending && !queryText && !error)}>{t('assistant.conversationReset')}</button>
       </div>
       {recording && <p role="status" className="assistant-query-recording">{t('assistant.recordingHelp')}</p>}
       {error && <p role="alert" className="assistant-query-error">{error}</p>}

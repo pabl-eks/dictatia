@@ -1,7 +1,6 @@
 using Dictatia.Api.AIProcessing.Domain;
 using Dictatia.Api.AIProcessing.Infrastructure;
 using Dictatia.Api.Identity.Application;
-using Dictatia.Api.Identity.Domain;
 using Dictatia.Api.Identity.Infrastructure;
 using Dictatia.Api.Recordings.Application;
 using System.Text.Encodings.Web;
@@ -169,7 +168,7 @@ public sealed class AiJobProcessor(
 
     private async Task ProcessClaimedJobAsync(AiJobLease lease, CancellationToken cancellationToken)
     {
-        if (await memberships.GetForUserAsync(lease.OwnerUserId, cancellationToken) is null)
+        if (!await memberships.IsActiveAsync(lease.OwnerUserId, cancellationToken))
         {
             await FailAsync(lease, AiJobFailureCodes.OwnerInactive, recoverable: false, cancellationToken);
             return;
@@ -209,7 +208,7 @@ public sealed class AiJobProcessor(
 
             if (progress.Transcriptions.Count == lease.OrderedClipIds.Count) break;
             var clipId = lease.OrderedClipIds[progress.Transcriptions.Count];
-            if (await memberships.GetForUserAsync(lease.OwnerUserId, cancellationToken) is null)
+            if (!await memberships.IsActiveAsync(lease.OwnerUserId, cancellationToken))
             {
                 await FailAsync(lease, AiJobFailureCodes.OwnerInactive, recoverable: false, cancellationToken);
                 return;
@@ -237,7 +236,7 @@ public sealed class AiJobProcessor(
 
             // Recheck the live lease and current source after opening the stream and immediately before transmission.
             if (await LoadCurrentJobAsync(lease, cancellationToken) is null) return;
-            if (await memberships.GetForUserAsync(lease.OwnerUserId, cancellationToken) is null)
+            if (!await memberships.IsActiveAsync(lease.OwnerUserId, cancellationToken))
             {
                 await FailAsync(lease, AiJobFailureCodes.OwnerInactive, recoverable: false, cancellationToken);
                 return;
@@ -307,7 +306,7 @@ public sealed class AiJobProcessor(
             await FailAsync(lease, AiJobFailureCodes.PartialResultInvalid, recoverable: false, cancellationToken);
             return;
         }
-        if (await memberships.GetForUserAsync(lease.OwnerUserId, cancellationToken) is null)
+        if (!await memberships.IsActiveAsync(lease.OwnerUserId, cancellationToken))
         {
             await FailAsync(lease, AiJobFailureCodes.OwnerInactive, recoverable: false, cancellationToken);
             return;
@@ -391,7 +390,9 @@ public sealed class AiJobProcessor(
                     await using var scope = scopeFactory.CreateAsyncScope();
                     var heartbeatDb = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
                     await using var transaction = await heartbeatDb.Database.BeginTransactionAsync(heartbeatStopToken);
-                    var renewed = await heartbeatDb.Database.ExecuteSqlInterpolatedAsync($"""
+                    var heartbeatMemberships = scope.ServiceProvider.GetRequiredService<ActiveMembershipService>();
+                    var renewed = await heartbeatMemberships.LockActiveAsync(lease.OwnerUserId, heartbeatStopToken)
+                        ? await heartbeatDb.Database.ExecuteSqlInterpolatedAsync($"""
                         UPDATE "dictatia"."AIJobs"
                         SET "LeaseExpiresAtUtc" = clock_timestamp() +
                                 make_interval(secs => {options.Value.LeaseDurationSeconds}::double precision),
@@ -402,13 +403,8 @@ public sealed class AiJobProcessor(
                           AND "LeaseOwnerId" = {lease.WorkerId}
                           AND "LeaseGeneration" = {lease.Generation}
                           AND "LeaseExpiresAtUtc" > clock_timestamp()
-                          AND EXISTS (
-                              SELECT 1 FROM "dictatia"."Memberships" AS membership
-                              WHERE membership."InstanceId" = {Instance.SingletonId}
-                                AND membership."UserId" = {lease.OwnerUserId}
-                                AND membership."IsActive" = TRUE
-                          )
-                        """, heartbeatStopToken);
+                        """, heartbeatStopToken)
+                        : 0;
                     await transaction.CommitAsync(heartbeatStopToken);
                     if (renewed == 1) continue;
 
@@ -486,7 +482,7 @@ public sealed class AiJobProcessor(
         CancellationToken cancellationToken)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        if (await memberships.GetForUserAsync(lease.OwnerUserId, cancellationToken) is null)
+        if (!await memberships.LockActiveAsync(lease.OwnerUserId, cancellationToken))
         {
             await FailAsync(lease, AiJobFailureCodes.OwnerInactive, recoverable: false, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
@@ -524,7 +520,7 @@ public sealed class AiJobProcessor(
         CancellationToken cancellationToken)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        if (await memberships.GetForUserAsync(lease.OwnerUserId, cancellationToken) is null)
+        if (!await memberships.LockActiveAsync(lease.OwnerUserId, cancellationToken))
         {
             await FailAsync(lease, AiJobFailureCodes.OwnerInactive, recoverable: false, cancellationToken);
             await transaction.CommitAsync(cancellationToken);

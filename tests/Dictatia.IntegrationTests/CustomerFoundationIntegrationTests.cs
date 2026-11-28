@@ -118,7 +118,29 @@ public sealed class CustomerFoundationIntegrationTests(IdentityPostgresFixture p
         var ids = await Task.WhenAll(responses.Select(async response => (await response.Content.ReadFromJsonAsync<CustomerBody>())!.Id));
         Assert.Equal(ids[0], ids[1]);
         using var scope = factory.Services.CreateScope();
-        Assert.Equal(1, await scope.ServiceProvider.GetRequiredService<DictatiaDbContext>().Customers.CountAsync());
+        var db = scope.ServiceProvider.GetRequiredService<DictatiaDbContext>();
+        Assert.Equal(1, await db.Customers.CountAsync());
+        Assert.True(await db.Database.SqlQueryRaw<bool>("""
+            SELECT idx.indisunique AND idx.indnullsnotdistinct AS "Value"
+            FROM pg_index idx
+            WHERE idx.indexrelid = 'dictatia."UX_CustomerCreationOperations_Scope"'::regclass
+              AND idx.indrelid = 'dictatia."CustomerCreationOperations"'::regclass
+            """).SingleAsync());
+
+        // Seed the legacy row shape directly, without the shared application store.
+        const string legacyKey = "legacy-customer-replay-key";
+        var legacyId = Guid.NewGuid();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "dictatia"."CustomerCreationOperations"
+                ("Id", "ActorKind", "ActorId", "Operation", "IdempotencyKey", "RequestFingerprint",
+                 "CustomerId", "TargetCustomerId", "AddressId", "CreatedAtUtc", "ExpiresAtUtc")
+            SELECT {legacyId}, "ActorKind", "ActorId", "Operation", {legacyKey}, "RequestFingerprint",
+                   "CustomerId", "TargetCustomerId", "AddressId", "CreatedAtUtc", "ExpiresAtUtc"
+            FROM "dictatia"."CustomerCreationOperations" WHERE "IdempotencyKey" = 'concurrent-customer-key'
+            """);
+        using var legacyReplay = await SendCreateAsync(client, csrf, legacyKey, "Acme Concurrent");
+        Assert.Equal(HttpStatusCode.OK, legacyReplay.StatusCode);
+        Assert.Equal(ids[0], (await legacyReplay.Content.ReadFromJsonAsync<CustomerBody>())!.Id);
     }
 
     [Fact]
