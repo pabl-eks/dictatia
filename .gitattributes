@@ -1,1 +1,2 @@
 deploy/production/bootstrap-owner.sh text eol=lf
+deploy/production/publish-candidate.sh text eol=lf

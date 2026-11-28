@@ -1,0 +1,152 @@
+name: Publish private production candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact reviewed commit SHA at the head of the draft pull request
+        required: true
+        type: string
+      pull_request:
+        description: Draft pull request number with green push, PR and packaging CI
+        required: true
+        type: string
+      confirm_private:
+        description: Confirm package inheritance is disabled and package access was reviewed
+        required: true
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: ghcr-private-candidate
+  cancel-in-progress: false
+
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      sha: ${{ steps.gate.outputs.sha }}
+    steps:
+      - name: Require reviewed source and successful CI
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          PR_NUMBER: ${{ inputs.pull_request }}
+          CONFIRM_PRIVATE: ${{ inputs.confirm_private }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]
+          [[ "$CONFIRM_PRIVATE" == true && "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY" | jq -e '.private and .owner.type == "User"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" | jq -e \
+            --arg sha "$SOURCE_SHA" --arg branch "$DEFAULT_BRANCH" --arg repo "$GITHUB_REPOSITORY" \
+            '.state == "open" and .draft and .base.ref == $branch and .head.sha == $sha and .head.repo.full_name == $repo' >/dev/null
+          for check in ci.yml:push ci.yml:pull_request production-packaging.yml:pull_request; do
+            workflow=${check%:*}
+            event=${check#*:}
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?head_sha=$SOURCE_SHA&event=$event&per_page=10" | \
+              jq -e --arg sha "$SOURCE_SHA" '.workflow_runs[0] | .head_sha == $sha and .status == "completed" and .conclusion == "success"' >/dev/null
+          done
+          printf 'sha=%s\n' "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: ghcr-candidate
+    permissions:
+      contents: read
+    outputs:
+      api: ${{ steps.publish.outputs.api }}
+      web: ${{ steps.publish.outputs.web }}
+      postgres: ${{ steps.publish.outputs.postgres }}
+      tag: ${{ steps.publish.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.review.outputs.sha }}
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Check registry privacy, publish and verify manifests
+        id: publish
+        env:
+          SOURCE_SHA: ${{ needs.review.outputs.sha }}
+          GHCR_CANDIDATE_TOKEN: ${{ secrets.GHCR_CANDIDATE_TOKEN }}
+        run: bash deploy/production/publish-candidate.sh
+      - name: Upload registry evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-registry-evidence
+          path: ${{ runner.temp }}/candidate/images.json
+          if-no-files-found: error
+
+  smoke-published:
+    needs: [review, publish]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    environment: ghcr-candidate-read
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04, machine: x86_64}
+          - {arch: arm64, runner: ubuntu-24.04-arm, machine: aarch64}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.review.outputs.sha }}
+          persist-credentials: false
+      - name: Pull and smoke-test both modes by digest
+        env:
+          ARCH: ${{ matrix.arch }}
+          MACHINE: ${{ matrix.machine }}
+          API_IMAGE: ${{ needs.publish.outputs.api }}
+          WEB_IMAGE: ${{ needs.publish.outputs.web }}
+          SMOKE_POSTGRES_IMAGE: ${{ needs.publish.outputs.postgres }}
+          GHCR_READ_USER: ${{ vars.GHCR_READ_USER }}
+          GHCR_CANDIDATE_READ_TOKEN: ${{ secrets.GHCR_CANDIDATE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(docker info --format '{{.Architecture}}')" = "$MACHINE"
+          test -n "$GHCR_READ_USER" && test -n "$GHCR_CANDIDATE_READ_TOKEN"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GHCR_CANDIDATE_READ_TOKEN" | docker login ghcr.io -u "$GHCR_READ_USER" --password-stdin
+          for image in "$API_IMAGE" "$WEB_IMAGE" "$SMOKE_POSTGRES_IMAGE"; do
+            docker pull --platform "linux/$ARCH" "$image"
+          done
+          python3 deploy/production/smoke.py "$ARCH" "$API_IMAGE" "$WEB_IMAGE"
+
+  bundle:
+    needs: [review, publish, smoke-published]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.review.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-registry-evidence
+          path: ${{ runner.temp }}/candidate
+      - name: Assemble approved installation files
+        run: python3 deploy/production/candidate-bundle.py "$RUNNER_TEMP/dictatia-installation.zip" --report "$RUNNER_TEMP/candidate/images.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dictatia-private-candidate-${{ needs.publish.outputs.tag }}
+          path: ${{ runner.temp }}/dictatia-installation.zip
+          if-no-files-found: error

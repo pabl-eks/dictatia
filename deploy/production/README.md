@@ -26,7 +26,13 @@ The edge blocks owner setup submissions, API health and runtime OpenAPI. Compose
 - Optional memory limits are configured with `DICTATIA_WEB_MEMORY_LIMIT`, `DICTATIA_API_MEMORY_LIMIT` and `DICTATIA_DB_MEMORY_LIMIT`. Zero leaves the Docker limit unset. Choose limits after measuring representative load. Docker rotates logs by default at 10 MB per file, keeping three files per container. `DICTATIA_LOG_MAX_SIZE` and `DICTATIA_LOG_MAX_FILES` override those values.
 - Preserve named volumes for PostgreSQL, audio, Data Protection keys and Caddy state. Docker initializes fresh API volumes from the image's directories, which are owned by the API user and have mode `0700`. The production API also creates new files with a restrictive umask. Use local durable storage for active PostgreSQL. A remote backup destination belongs to the backup procedure, not to the active DB volume. Ordinary restart and recreation preserve these volumes. Keep the same project name to retain volume identity.
 
-Once approved, authenticate for private pulls using a read-only registry credential, then run:
+Once installation is approved, copy `.env.example` to `.env` and complete the settings and secrets above. Check that the API, web and PostgreSQL references all end in `@sha256:<digest>`. Select a stable Compose project name. Authenticate with explicit package read access using a classic token scoped to `read:packages`. Supply it by standard input from a protected secret source:
+
+```sh
+docker login ghcr.io --username <OPERATOR> --password-stdin
+```
+
+Keep credentials outside the bundle and use a credential helper or protected Docker configuration directory. Then run:
 
 ```sh
 docker compose -p dictatia-production config --quiet
@@ -51,6 +57,12 @@ The helper submits over API-container loopback, retrieves its own CSRF token and
 
 The Caddy HTTPS state and Data Protection keys are sensitive persistent data. Keep restrictive permissions and apply the upcoming coordinated backup and recovery procedure before retaining non-disposable data.
 
+### Verify and update
+
+Confirm that `postgres`, `api` and `web` are healthy and `migrate` exited successfully with `docker compose -p dictatia-production ps -a`. From an authorized browser, check certificate trust, sign-in and a reload of a deep link. With fictional data, record or upload a short audio clip and confirm playback after recreating the serving containers. From a peer outside the approved route, confirm the Caddy interconnect and technical API routes are unavailable. Record the native platform and digests used for the check.
+
+For an approved update, first take the coordinated backups and assess schema compatibility. Change the pinned image references in `.env`, validate the Compose configuration, and repeat `pull`, `up` and the checks above. Reuse the same Compose project name and named volumes. Avoid `down --volumes`. An incompatible schema change requires a tested restore procedure before any rollback.
+
 ## Verify without publishing
 
 The [Production packaging workflow](../../.github/workflows/production-packaging.yml) builds local OCI indexes and inspects both target platform digests. The frontend build tools and .NET SDK run on the builder's native architecture. Buildx uses emulation for target-specific image assembly where required. Separate GitHub-hosted AMD64 and ARM64 runners build and smoke-test the images natively. An ARM64 Pi run is separate evidence. The workflow does not push images.
@@ -74,6 +86,12 @@ These upstream indexes advertised both target platforms during package verificat
 The distribution policy calls for public source under Apache License 2.0. Official images remain private in GHCR, including after the public project release. Configure package permissions independently of repository visibility and turn off repository permission inheritance. Publish both architectures only through the separately authorized workflow. Use a versioned candidate tag for discovery and record source SHA, OCI index digests and platform digests. Install by OCI index digest, using `ghcr.io/example/dictatia-api@sha256:<API_INDEX_DIGEST>` and `ghcr.io/example/dictatia-web@sha256:<WEB_INDEX_DIGEST>` as reference formats. Also pin the upstream PostgreSQL image to the selected tested index digest.
 
 Grant explicit package read access to the operator identity. For a host pull use `docker login ghcr.io --username <OPERATOR> --password-stdin` with a securely supplied classic token scoped for `read:packages`. Use a credential helper or a protected Docker configuration directory. Keep registry credentials out of the bundle and use the token only for pulling. See [GHCR authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry) and [package visibility and access](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility).
+
+The [manual candidate workflow](../../.github/workflows/publish-private-candidate.yml) must be present on the default branch. Dispatch it on that branch with the reviewed draft PR number and its full source SHA. The gate requires successful push CI, pull-request CI and production packaging CI for that SHA. The branch containing the workflow and the application commit may differ.
+
+Before dispatch, the owner reviews package access and disables automatic repository permission inheritance in the personal namespace. Configure the `ghcr-candidate` environment with `GHCR_CANDIDATE_TOKEN`, an owner classic token scoped to package writes and reads only. The workflow checks the owner identity, package access and visibility and uses the documented private initial visibility for previously absent packages in that personal namespace. It publishes without a source-repository link. Configure `GHCR_READ_USER` and the separate `GHCR_CANDIDATE_READ_TOKEN` in the `ghcr-candidate-read` environment for authenticated smoke pulls. For a first publication the owner may use a separate owner read-only credential until explicit read access is granted to the operator identity. Restrict both environments to the approved default-branch workflow. Never configure the write credential on the target host.
+
+The workflow verifies both published platforms, rejects anonymous manifest access, and then tests both HTTPS modes using immutable references on native AMD64 and ARM64 runners. Use the resulting `dictatia-private-candidate-*` Actions artifact only after the entire run passes. It contains `dictatia-installation.zip` with `compose.yaml`, `.env.example`, a standalone operator guide and `images.json` with source SHA, workflow run, tag and digests. Review package ACLs before sharing these references. A failed partial publication is not an approved candidate. Inspect the registry, resolve the failure and use a fresh authorized run.
 
 ## Build from source
 

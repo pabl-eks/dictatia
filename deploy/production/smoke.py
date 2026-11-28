@@ -163,6 +163,7 @@ def smoke(arch, api_image, web_image, mode):
         env.update(
             DICTATIA_API_IMAGE=api_image,
             DICTATIA_WEB_IMAGE=web_image,
+            DICTATIA_POSTGRES_IMAGE=os.environ.get("SMOKE_POSTGRES_IMAGE", "postgres:17-alpine"),
             DICTATIA_SITE_ADDRESS="http://localhost" if external else "https://localhost",
             DICTATIA_PUBLIC_APP_URL=origin,
             DICTATIA_PUBLIC_AUTHORITY=origin.split("://", 1)[1],

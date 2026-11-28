@@ -8,6 +8,7 @@ on:
       - 'src/frontend/**'
       - '.dockerignore'
       - '.github/workflows/production-packaging.yml'
+      - '.github/workflows/publish-private-candidate.yml'
   workflow_dispatch:
 
 permissions:
@@ -28,6 +29,20 @@ jobs:
           platforms: arm64
 
       - uses: docker/setup-buildx-action@v3
+
+      - name: Validate the source-free bundle template
+        run: |
+          set -euo pipefail
+          python3 deploy/production/candidate-bundle.py "$RUNNER_TEMP/dictatia-installation-template.zip"
+          python3 -m zipfile -e "$RUNNER_TEMP/dictatia-installation-template.zip" "$RUNNER_TEMP/dictatia-template"
+          cd "$RUNNER_TEMP/dictatia-template"
+          docker compose --env-file .env.example config --quiet
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dictatia-installation-template
+          path: ${{ runner.temp }}/dictatia-installation-template.zip
+          if-no-files-found: error
 
       - name: Verify upstream image platforms
         run: |
