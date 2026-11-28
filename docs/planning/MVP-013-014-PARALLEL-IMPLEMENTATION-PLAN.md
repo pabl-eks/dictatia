@@ -1,6 +1,6 @@
 # MVP-013 / MVP-014 — Parallel Implementation Plan
 
-**Status:** `IN_REVIEW - MVP-013 and MVP-014 implementation complete; integrated QA ready`
+**Status:** `DONE` — MVP-013 and MVP-014 were accepted and integrated through [PR #29](https://github.com/pabl-eks/dictatia/pull/29).
 **Prepared:** 2026-11-18
 **Scope:** MVP-013 Shared Calendar and MVP-014 Map and Location Correction only
 **Baseline inspected:** `main` at `bb1b7bc`, including merged PR #23
@@ -11,7 +11,7 @@ evidence for both increments. Two feature worktrees and one detached integration
 worktree were created from `bb1b7bc`. The main checkout was already at the synced
 base, but contained planning-only backlog/document changes; these were preserved
 and copied to the feature worktrees. No commits, pushes, pull requests or merges
-were created. Both backlog items are `IN_REVIEW` pending human acceptance.
+were created during that implementation checkpoint. See [owner acceptance](#8-owner-acceptance-follow-up-2026-11-27) for the subsequent closure.
 
 ## 1. Objective, boundaries and actual starting point
 
@@ -48,9 +48,7 @@ Relevant implementation sources:
   [package manifest](../../src/frontend/package.json),
   [CI](../../.github/workflows/ci.yml).
 
-Documentation still labels MVP-012.2 through MVP-012.4 `IN_REVIEW` despite human
-acceptance and merge. This is tracking debt, not an absent runtime prerequisite;
-this plan does not silently change those statuses.
+The [backlog](BACKLOG.md) records acceptance and integration of MVP-012.2 through MVP-012.4.
 
 ## 2. Decisions proposed for approval
 
@@ -427,7 +425,7 @@ automated tests were ready for human functional review. Both increments were
 
 The owner confirmed Calendar viewing and navigation on mobile and the main
 keyboard operations. The owner also confirmed Map viewing and interaction on
-mobile and keyboard use of its main controls. Both increments remain
-`IN_REVIEW` pending consolidation. The
-[MVP closure record](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#functional-closure-evidence)
-contains the current validation evidence and integration status.
+mobile and keyboard use of its main controls. Both increments moved to `DONE`
+after the final CI checks and squash merge of [PR #29](https://github.com/pabl-eks/dictatia/pull/29).
+The [MVP integration closure](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#integration-closure)
+records the commit and validation evidence. Broader accessibility and mobile validation remain part of MVP-015.3.

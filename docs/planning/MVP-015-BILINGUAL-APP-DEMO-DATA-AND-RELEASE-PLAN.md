@@ -1,6 +1,6 @@
 # MVP-015 — Bilingual Application, Demo Data and Release Readiness
 
-**Status:** IN_PROGRESS — MVP-015.1 and MVP-015.2 are DONE. Functional and architecture closure evidence is recorded for the integration candidate. Human review, remote CI and merge remain pending. MVP-015.3 remains PLANNED.
+**Status:** IN_PROGRESS — MVP-015.1 and MVP-015.2 are DONE. [PR #29](https://github.com/pabl-eks/dictatia/pull/29) completed functional and architecture closure. MVP-015.3 remains PLANNED.
 **Phase:** MVP
 **Purpose:** Close the global MVP release gate through three numbered slices: MVP-015.1 localization, MVP-015.2 opt-in demo data, and MVP-015.3 release readiness. The approved unnumbered Conversational Home and Login Experience completion is performed after the first two slices and before MVP-015.3; the global MVP-015 gate remains open until all required work is accepted.
 
@@ -192,7 +192,7 @@ The initial `demo-v1` implementation checks on 2026-11-22 passed 283 unit, 259 P
 
 ## 11. Unnumbered Conversational Home and Login Experience implementation record
 
-**Status: IMPLEMENTATION COMPLETE; the owner accepted the latest changes within the [documented manual scope](#functional-closure-evidence).** MVP-012.2 and MVP-012.3 remain in review pending consolidation. The global MVP-015 gate remains open.
+**Status: INTEGRATED** through [PR #29](https://github.com/pabl-eks/dictatia/pull/29) after the owner accepted the [documented manual scope](#functional-closure-evidence). The global MVP-015 gate remains open.
 
 ### Delivered
 
@@ -284,15 +284,15 @@ Run one pass through these areas:
 
 The project owner confirmed manual acceptance of the latest conversational assistant improvements, direct navigation to records, conversation continuity between modules, explicit conversation reset, calendar return after canceling an Activity and notification cleanup at session end.
 
-| Increment | Evidence | Remaining acceptance |
+| Increment | Evidence | Status after PR #29 |
 |---|---|---|
-| MVP-012.2 | Text/voice, permissions, refinements, filtering, navigation and session lifecycle have integration and frontend coverage. The owner accepted the assistant and navigation updates and confirmed the long-Commitment regression in the updated demo. | Complete human review, remote CI and merge. |
-| MVP-012.3 | Home, dashboard and private proposal rendering have frontend coverage. The latest Home assistant navigation is included in the owner's manual acceptance. | Complete human review and consolidation. |
-| MVP-012.4 | Queue tests cover reconnect, retry, owner isolation and acknowledgement. The owner confirmed offline recording, pending audio retention, persistence after reopening the app and upload after reconnect without duplicates on a physical device. | Complete human review and consolidation. |
-| MVP-013 | PostgreSQL and frontend tests cover permissions, date handling, views and navigation. The owner accepted return after cancellation, mobile viewing and navigation, and the main keyboard operations. | Complete human review and consolidation. |
-| MVP-014 | PostgreSQL and frontend tests cover scope checks, primary addresses, filters and map access. The owner confirmed mobile viewing and interaction and keyboard use of the main controls. | Complete human review and consolidation. |
+| MVP-012.2 | Text/voice, permissions, refinements, filtering, navigation and session lifecycle have integration and frontend coverage. The owner accepted the assistant and navigation updates and confirmed the long-Commitment regression in the updated demo. | DONE |
+| MVP-012.3 | Home, dashboard and private proposal rendering have frontend coverage. The latest Home assistant navigation is included in the owner's manual acceptance. | DONE |
+| MVP-012.4 | Queue tests cover reconnect, retry, owner isolation and acknowledgement. The owner confirmed offline recording, pending audio retention, persistence after reopening the app and upload after reconnect without duplicates on a physical device. | DONE |
+| MVP-013 | PostgreSQL and frontend tests cover permissions, date handling, views and navigation. The owner accepted return after cancellation, mobile viewing and navigation, and the main keyboard operations. | DONE |
+| MVP-014 | PostgreSQL and frontend tests cover scope checks, primary addresses, filters and map access. The owner confirmed mobile viewing and interaction and keyboard use of the main controls. | DONE |
 
-All five increments remain `IN_REVIEW` under the backlog's requirement for acceptance approval and a merge before `DONE`. The owner also confirmed the updated demo's general operation. The broader deployment, mobile/accessibility and end-to-end release matrix is MVP-015.3 work. MVP-015.3 remains `PLANNED`.
+Owner acceptance and the [integration closure](#integration-closure) support these five status changes. The broader deployment, mobile/accessibility and end-to-end release matrix belongs to MVP-015.3, which remains `PLANNED`.
 
 #### Integrated validation of the closure candidate
 
@@ -348,3 +348,9 @@ All five increments remain `IN_REVIEW` under the backlog's requirement for accep
 - The agent's focused v8.1 validation passed 46 unit, 31 PostgreSQL integration and 24 contract cases. Those counts may overlap the earlier backend total. For final preparation, the agent checked source checksums in the available Debug build artifacts for all 58 locally changed or new C# files. The current files matched, including the assistant correction and its tests. The agent reused the recorded validation for this preparation. CI on the final Pull Request remains pending.
 - The owner confirmed updating the demo and passing final manual regression checks for (1) sign-in and sign-out, (2) Customer and Contact creation, (3) Visit and Commitment creation, (4) voice note recording and processing, (5) AI proposal confirmation, (6) conversational Assistant Activity queries, (7) Commercial Group timeline filtering, and (8) access to records that predate the architecture changes. The owner separately confirmed that “¿Cuándo fue la última llamada?” worked in the demo with v8.1 deployed. These are owner-reported manual results.
 - The final fetch on 2026-11-28 confirmed `integration/mvp-015-final-validation` at `842f7c0`, matching its remote and five commits ahead of its base `origin/main` at `526bcdc`. The increments that require merge remain `IN_REVIEW`. MVP-015.3 remains `PLANNED`, including the production deployment matrix, backup and restore, operational documentation, accessibility and performance. The previously recorded Vite advisory, bundle-size warning and two OpenAPI composition warnings remain for that slice.
+
+#### Integration closure
+
+- On 2026-11-28, the owner authorized the squash merge of [PR #29](https://github.com/pabl-eks/dictatia/pull/29) after confirming acceptance and final validation. The squash commit on `main` is [`4c317cb796c1addfea980607433aff70bb0e44c3`](https://github.com/pabl-eks/dictatia/commit/4c317cb796c1addfea980607433aff70bb0e44c3). Its tree matches the accepted candidate `0a225777c0650c5d682703f4da74275ed928b6f7`.
+- Backend, frontend and Compose passed in both [push CI](https://github.com/pabl-eks/dictatia/actions/runs/46128392419) and [pull request CI](https://github.com/pabl-eks/dictatia/actions/runs/46128399261) for the accepted candidate. Both frontend runs passed 309 cases. The selected-Commitment test waits for the heading to receive focus and retains the accessibility and conversation-return assertions. Validation of the squash commit is recorded separately in [main CI](https://github.com/pabl-eks/dictatia/actions/runs/46130615718).
+- MVP-015.3 remains `PLANNED`. Release readiness includes evaluating a production container layout and replacing the Vite development server with a static production distribution, security and dependency hardening, backup and recovery, observability, performance, accessibility, operational documentation and first release preparation. The Vite advisory, bundle-size warning, two OpenAPI composition warnings and pre-existing Assistant activity-date fallback encoding issue remain recorded.
