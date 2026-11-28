@@ -41,8 +41,9 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -m 0700 -o app -g app /var/lib/dictatia/keys /var/lib/dictatia/private-note-audio
 COPY --from=production-artifacts /app/publish .
+COPY --chmod=0555 deploy/production/bootstrap-owner.sh /usr/local/bin/dictatia-bootstrap-owner
 USER app
-ENTRYPOINT ["dotnet", "Dictatia.Api.dll"]
+ENTRYPOINT ["sh", "-c", "umask 077; exec dotnet Dictatia.Api.dll \"$@\"", "dictatia-api"]
 
 FROM runtime-base AS runtime
 

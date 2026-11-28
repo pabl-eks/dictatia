@@ -388,7 +388,7 @@ historical filename recovery was required.
 - External calendar sync is **not** required in MVP.
 
 ### M6. MVP-015 localization, demo data and release readiness
-MVP-015 is the global MVP release gate with three numbered delivery slices. MVP-015.1 localization and MVP-015.2 demo data are DONE. MVP-015.3 is IN_PROGRESS for production packaging. The previously integrated Conversational Home and Login Experience work does not add a numbered increment or close the global gate.
+MVP-015 is the global MVP release gate with three numbered delivery slices. MVP-015.1 localization and MVP-015.2 demo data are DONE. MVP-015.3 is IN_PROGRESS for production packaging and private-pilot security. The previously integrated Conversational Home and Login Experience work does not add a numbered increment or close the global gate.
 
 Sign-in displays feedback from the active authentication flow. Workspace notices and email progress are cleared at session boundaries, and responses from a previous authenticated session cannot repopulate them.
 - Provide complete English and Castilian Spanish translations with an accessible language selector on authentication/onboarding and authenticated application screens. Persist a user's preference, localize transactional emails for the recipient, and format dates/numbers for the selected locale without changing UTC/timezone or API semantics. Translate interface/system messages only; do not translate stored CRM text, transcripts or AI output.

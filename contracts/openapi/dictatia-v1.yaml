@@ -115,6 +115,9 @@ paths:
       operationId: getBootstrapStatus
       tags: [Authentication]
       summary: Check whether the first-user bootstrap is available
+      description: >-
+        A deployment can restrict bootstrap to the local operator. In that mode,
+        network clients receive `available: false` even before the instance has been initialized.
       security: []
       responses:
         '200':
@@ -153,6 +156,7 @@ paths:
       operationId: bootstrapInstance
       tags: [Authentication]
       summary: Atomically create the first administrator
+      description: A deployment can restrict this operation to the local operator while keeping the regular CSRF and single-owner checks.
       security: []
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
@@ -176,6 +180,12 @@ paths:
                 $ref: '#/components/schemas/AuthenticatedUser'
         '409':
           $ref: '#/components/responses/InstanceAlreadyInitialized'
+        '404':
+          description: Bootstrap is unavailable from this connection in local-operator mode.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '422':
           $ref: '#/components/responses/ValidationProblem'
         '429':

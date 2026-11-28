@@ -14,19 +14,46 @@ services:
     logging: *logging
     environment:
       POSTGRES_DB: dictatia
-      POSTGRES_USER: dictatia
+      POSTGRES_USER: dictatia_admin
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
     secrets:
       - postgres-password
+      - postgres-app-password
+      - postgres-migration-password
+    configs:
+      - source: postgres-init
+        target: /docker-entrypoint-initdb.d/10-dictatia.sh
     volumes:
       - postgres-data:/var/lib/postgresql/data
     networks:
       - database
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "dictatia", "-d", "dictatia"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "dictatia_admin", "-d", "dictatia"]
       interval: 5s
       timeout: 3s
       retries: 20
+
+  migrate:
+    image: ${DICTATIA_API_IMAGE:?Set DICTATIA_API_IMAGE to a versioned production API image}
+    command: ["--migrate-only"]
+    restart: "no"
+    mem_limit: ${DICTATIA_API_MEMORY_LIMIT:-0}
+    logging: *logging
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Secrets__Directory: /run/secrets
+    volumes:
+      - type: bind
+        source: ${DICTATIA_MIGRATION_SECRETS_DIR:?Set DICTATIA_MIGRATION_SECRETS_DIR}
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - database
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   api:
     image: ${DICTATIA_API_IMAGE:?Set DICTATIA_API_IMAGE to a versioned production API image}
@@ -36,7 +63,9 @@ services:
     logging: *logging
     environment:
       ASPNETCORE_ENVIRONMENT: Production
-      Database__ApplyMigrations: "true"
+      Database__ApplyMigrations: "false"
+      Ingress__Production: "true"
+      Ingress__PublicAuthority: ${DICTATIA_PUBLIC_AUTHORITY:?Set DICTATIA_PUBLIC_AUTHORITY to the hostname and optional port of the public URL}
       Secrets__Directory: /run/secrets
       DataProtection__KeyDirectory: /var/lib/dictatia/keys
       PrivateNotes__Audio__StoragePath: /var/lib/dictatia/private-note-audio
@@ -60,8 +89,8 @@ services:
       - edge
       - database
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "http://127.0.0.1:8080/health/ready"]
       interval: 5s
@@ -76,10 +105,12 @@ services:
     logging: *logging
     environment:
       DICTATIA_SITE_ADDRESS: ${DICTATIA_SITE_ADDRESS:?Set DICTATIA_SITE_ADDRESS to the Caddy site address}
+      DICTATIA_PUBLIC_AUTHORITY: ${DICTATIA_PUBLIC_AUTHORITY:?Set DICTATIA_PUBLIC_AUTHORITY to the hostname and optional port of the public URL}
+      DICTATIA_INGRESS_MODE: ${DICTATIA_INGRESS_MODE:-external-proxy}
       DICTATIA_CADDY_TLS_DIRECTIVE: ${DICTATIA_CADDY_TLS_DIRECTIVE:-}
-      DICTATIA_TRUSTED_PROXY_CIDRS: ${DICTATIA_TRUSTED_PROXY_CIDRS:-127.0.0.1/32}
+      DICTATIA_TRUSTED_PROXY_CIDRS: ${DICTATIA_TRUSTED_PROXY_CIDRS:-192.0.2.1/32}
     ports:
-      - "${DICTATIA_BIND_ADDRESS:-127.0.0.1}:${DICTATIA_HOST_PORT:-8443}:${DICTATIA_EDGE_PORT:-8443}"
+      - "${DICTATIA_BIND_ADDRESS:-127.0.0.1}:${DICTATIA_HOST_PORT:-8080}:${DICTATIA_EDGE_PORT:-8080}"
     volumes:
       - caddy-data:/data
       - caddy-config:/config
@@ -113,3 +144,46 @@ volumes:
 secrets:
   postgres-password:
     file: ${DICTATIA_POSTGRES_PASSWORD_FILE:?Set DICTATIA_POSTGRES_PASSWORD_FILE}
+  postgres-app-password:
+    file: ${DICTATIA_POSTGRES_APP_PASSWORD_FILE:?Set DICTATIA_POSTGRES_APP_PASSWORD_FILE}
+  postgres-migration-password:
+    file: ${DICTATIA_POSTGRES_MIGRATION_PASSWORD_FILE:?Set DICTATIA_POSTGRES_MIGRATION_PASSWORD_FILE}
+
+configs:
+  postgres-init:
+    content: |
+      #!/bin/sh
+      (
+        set -eu
+        DICTATIA_ADMIN_PASSWORD=$$POSTGRES_PASSWORD
+        DICTATIA_APP_PASSWORD=$$(cat /run/secrets/postgres-app-password)
+        DICTATIA_MIGRATION_PASSWORD=$$(cat /run/secrets/postgres-migration-password)
+        if [ -z "$$DICTATIA_APP_PASSWORD" ] || [ -z "$$DICTATIA_MIGRATION_PASSWORD" ] ||
+           [ "$$DICTATIA_APP_PASSWORD" = "$$DICTATIA_MIGRATION_PASSWORD" ] ||
+           [ "$$DICTATIA_ADMIN_PASSWORD" = "$$DICTATIA_APP_PASSWORD" ] ||
+           [ "$$DICTATIA_ADMIN_PASSWORD" = "$$DICTATIA_MIGRATION_PASSWORD" ]; then
+          printf '%s\n' 'Distinct, nonempty PostgreSQL passwords are required.' >&2
+          exit 1
+        fi
+        export DICTATIA_APP_PASSWORD DICTATIA_MIGRATION_PASSWORD
+        psql --no-psqlrc --quiet --username "$$POSTGRES_USER" --dbname "$$POSTGRES_DB" --set ON_ERROR_STOP=1 <<'SQL'
+      \getenv app_password DICTATIA_APP_PASSWORD
+      \getenv migration_password DICTATIA_MIGRATION_PASSWORD
+      BEGIN;
+      CREATE ROLE dictatia_migrator LOGIN PASSWORD :'migration_password';
+      CREATE ROLE dictatia_app LOGIN PASSWORD :'app_password';
+      REVOKE ALL ON DATABASE dictatia FROM PUBLIC;
+      REVOKE CONNECT, TEMPORARY ON DATABASE postgres, template1 FROM PUBLIC;
+      GRANT CONNECT ON DATABASE dictatia TO dictatia_app, dictatia_migrator;
+      REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+      CREATE EXTENSION pg_trgm WITH SCHEMA public;
+      CREATE EXTENSION unaccent WITH SCHEMA public;
+      CREATE SCHEMA dictatia AUTHORIZATION dictatia_migrator;
+      GRANT USAGE ON SCHEMA dictatia TO dictatia_app;
+      ALTER DEFAULT PRIVILEGES FOR ROLE dictatia_migrator IN SCHEMA dictatia
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO dictatia_app;
+      ALTER DEFAULT PRIVILEGES FOR ROLE dictatia_migrator IN SCHEMA dictatia
+        GRANT USAGE, SELECT ON SEQUENCES TO dictatia_app;
+      COMMIT;
+      SQL
+      )

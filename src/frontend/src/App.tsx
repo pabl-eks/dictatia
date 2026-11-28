@@ -577,10 +577,8 @@ function DictatiaApplication() {
     setScreen('checking')
     setError(null)
     try {
-      const readiness = await fetch('/health/ready', { headers: { Accept: 'application/json' } })
-      setStatusCode(readiness.status)
-      if (!readiness.ok) { setScreen('unavailable'); return }
       const statusResponse = await fetch('/api/v1/auth/bootstrap/status', { credentials: 'include' })
+      setStatusCode(statusResponse.status)
       if (!statusResponse.ok) { setScreen('unavailable'); return }
       const status = await statusResponse.json() as { available: boolean }
       if (status.available) { setScreen('bootstrap'); return }

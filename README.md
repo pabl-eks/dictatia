@@ -142,22 +142,7 @@ available. Address requests are rate-limited, uncached and omitted from logs.
 
 ### Reverse proxy and client IP trust
 
-Dictatia uses the effective client IP for bounded authentication and technical-integration rate limits. ASP.NET Core processes `X-Forwarded-For` and `X-Forwarded-Proto` only when the immediate connection is an explicitly trusted proxy. With no `ForwardedHeaders:KnownProxies` or `ForwardedHeaders:KnownNetworks` entries, forwarded headers are ignored and the connection's actual remote IP is used. This default prevents a client from forging `X-Forwarded-For` to evade limits.
-
-Configure every proxy hop that can connect directly to the API. For a fixed proxy address, use `ForwardedHeaders:KnownProxies`; for a private proxy subnet, use `ForwardedHeaders:KnownNetworks` with CIDR notation. The middleware walks a multi-proxy `X-Forwarded-For` chain from the API outward, so all trusted hops must be represented and the network must not include untrusted clients. A broad network or an exposed API port lets callers control the rate-limit identity and can cause evasion or denial of service.
-
-For example, a Docker Compose deployment with a reverse proxy on the private `172.20.0.0/16` network can pass the configuration as environment variables (the values are illustrative and must match the deployment network):
-
-```yaml
-services:
-  api:
-    environment:
-      ForwardedHeaders__KnownNetworks__0: 172.20.0.0/16
-      # Or list an exact proxy address instead:
-      # ForwardedHeaders__KnownProxies__0: 172.20.0.10
-```
-
-Do not enable forwarded headers globally at an upstream proxy without restricting who can reach the API. Keep the API private behind the proxy, use HTTPS, and review the effective proxy addresses whenever the network topology changes.
+Dictatia uses the effective client IP for authentication and technical-integration rate limits. The production bundle trusts only its Caddy hop, which sets the canonical Host, HTTPS scheme and one verified client IP. An external TLS proxy must replace client-supplied forwarding headers and have exclusive access to the private Caddy listener. See the [production guide](deploy/production/README.md) for vendor-neutral settings for external proxy and direct TLS modes. Outside the production bundle, the API ignores forwarded identity headers unless the operator explicitly configures trusted peers.
 
 To run checks without Compose:
 
@@ -185,6 +170,8 @@ The source code is licensed under the Apache License, Version 2.0 (`Apache-2.0`)
 Copyright (c) 2026 Pablo Colón Simón for original Dictatia material in this repository, subject to third-party notices and contributions. Third-party components remain under their own licenses.
 
 The source code is licensed under Apache License 2.0. The Dictatia name and branding are subject to a separate trademark policy.
+
+The distribution policy calls for public source under Apache License 2.0 and private official container images in GHCR, including after the public project release. Package permissions are independent of repository access. Authorized operators can pull official images, and users with a source checkout can [build the production images from source](deploy/production/README.md#build-from-source).
 
 See [TRADEMARKS.md](TRADEMARKS.md) for the current policy. The Dictatia trademark application is pending in Spain; this README does not claim a registered mark. See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution terms.
 

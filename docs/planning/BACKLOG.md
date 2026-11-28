@@ -486,8 +486,8 @@ and concurrency rules.
 
 ### MVP-015.3 — Release readiness and deployment operations
 
-- **Status:** IN_PROGRESS — production packaging and multi-platform verification only.
-- **Plan:** [Release Readiness Plan](MVP-015.3-RELEASE-READINESS-PLAN.md). Pilot security qualification, deployment and public distribution require separate review and approval.
+- **Status:** IN_PROGRESS — production packaging approved and private-pilot security in progress.
+- **Plan:** [Release Readiness Plan](MVP-015.3-RELEASE-READINESS-PLAN.md). Private image publication, pilot installation and public project release require separate review and approval.
 - **Value:** A new operator can securely install, back up, restore and verify a production-oriented deployment.
 - **Scope:** Compose, reverse-proxy/HTTPS, persistent volumes, migrations, backup/restore drill, controlled Swagger, integration-credential walkthrough, fictional end-to-end flow, accessibility/mobile review and the final MVP acceptance matrix.
 - **Excludes:** Kubernetes and mandatory external observability.

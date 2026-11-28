@@ -1,6 +1,6 @@
 # Production packaging
 
-This bundle is the packaging candidate for MVP-015.3. Pilot hardening and release qualification are follow-up work. Use an isolated Compose project, separate from development and demo. Package verification uses fictional data on disposable local volumes.
+This bundle is the private-pilot candidate for MVP-015.3. Use an isolated Compose project, separate from development and demo. Verification uses fictional data on disposable local volumes.
 
 ## Install from images
 
@@ -10,18 +10,21 @@ Set a unique Compose project name using `-p` if operating multiple installations
 
 ### HTTPS modes
 
-- **Caddy terminates TLS.** Use an HTTPS site address such as `https://dictatia.example.test` and set `DICTATIA_EDGE_PORT=8443`. Match `DICTATIA_PUBLIC_APP_URL` to the browser-facing HTTPS origin, including a nonstandard port. `DICTATIA_CADDY_TLS_DIRECTIVE=tls internal` selects the private CA. Import its CA certificate into authorized clients using a trusted transfer. For public ACME, leave the directive empty and arrange reachable standard port 443 at the edge for TLS-ALPN validation. The bundle exposes one edge port and does not provide a public HTTP redirect listener.
-- **An existing HTTPS proxy terminates TLS.** Use an HTTP Caddy site address such as `http://dictatia.example.test`, set `DICTATIA_EDGE_PORT=8080`, leave the TLS directive empty, and keep `DICTATIA_PUBLIC_APP_URL` HTTPS. Bind the mapped port only on loopback or an isolated private interface. Forward the original Host and trusted scheme/client address. Configure `DICTATIA_TRUSTED_PROXY_CIDRS` for the immediate trusted proxy as seen by Caddy. Have the external ingress discard untrusted client-supplied forwarding headers. Validate the real proxy and port mapping in the pilot security package.
+Both modes use `DICTATIA_PUBLIC_APP_URL` as the canonical browser-facing `https://` origin and `DICTATIA_PUBLIC_AUTHORITY` as its bare host and optional nonstandard port. Omit the default HTTPS port from both values. Keep the origin stable for cookies and browser-local data.
 
-Use the default loopback binding or an equivalently restricted route while claiming the first owner. The existing bootstrap flow atomically denies subsequent setup. The packaging bundle does not make a publicly routed bootstrap safe. Reserve public exposure and broader hardening for their approved validation. The edge hides API health and runtime OpenAPI from its public routes. Use Compose health/status and an authorized local operator path for diagnostics.
+- **External TLS proxy, the pilot default.** Set `DICTATIA_INGRESS_MODE=external-proxy`, use an HTTP site address such as `http://dictatia.example.test`, and set `DICTATIA_EDGE_PORT=8080`. Supply the certificate and its chain to the existing proxy. Set `DICTATIA_BIND_ADDRESS` to loopback for a trusted host-local proxy or a private listening interface for a separate proxy. Restrict the published port to that proxy in the network ACL or Docker-aware host firewall. Docker port publishing can bypass rules that inspect only the host's input chain. Verify denial from an unauthorized peer. Configure `DICTATIA_TRUSTED_PROXY_CIDRS` with the immediate proxy address as seen by Caddy, preferably `/32` or `/128`. If translation obscures the source, verify that only the proxy can reach the mapped port before trusting the resulting address. Keep the proxy off Dictatia's internal networks.
+- At the external edge, accept only the configured hostname, and, if offering HTTP, redirect it to the fixed HTTPS origin. Preserve the public authority as `Host`. Discard client-supplied `Forwarded`, `X-Forwarded-*` and `X-Original-*`. Set one `X-Forwarded-Proto: https` and one `X-Forwarded-For` with the verified client IP and no port, brackets or chain. Caddy admits the configured transport peer only and sends the API the canonical host, HTTPS scheme and one client IP. Give the external proxy a body limit of at least 210763776 bytes if the full private-note upload limit is required. Keep its network hop private because this hop carries HTTP.
+- **Direct Caddy TLS.** Set `DICTATIA_INGRESS_MODE=caddy-tls`, use an HTTPS site address and set `DICTATIA_EDGE_PORT=8443`. `DICTATIA_CADDY_TLS_DIRECTIVE=tls internal` selects the private CA. Transfer its CA certificate securely to authorized clients. For an operator-supplied certificate, mount the certificate chain and key read-only via a Compose override and set `DICTATIA_CADDY_TLS_DIRECTIVE` to `tls /run/tls/certificate.pem /run/tls/private-key.pem`. Give the Caddy image user read access. If using public ACME separately, leave the directive empty and arrange reachability to standard port 443 for TLS-ALPN. Direct Caddy TLS exposes one HTTPS port. It uses the transport client IP regardless of received forwarding headers.
+
+The edge blocks owner setup submissions, API health and runtime OpenAPI. Compose health checks and authorized container-local commands provide operational access. The browser-facing app receives HSTS, MIME protection, a same-origin microphone policy and a narrowly scoped CSP that preserves static assets, map tiles and inline styles used by the PWA. Caddy limits private-note POST/PATCH requests to 201 MiB and other API requests to 27 MiB. Endpoint limits still apply, including 25 MiB per private audio clip and 200 MiB aggregate.
 
 ### External settings and secrets
 
 - Treat `.env` and the optional `api.env` as private operator files. Put non-secret ASP.NET Core settings in `api.env`. The environment entries declared explicitly by Compose take precedence over that file. Keep SMTP, real AI and map integrations opt-in.
-- Write the PostgreSQL password to the file referenced by `DICTATIA_POSTGRES_PASSWORD_FILE`. In `DICTATIA_API_SECRETS_DIR`, create a file named `ConnectionStrings__Postgres` containing the full API connection string. Use the same password and the deployment database identity. A placeholder example is `Host=postgres;Database=dictatia;Username=dictatia;Password=<DB_PASSWORD>;GSS Encryption Mode=Disable`. Write only the value inside each file. Use the API directory for any additional secrets, for example `Smtp__Password` or `AIProcessing__Provider__ApiKey`. Key-per-file settings override normal environment settings.
-- Use dedicated read-only mounts. Limit API secret directory/file access to the operator and the API's image user, and ensure its directory is traversable. Determine the non-root API UID/GID with `docker run --rm --entrypoint id <API_IMAGE>` and apply the appropriate host ownership or ACL for the Docker user mapping. Limit the password file to the operator and the PostgreSQL initialization process. Keep these files outside the source tree, image contexts and diagnostic output.
+- Set `DICTATIA_POSTGRES_PASSWORD_FILE`, `DICTATIA_POSTGRES_APP_PASSWORD_FILE` and `DICTATIA_POSTGRES_MIGRATION_PASSWORD_FILE` to three distinct password files. Use strong generated passwords. In each of the directories referenced by `DICTATIA_API_SECRETS_DIR` and `DICTATIA_MIGRATION_SECRETS_DIR`, create a separate `ConnectionStrings__Postgres` file. Use `Host=postgres;Database=dictatia;Username=dictatia_app;Password=<APP_PASSWORD>;GSS Encryption Mode=Disable` for the API and `Host=postgres;Database=dictatia;Username=dictatia_migrator;Password=<MIGRATION_PASSWORD>;GSS Encryption Mode=Disable` for the job. Use the corresponding password from its file. Follow Npgsql quoting rules if using delimiters in a password. Additional runtime secrets, for example `Smtp__Password`, belong in the API directory. Key-per-file settings override environment settings.
+- Use dedicated read-only mounts. Limit access to the operator and the image user of the service that reads each file. Use `docker run --rm --entrypoint id <API_IMAGE>` to check the API/migration UID and `docker run --rm --entrypoint id <POSTGRES_IMAGE> postgres` for the PostgreSQL initialization user. Apply host ownership, group permission or ACL for the Docker user mapping. The PostgreSQL initialization user must be able to read the two role password files after the image drops privileges. Keep secrets outside the source tree, images and diagnostic output.
 - Optional memory limits are configured with `DICTATIA_WEB_MEMORY_LIMIT`, `DICTATIA_API_MEMORY_LIMIT` and `DICTATIA_DB_MEMORY_LIMIT`. Zero leaves the Docker limit unset. Choose limits after measuring representative load. Docker rotates logs by default at 10 MB per file, keeping three files per container. `DICTATIA_LOG_MAX_SIZE` and `DICTATIA_LOG_MAX_FILES` override those values.
-- Preserve named volumes for PostgreSQL, audio, Data Protection keys and Caddy state. Docker initializes fresh API volumes from the image's directories, which are owned by the API user and have mode `0700`. Use local durable storage for active PostgreSQL. A remote backup destination belongs to the backup procedure, not to the active DB volume. Ordinary restart and recreation preserve these volumes. Keep the same project name to retain volume identity.
+- Preserve named volumes for PostgreSQL, audio, Data Protection keys and Caddy state. Docker initializes fresh API volumes from the image's directories, which are owned by the API user and have mode `0700`. The production API also creates new files with a restrictive umask. Use local durable storage for active PostgreSQL. A remote backup destination belongs to the backup procedure, not to the active DB volume. Ordinary restart and recreation preserve these volumes. Keep the same project name to retain volume identity.
 
 Once approved, authenticate for private pulls using a read-only registry credential, then run:
 
@@ -32,15 +35,29 @@ docker compose -p dictatia-production up -d --no-build --wait
 docker compose -p dictatia-production ps
 ```
 
-The Caddy HTTPS state and Data Protection keys are sensitive persistent data. Keep restrictive permissions and apply the upcoming coordinated backup and recovery procedure before retaining non-disposable data.
+PostgreSQL initializes the database and extensions on an empty volume as `dictatia_admin`. The one-shot `migrate` task uses the API image and owns the application schema as `dictatia_migrator`, then exits. The runtime API starts after a successful migration and uses only `dictatia_app` with data access and no schema, role or migration-history privileges. The initialization script applies to clean volumes. Existing data volumes require an assessed migration procedure. An initialization failure can leave a partially initialized volume. Inspect the failure before retrying and preserve any data-bearing volume.
 
-The PostgreSQL image initializes `POSTGRES_USER` as its bootstrap administrator. Before the pilot, qualify a separate application role and migration privileges as part of the security package. Also validate proxy behavior and request limits with the expected audio workload.
+If `migrate` fails, run `docker compose -p dictatia-production logs migrate`. The task reports the PostgreSQL SQLSTATE or failure type without database exception details or connection strings. Check the migration connection, network and schema ownership before retrying the same `up` command. Never rerun initialization against a data-bearing volume to fix a failed migration. Successful migrations are tracked and reapplying them on recreation preserves the recorded history.
+
+### Claim the first owner
+
+Only an operator with access to execute a command in the API container can submit the first-owner request. Network users see the login screen, even before setup. Use a password manager or protected local editor to prepare a temporary operator-readable file outside the checkout with JSON keys `email`, `displayName`, and `password`. Restrict file access before entering the password. Feed it by standard input to the packaged command:
+
+```sh
+docker compose -p dictatia-production exec -T api dictatia-bootstrap-owner < /path/to/protected/bootstrap-owner.json
+```
+
+The helper submits over API-container loopback, retrieves its own CSRF token and prints the HTTP status for the submission. The input goes through standard input, so the password stays out of command arguments and shell history. Expect `201` for the winning submission and `409` after initialization, including concurrent attempts. Remove the temporary input file following the operator's secure handling procedure. Sign in from the canonical HTTPS origin. Restrict Docker operator access and do not publish the API port.
+
+The Caddy HTTPS state and Data Protection keys are sensitive persistent data. Keep restrictive permissions and apply the upcoming coordinated backup and recovery procedure before retaining non-disposable data.
 
 ## Verify without publishing
 
 The [Production packaging workflow](../../.github/workflows/production-packaging.yml) builds local OCI indexes and inspects both target platform digests. The frontend build tools and .NET SDK run on the builder's native architecture. Buildx uses emulation for target-specific image assembly where required. Separate GitHub-hosted AMD64 and ARM64 runners build and smoke-test the images natively. An ARM64 Pi run is separate evidence. The workflow does not push images.
 
-For local verification, use the same image build commands and run `python3 deploy/production/smoke.py amd64 <API_IMAGE> <WEB_IMAGE>` from the repository. Select `arm64` for a native or emulated ARM64 engine. The smoke uses temporary secrets, a clean project, and a temporary certificate. It checks architectures, runtime contents, fresh volume ownership, effective Docker memory and log settings, SPA and API routing, database readiness and extensions, cookie and CSRF behavior, and audio conversion and persistence. It removes only the disposable project's resources.
+For local verification, use the same image build commands and run `python3 deploy/production/smoke.py amd64 <API_IMAGE> <WEB_IMAGE>` from the repository. Select `arm64` for a native or emulated ARM64 engine. Both HTTPS modes run by default. Pass `external-proxy` or `caddy-tls` to select a single mode. The smoke checks disposable installations, TLS with a test CA, ingress and bootstrap denials, source-IP rate limiting, database roles, fresh volumes, cookies and CSRF, audio limits and persistence after recreation. The external TLS proxy is a test fixture and is absent from the installation bundle.
+
+To also exercise recording in an installed Chromium-based browser, make Python Playwright available in a test environment and set `DICTATIA_SMOKE_BROWSER_EXECUTABLE` to that browser executable. The external-proxy smoke opens a deep link, signs in, records from Chromium's synthetic microphone and uploads the recording. Independent HTTP tests validate the test CA without bypassing certificate checks.
 
 These upstream indexes advertised both target platforms during package verification. The CI job resolves and reports the exact indexes again on each build.
 
@@ -52,4 +69,20 @@ These upstream indexes advertised both target platforms during package verificat
 | `caddy:2.11.9-alpine` | `sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0` |
 | `postgres:17-alpine` | `sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73` |
 
-Private delivery will use an owner-approved GHCR publication step for both OCI images, with a versioned candidate tag and recorded index digests. Publish permissions belong only to that authorized step. Target hosts get read-only pull access.
+## Official image distribution
+
+The distribution policy calls for public source under Apache License 2.0. Official images remain private in GHCR, including after the public project release. Configure package permissions independently of repository visibility and turn off repository permission inheritance. Publish both architectures only through the separately authorized workflow. Use a versioned candidate tag for discovery and record source SHA, OCI index digests and platform digests. Install by OCI index digest, using `ghcr.io/example/dictatia-api@sha256:<API_INDEX_DIGEST>` and `ghcr.io/example/dictatia-web@sha256:<WEB_INDEX_DIGEST>` as reference formats. Also pin the upstream PostgreSQL image to the selected tested index digest.
+
+Grant explicit package read access to the operator identity. For a host pull use `docker login ghcr.io --username <OPERATOR> --password-stdin` with a securely supplied classic token scoped for `read:packages`. Use a credential helper or a protected Docker configuration directory. Keep registry credentials out of the bundle and use the token only for pulling. See [GHCR authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry) and [package visibility and access](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility).
+
+## Build from source
+
+Use a checkout of the intended source revision and a local Docker Buildx builder. Select `linux/amd64` or `linux/arm64` for the destination. The following builds local production tags without a registry account:
+
+```sh
+PLATFORM=linux/amd64
+docker buildx build --platform "$PLATFORM" --load --target production -t dictatia-api:local -f src/backend/Dictatia.Api/Dockerfile .
+docker buildx build --platform "$PLATFORM" --load -t dictatia-web:local -f src/frontend/Dockerfile.production .
+```
+
+Use those tags as `DICTATIA_API_IMAGE` and `DICTATIA_WEB_IMAGE`. From the installation directory, run `docker compose pull postgres`, then `docker compose up -d --no-build --wait` with the external configuration and secrets described above.

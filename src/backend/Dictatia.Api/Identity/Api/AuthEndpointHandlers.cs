@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Net;
 using System.Security.Claims;
 using Dictatia.Api.Identity.Application;
 using Dictatia.Api.Identity.Domain;
@@ -13,12 +14,43 @@ namespace Dictatia.Api.Identity.Api;
 
 public static class AuthEndpoints
 {
+    private const string BootstrapOperation = "bootstrapInstance";
+    private const string BootstrapStatusOperation = "getBootstrapStatus";
+    private static readonly object HideBootstrapStatus = new();
+
+    public static void UseLoopbackBootstrap(this WebApplication app)
+    {
+        // Route matching identifies the endpoint before forwarded headers can change the peer.
+        app.UseRouting();
+        app.Use(async (context, next) =>
+        {
+            var peer = context.Connection.RemoteIpAddress;
+            if (peer is not null && IPAddress.IsLoopback(peer.IsIPv4MappedToIPv6 ? peer.MapToIPv4() : peer))
+            {
+                // The operator helper uses the API namespace's private loopback and Secure CSRF cookie.
+                context.Request.Scheme = "https";
+            }
+            else
+            {
+                var operation = context.GetEndpoint()?.Metadata.GetMetadata<IEndpointNameMetadata>()?.EndpointName;
+                if (operation == BootstrapOperation)
+                {
+                    await ProblemDetailsResponse.WriteAsync(context, StatusCodes.Status404NotFound, "Resource Not Found", "not_found");
+                    return;
+                }
+                if (operation == BootstrapStatusOperation)
+                    context.Items[HideBootstrapStatus] = true;
+            }
+            await next();
+        });
+    }
+
     public static IEndpointRouteBuilder MapIdentityEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/v1/auth").WithTags("Authentication");
 
         group.MapGet("/bootstrap/status", GetBootstrapStatus)
-            .WithName("getBootstrapStatus")
+            .WithName(BootstrapStatusOperation)
             .AllowAnonymous()
             .Produces<BootstrapStatusResponse>();
         group.MapGet("/csrf", GetCsrfToken)
@@ -26,10 +58,11 @@ public static class AuthEndpoints
             .AllowAnonymous()
             .Produces<CsrfTokenResponse>();
         group.MapPost("/bootstrap", Bootstrap)
-            .WithName("bootstrapInstance")
+            .WithName(BootstrapOperation)
             .AllowAnonymous()
             .Produces<AuthenticatedUserResponse>(StatusCodes.Status201Created)
             .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict)
             .ProducesProblem(StatusCodes.Status422UnprocessableEntity)
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
@@ -86,10 +119,11 @@ public static class AuthEndpoints
         return endpoints;
     }
 
-    private static async Task<IResult> GetBootstrapStatus(InstanceStateService instanceState, CancellationToken cancellationToken)
+    private static async Task<IResult> GetBootstrapStatus(HttpContext context, InstanceStateService instanceState, CancellationToken cancellationToken)
     {
         var available = await instanceState.IsBootstrapAvailableAsync(cancellationToken);
-        return Results.Ok(new BootstrapStatusResponse(available));
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Ok(new BootstrapStatusResponse(available && !context.Items.ContainsKey(HideBootstrapStatus)));
     }
 
     private static Task<IResult> GetCsrfToken(HttpContext context, IAntiforgery antiforgery)

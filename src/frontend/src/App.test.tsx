@@ -6,7 +6,6 @@ import { serverStateCache } from './serverStateCache'
 function mockLoginFlow(loginResponse: Response) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
     const path = String(input)
-    if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
     if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
     if (path === '/api/v1/auth/me') return new Response(null, { status: 401 })
     if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-login' }), { status: 200 })
@@ -57,7 +56,6 @@ function mockNavigationApi(customers: NavigationCustomer[], listItems: Navigatio
   const patchRequests: Array<{ path: string; etag: string | undefined; body: string | undefined }> = []
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const path = String(input)
-    if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
     if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
     if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
     if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -96,7 +94,6 @@ describe('App', () => {
 
   it('shows the first-user bootstrap form when the instance is uninitialized', async () => {
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: true }), { status: 200 }))
 
     render(<App />)
@@ -108,7 +105,6 @@ describe('App', () => {
   it('offers demo data once after first bootstrap and keeps an explicit Admin path when skipped', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: true }), { status: 200 })
       if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-first-bootstrap' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap') return new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 201 })
@@ -143,7 +139,6 @@ describe('App', () => {
     let seedRequest: RequestInit | undefined
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: true }), { status: 200 })
       if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-first-bootstrap' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap') return new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 201 })
@@ -181,7 +176,6 @@ describe('App', () => {
   it('allows changing the language from the unauthenticated bootstrap screen', async () => {
     window.localStorage.removeItem('dictatia.preferredLanguage')
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: true }), { status: 200 }))
 
     render(<App />)
@@ -210,7 +204,6 @@ describe('App', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
       calls.push(path)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/commitments?status=OPEN&page=1&pageSize=5') return new Response(JSON.stringify({ items: [], page: 1, pageSize: 5, total: 0 }), { status: 200 })
@@ -242,7 +235,6 @@ describe('App', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
       calls.push(path)
-      if (path === '/health/ready') return json({ status: 'Healthy' })
       if (path === '/api/v1/auth/bootstrap/status') return json({ available: false })
       if (path === '/api/v1/auth/me') return json({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' })
       if (path === '/api/v1/auth/csrf') return json({ token: 'test-csrf' })
@@ -279,7 +271,6 @@ describe('App', () => {
 
   it('renders the login fields in a vertical form', async () => {
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
 
@@ -297,7 +288,6 @@ describe('App', () => {
 
   it('opens the invitation OTP request form from the login screen', async () => {
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
 
@@ -312,7 +302,6 @@ describe('App', () => {
   it('opens the invitation form from an invitation email link with the email pre-filled', async () => {
     window.history.replaceState({}, '', '/?flow=invitation-registration#email=member%40example.com')
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
 
@@ -326,7 +315,6 @@ describe('App', () => {
     let resolveOtpRequest!: (response: Response) => void
     const otpRequest = new Promise<Response>(resolve => { resolveOtpRequest = resolve })
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'csrf-otp' }), { status: 200 }))
@@ -347,7 +335,6 @@ describe('App', () => {
 
   it('rejects mismatched invitation passwords before submitting registration', async () => {
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'csrf-otp' }), { status: 200 }))
@@ -375,7 +362,6 @@ describe('App', () => {
     let resolveRecoveryRequest!: (response: Response) => void
     const recoveryRequest = new Promise<Response>(resolve => { resolveRecoveryRequest = resolve })
     const fetchMock = vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'csrf-request' }), { status: 200 }))
@@ -405,7 +391,6 @@ describe('App', () => {
 
   it('opens the authenticated password change form and returns to login after success', async () => {
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 }))
@@ -431,7 +416,6 @@ describe('App', () => {
 
   it('rejects mismatched new passwords before submitting the change request', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 }))
 
@@ -450,7 +434,6 @@ describe('App', () => {
 
   it('submits login when Enter is pressed in the password field', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'csrf-token' }), { status: 200 }))
@@ -579,7 +562,6 @@ describe('App', () => {
     }
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -614,7 +596,6 @@ describe('App', () => {
     }
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER', preferredLanguage: 'es-ES' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -652,7 +633,6 @@ describe('App', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
       requests.push(path)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -683,7 +663,6 @@ describe('App', () => {
     let meCalls = 0
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') {
         meCalls++
@@ -722,7 +701,6 @@ describe('App', () => {
     let currentEtag = '"customer-save-etag-1"'
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -771,7 +749,6 @@ describe('App', () => {
     let patchAttempts = 0
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -816,7 +793,6 @@ describe('App', () => {
     }
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -915,7 +891,6 @@ describe('App', () => {
     let duplicateChecks = 0
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -958,7 +933,6 @@ describe('App', () => {
     let addressCreated = false
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -1040,7 +1014,6 @@ describe('App', () => {
     let postCount = 0
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -1095,7 +1068,6 @@ describe('App', () => {
     const addressPayloads: Array<{ path: string; request: RequestInit; body: Record<string, unknown> }> = []
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -1164,7 +1136,6 @@ describe('App', () => {
     let deleteAttempts = 0
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -1227,7 +1198,6 @@ describe('App', () => {
     let currentEtag = '"edit-etag-1"'
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -1342,7 +1312,6 @@ describe('App', () => {
     const firstPatch = new Promise<Response>(resolve => { resolveFirstPatch = resolve })
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -1392,7 +1361,6 @@ describe('App', () => {
     let resolvePost!: (response: Response) => void
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -1433,7 +1401,6 @@ describe('App', () => {
     const customer = { id: customerId, legalName: 'Permanent Customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', email: null, phone: null, website: null, notes: null, isActive: true, addresses: [] }
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -1468,7 +1435,6 @@ describe('App', () => {
     window.history.replaceState({}, '', '/admin/invitations')
     const invitationId = '00000000-0000-0000-0000-000000000001'
     const fetchMock = vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ items: [{ id: invitationId, email: 'member@example.com', status: 'PENDING', createdAtUtc: '2026-01-01T00:00:00Z', expiresAtUtc: '2026-01-31T00:00:00Z' }] }), { status: 200 }))
@@ -1494,7 +1460,6 @@ describe('App', () => {
     let resolveResend!: (response: Response) => void
     const resend = new Promise<Response>(resolve => { resolveResend = resolve })
     const fetchMock = vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ items: [{ id: invitationId, email: 'member@example.com', status: 'PENDING', createdAtUtc: '2026-01-01T00:00:00Z', expiresAtUtc: '2026-01-31T00:00:00Z', lastInvitationEmailAttemptAtUtc: '2026-01-01T00:00:00Z', lastInvitationEmailDeliveryStatus: 'FAILED' }] }), { status: 200 }))
@@ -1522,7 +1487,6 @@ describe('App', () => {
     const invitationId = '00000000-0000-0000-0000-000000000004'
     const staleAttempt = new Date(Date.now() - 61_000).toISOString()
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ items: [{ id: invitationId, email: 'member@example.com', status: 'PENDING', createdAtUtc: '2026-01-01T00:00:00Z', expiresAtUtc: '2026-01-31T00:00:00Z', lastInvitationEmailAttemptAtUtc: staleAttempt, lastInvitationEmailDeliveryStatus: 'PENDING' }] }), { status: 200 }))
@@ -1541,7 +1505,6 @@ describe('App', () => {
     let resolveInvitationCreation!: (response: Response) => void
     const invitationCreation = new Promise<Response>(resolve => { resolveInvitationCreation = resolve })
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] }), { status: 200 }))
@@ -1584,7 +1547,6 @@ describe('App', () => {
     let newIdentity = false
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return json({ status: 'Healthy' })
       if (path === '/api/v1/auth/bootstrap/status') return json({ available: false })
       if (path === '/api/v1/auth/me') return json(newIdentity
         ? { id: 'other-user', email: 'other@example.test', displayName: 'New user', role: 'MEMBER' }
@@ -1630,7 +1592,6 @@ describe('App', () => {
   it('keeps administrator user actions in a wrapping row', async () => {
     window.history.replaceState({}, '', '/admin/users')
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] }), { status: 200 }))
@@ -1650,7 +1611,6 @@ describe('App', () => {
     window.history.replaceState({}, '', `/customers/${customerId}`)
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([], 0)
@@ -1673,7 +1633,6 @@ describe('App', () => {
     window.history.replaceState({}, '', '/admin/invitations')
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', role: 'ADMIN' }), { status: 200 })
       if (path === '/api/v1/admin/invitations?page=1&pageSize=25') return new Response(JSON.stringify({ items: [{ id: 'inv', email: 'member@example.com', status: 'PENDING', createdAtUtc: '2026-01-01T00:00:00Z', expiresAtUtc: '2026-01-31T00:00:00Z' }] }), { status: 200 })
@@ -1724,7 +1683,6 @@ describe('App', () => {
     window.history.replaceState({}, '', '/commitments')
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commitments?')) return new Response(JSON.stringify({ items: [], page: 1, pageSize: 10, total: 0 }), { status: 200 })
@@ -1761,7 +1719,6 @@ describe('App', () => {
     }
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commitments?')) return new Response(JSON.stringify({ items: [commitment], page: 1, pageSize: 10, total: 1 }), { status: 200 })
@@ -1799,7 +1756,6 @@ describe('App', () => {
   it('keeps password and sign-out actions accessible when the sidebar is collapsed', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-session-action' }), { status: 200 })
@@ -1842,7 +1798,6 @@ describe('App', () => {
   it.each(['MEMBER', 'ADMIN'] as const)('opens Commercial Groups for %s users', async role => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: role.toLowerCase(), email: role.toLowerCase() + '@example.com', displayName: role, role }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse()
@@ -1863,7 +1818,6 @@ describe('App', () => {
     let groups = [group]
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse(groups, groups.length)
@@ -1912,7 +1866,6 @@ describe('App', () => {
   it('blocks all Commercial Groups navigation immediately and protects dirty cancellation', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([group, secondGroup], 26)
@@ -1965,7 +1918,6 @@ describe('App', () => {
     let patchAttempts = 0
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse()
@@ -2017,7 +1969,6 @@ describe('App', () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/commercial-groups' || path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([group], 1)
@@ -2061,7 +2012,6 @@ describe('App', () => {
     let groupDeleted = false
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse(groupDeleted ? [] : [group], groupDeleted ? 0 : 1)
@@ -2087,7 +2037,6 @@ describe('App', () => {
     const deletedGroup = groups[25]
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) {
@@ -2128,7 +2077,6 @@ describe('App', () => {
     let createAttempts = 0
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/commercial-groups?')) return commercialGroupListResponse([group], 1)
@@ -2168,7 +2116,6 @@ describe('App', () => {
     const createdCustomer = { id: customerId, legalName: 'Grouped customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', commercialGroupId: groupId, email: null, phone: null, website: null, notes: null, isActive: true, addresses: [] }
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2198,7 +2145,6 @@ describe('App', () => {
     const lastPageGroup = { id: '00000000-0000-0000-0000-000000000104', name: 'Wholesale', description: null }
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2219,7 +2165,6 @@ describe('App', () => {
   it('does not expose a partial commercial-group catalog when an intermediate page fails', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2240,7 +2185,6 @@ describe('App', () => {
     const customerUrls: string[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2275,7 +2219,6 @@ describe('App', () => {
     }))
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2321,7 +2264,6 @@ describe('App', () => {
     const patchBodies: Array<Record<string, unknown>> = []
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2370,7 +2312,6 @@ describe('App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2470,7 +2411,6 @@ describe('App', () => {
     let detailLoads = 0
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2527,7 +2467,6 @@ describe('App', () => {
     const customer = { id: customerId, legalName: 'Dirty general customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', commercialGroupId: null, email: null, phone: null, website: null, notes: 'Original notes', isActive: true, addresses: [] }
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2567,7 +2506,6 @@ describe('App', () => {
     const secondCustomer = { id: secondCustomerId, legalName: 'Customer B', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', commercialGroupId: null, email: null, phone: null, website: null, notes: 'B notes', isActive: true, addresses: [] }
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2605,7 +2543,6 @@ describe('App', () => {
     let patchCount = 0
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2653,7 +2590,6 @@ describe('App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2698,7 +2634,6 @@ describe('App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2756,7 +2691,6 @@ describe('App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2800,7 +2734,6 @@ describe('App', () => {
     const secondCustomer = { id: secondCustomerId, legalName: 'Second customer', tradeName: null, taxIdentifier: null, taxCountryCode: 'ES', commercialGroupId: secondGroupId, email: null, phone: null, website: null, notes: null, isActive: true, addresses: [] }
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2835,7 +2768,6 @@ describe('App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2894,7 +2826,6 @@ describe('App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -2960,7 +2891,6 @@ describe('App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -3241,7 +3171,6 @@ describe('App', () => {
     const contactRequests: Array<{ path: string; method?: string; body?: string }> = []
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -3324,7 +3253,6 @@ describe('App', () => {
     const customer = navigationCustomer(customerId, 'Draft contact customer')
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -3364,7 +3292,6 @@ describe('App', () => {
     const contact = { id: contactId, customerId, name: 'Persisted person', role: 'Manager', email: null, phone: null, createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: 'member', createdByIntegrationId: null, updatedByUserId: 'member', updatedByIntegrationId: null }
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -3411,7 +3338,6 @@ describe('App', () => {
     const secondCustomer = navigationCustomer(secondCustomerId, 'Contact customer B')
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -3456,7 +3382,6 @@ describe('App', () => {
     const contactUrls: string[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -3512,7 +3437,6 @@ describe('App', () => {
     const patchPaths: string[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -3562,7 +3486,6 @@ describe('App', () => {
     let postCount = 0
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -3597,7 +3520,6 @@ describe('App', () => {
     const contact = { id: contactId, customerId, name: 'Original contact', role: null, email: null, phone: null, createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: 'member', createdByIntegrationId: null, updatedByUserId: 'member', updatedByIntegrationId: null }
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -3637,7 +3559,6 @@ describe('App', () => {
     const matchingContact = { ...staleContact, id: 'matching-contact', name: 'Alex Search' }
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -3679,7 +3600,6 @@ describe('App', () => {
     }
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -3709,7 +3629,6 @@ describe('App', () => {
     const activityRequests: string[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ id: 'customer-1', legalName: 'Acme', tradeName: null }], total: 1 }), { status: 200 })
@@ -3744,7 +3663,6 @@ describe('App', () => {
     const activity = { id: 'activity-labelled', customerId: 'customer-1', title: 'Renewal call', type: 'CALL', status: 'PLANNED', startsAtUtc: '2099-01-02T10:00:00Z', endsAtUtc: null, notes: null, summary: null, location: null, responsibleUserId: responsibleId, responsibleUserDisplayName: 'Morgan Member', contactIds: [], createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: null, createdByIntegrationId: null, updatedByUserId: null, updatedByIntegrationId: null }
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ id: 'customer-1', legalName: 'Acme', tradeName: null }], total: 1 }), { status: 200 })
@@ -3770,7 +3688,6 @@ describe('App', () => {
     const contact = { id: contactId, customerId: 'customer-1', name: 'Visit contact', role: null, email: 'contact@example.com' }
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ id: 'customer-1', legalName: 'Acme', tradeName: null }], total: 1 }), { status: 200 })
@@ -3804,7 +3721,6 @@ describe('App', () => {
     const responsibleRequests: string[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
@@ -3842,7 +3758,6 @@ describe('App', () => {
     const activityRequests: string[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -3877,7 +3792,6 @@ describe('App', () => {
     const activityRequests: Array<{ path: string; init?: RequestInit }> = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -3930,7 +3844,6 @@ describe('App', () => {
     const patchRequests: Array<{ path: string; init?: RequestInit }> = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path === '/api/v1/reference/countries') return new Response(JSON.stringify([{ code: 'ES', name: 'Spain' }]), { status: 200 })
@@ -3978,7 +3891,6 @@ describe('App', () => {
     const customerRequests: string[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) {
@@ -4018,7 +3930,6 @@ describe('App', () => {
     const customer = navigationCustomer(customerId, 'Completion customer')
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [customer], total: 1 }), { status: 200 })
@@ -4054,7 +3965,6 @@ describe('App', () => {
   it('MVP-007 - protects a clean activity creation form from navigation and preserves it when cancelled', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
@@ -4087,7 +3997,6 @@ describe('App', () => {
     let postCalls = 0
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ id: customerId, legalName: 'Pending customer', tradeName: null }], total: 1 }), { status: 200 })
@@ -4126,7 +4035,6 @@ describe('App', () => {
     const activityPosts: Array<{ path: string; init?: RequestInit }> = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [customer], total: 1, page: 1, pageSize: 100 }), { status: 200 })
@@ -4184,7 +4092,6 @@ describe('App', () => {
     const patches: Array<{ path: string; init?: RequestInit }> = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ id: customerId, legalName: 'Existing customer', tradeName: null }], total: 1 }), { status: 200 })
@@ -4234,7 +4141,6 @@ describe('App', () => {
     const aiResponse = new Promise<Response>(resolve => { resolveAi = resolve })
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 })
@@ -4278,7 +4184,6 @@ describe('App', () => {
     const transitionPatches: Array<{ init?: RequestInit }> = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ id: customerId, legalName: 'Commitment customer', tradeName: null }], total: 1 }), { status: 200 })
@@ -4331,7 +4236,6 @@ describe('App', () => {
     const patches: Array<{ init?: RequestInit }> = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
-      if (path === '/health/ready') return new Response(JSON.stringify({ status: 'Healthy' }), { status: 200 })
       if (path === '/api/v1/auth/bootstrap/status') return new Response(JSON.stringify({ available: false }), { status: 200 })
       if (path === '/api/v1/auth/me') return new Response(JSON.stringify({ id: 'member', email: 'member@example.com', displayName: 'Member', role: 'MEMBER' }), { status: 200 })
       if (path.startsWith('/api/v1/customers?')) return new Response(JSON.stringify({ items: [{ id: customerId, legalName: 'Commitment customer', tradeName: null }], total: 1 }), { status: 200 })
