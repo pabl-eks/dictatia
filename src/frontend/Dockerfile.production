@@ -8,6 +8,8 @@ COPY src/frontend/ ./
 RUN npm run build
 
 FROM caddy:2.11.9-alpine
+# Keep the official package independent of a source repository link.
+LABEL org.opencontainers.image.source=""
 RUN addgroup -S -g 10001 dictatia \
     && adduser -S -D -H -u 10001 -G dictatia dictatia \
     && chown -R dictatia:dictatia /data /config

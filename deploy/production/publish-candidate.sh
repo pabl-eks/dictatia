@@ -84,8 +84,9 @@ for image in api web; do
     else
         build_args=(--file src/frontend/Dockerfile.production)
     fi
-    # No source-repository label is supplied, so first publication stays unlinked.
+    # Clear any source label inherited from a base image to prevent automatic linking.
     docker buildx build --platform linux/amd64,linux/arm64 --provenance=mode=min --metadata-file "$work/build.json" \
+        --label org.opencontainers.image.source= \
         --label "org.opencontainers.image.revision=$SOURCE_SHA" \
         --tag "$tagged" --push "${build_args[@]}" .
     digest=$(jq -er '."containerimage.digest"' "$work/build.json")

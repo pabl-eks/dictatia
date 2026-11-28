@@ -36,6 +36,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 FROM runtime-base AS production
+# Keep the official package independent of a source repository link.
+LABEL org.opencontainers.image.source=""
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/* \

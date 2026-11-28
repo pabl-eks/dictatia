@@ -40,6 +40,9 @@ for name in sys.argv[1:]:
                 config = read_blob(manifest["config"]["digest"])
                 if f"{config.get('os')}/{config.get('architecture')}" != key:
                     raise SystemExit(f"{name}: config does not match {key}")
+                labels = config.get("config", {}).get("Labels") or {}
+                if labels.get("org.opencontainers.image.source"):
+                    raise SystemExit(f"{name}: {key} contains a source repository link")
                 platforms[key] = item["digest"]
                 compressed_layer_bytes[key] = sum(layer["size"] for layer in manifest["layers"])
         if platforms.keys() != TARGETS:
