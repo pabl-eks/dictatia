@@ -398,7 +398,7 @@ and concurrency rules.
 
 ### MVP-012.2 — Bounded natural-language queries
 
-- **Status:** IN_REVIEW
+- **Status:** DONE
 - **Value:** Users can ask common personal and team questions about structured CRM data by text or transcribed voice.
 - **Scope:** `POST /api/v1/assistant/queries` accepts text questions and `/voice` accepts one short audio question; both return the same typed answer/clarification response with authorized CRM links. Allowlisted intents cover pending/overdue Commitments, recent Visits and Calls, scheduled Activities, a named Customer's last Visit or Call, Customer activity gaps, record instructions and unsupported/ambiguous requests. A bounded OpenAPI semantic context supports follow-up filters and ordinal Customer references. Interpretations are bounded; the application performs deterministic reads through the owning Customers, Activities and Commitments services. Voice uses the existing transcription provider transiently, with no Private Note or AI Job persisted.
 - **Excludes:** LLM-generated SQL, arbitrary tools, private-note search, RAG, vector storage, persisted chat and unreviewed writes.
@@ -408,7 +408,7 @@ and concurrency rules.
 
 ### MVP-012.3 — Progressive mobile Home and dashboard
 
-- **Status:** IN_REVIEW
+- **Status:** DONE
 - **Value:** An operational mobile landing page becomes useful before every assistant capability is complete.
 - **Scope:** Home is the default authenticated landing page and shows up to five open Commitments with browser-local overdue labels, up to five recent Activities, up to five current-owner draft proposals and CRM shortcuts. It embeds the MVP-012.2 text/voice query panel through one integration slot with locale-specific selectable examples, compact voice controls and a direct Private Notes recording shortcut; the existing recorder and APIs are reused, with a manual start fallback when automatic capture is unavailable.
 - **Excludes:** Configurable widgets, advanced analytics and a full application redesign.
@@ -418,7 +418,7 @@ and concurrency rules.
 
 ### MVP-012.4 — Offline audio capture and later upload
 
-- **Status:** IN_REVIEW
+- **Status:** DONE
 - **Value:** A user can capture a recording without connectivity and submit it later without silently losing the local copy.
 - **Scope:** Captured microphone audio is automatically saved to a bounded owner-associated IndexedDB queue when offline; it stores audio and minimum metadata only. Show device-only, uploading, server-confirmed and unresolved states. Upload is user-initiated through the existing Private Notes multipart endpoint. Keep the same body and idempotency key on retries; delete the local Blob only after a successful response includes a persisted Note ID. Existing server key retention is seven days from first attempt; after an ambiguous result expires, preserve the Blob and block resend to avoid duplication. The existing API may omit stale `recordedAtUtc` values outside its duration-plus-15-minute plausibility window; warn that future date inference can lose that capture reference. The app shell must already be loaded to capture after connectivity drops; offline cold-start and automatic background upload are not guaranteed.
 - **Excludes:** Background Sync, full offline CRM operations, bidirectional synchronization and a native app.
@@ -428,8 +428,8 @@ and concurrency rules.
 
 ### MVP-013 — Shared calendar
 
-- **Status:** IN_REVIEW
-- **Implementation evidence:** [Parallel MVP-013/MVP-014 plan](MVP-013-014-PARALLEL-IMPLEMENTATION-PLAN.md) records the approved decisions, implementation, integrated verification and remaining manual QA.
+- **Status:** DONE
+- **Implementation evidence:** [Parallel MVP-013/MVP-014 plan](MVP-013-014-PARALLEL-IMPLEMENTATION-PLAN.md) records the approved decisions, integrated verification and owner acceptance.
 - **Value:** Planned and completed work and due commitments are visible by local date.
 - **Scope:** Read-only, cursor-paged Activity and due-date Commitment calendar over bounded UTC/local-date intervals; month/week/day and mobile agenda views; a default-on Commitment visibility toggle; compact event cards with hover/focus and touch long-press previews; Activity detail links and creation seeds that reuse existing Activity writes.
 - **Excludes:** External sync and privileged private endpoints.
@@ -440,8 +440,8 @@ and concurrency rules.
 
 ### MVP-014 — Map and location correction
 
-- **Status:** IN_REVIEW
-- **Implementation evidence:** [Parallel MVP-013/MVP-014 plan](MVP-013-014-PARALLEL-IMPLEMENTATION-PLAN.md) records the approved decisions, additive migration, implementation, integrated verification and remaining manual QA.
+- **Status:** DONE
+- **Implementation evidence:** [Parallel MVP-013/MVP-014 plan](MVP-013-014-PARALLEL-IMPLEMENTATION-PLAN.md) records the approved decisions, additive migration, integrated verification and owner acceptance.
 - **Value:** Users locate customers and visits without blocking incomplete records.
 - **Scope:** Optional WGS84 coordinate pairs on CustomerAddress and Activity, additive migration, bounded cursor-paged Customer/Visit projections, Leaflet map/list, explicit numeric/map coordinate correction through existing CRM writes, Geoapify address suggestions, primary-address Customer markers and initial fit to all filtered primary-address bounds.
 - **Excludes:** Route optimization, bulk geocoding and geocoding of Activity free-text locations.
@@ -455,16 +455,16 @@ and concurrency rules.
 - **Status:** IN_PROGRESS
 - **Value:** A new operator can install, protect, back up and demonstrate Dictatia.
 - **Implementation plan:** [MVP-015 Bilingual Application, Demo Data and Release Readiness](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md).
-- **Delivery order:** MVP-015.1 localization and MVP-015.2 demo data are DONE. The [final candidate evidence](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#final-candidate-closure-evidence) records architecture closure, the owner's final demo regression and acceptance of assistant v8.1. Review, remote CI and integration into main precede MVP-015.3, which stays PLANNED. Rate-limit hardening and localization/AI retry idempotency follow-up are merged in PRs #27 and #28.
+- **Delivery order:** MVP-015.1 localization and MVP-015.2 demo data are DONE. The [integration closure](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#integration-closure) records owner acceptance and successful CI for [PR #29](https://github.com/pabl-eks/dictatia/pull/29). MVP-015.3 remains PLANNED. Rate-limit hardening and localization/AI retry idempotency follow-up are merged in PRs #27 and #28.
 - **Security/tests:** Keep API codes and data locale-neutral; user language is not authorization. Demo seeding remains Admin-only, opt-in, atomic, version-marked and restricted to an empty workspace. No live providers or real customer data.
 - **Dependencies:** Accepted MVP-009.1, MVP-010, MVP-011, MVP-012, MVP-012.1, MVP-012.2, MVP-012.3, MVP-012.4, MVP-013 and MVP-014. MVP-015 remains the global MVP closure gate.
 
 ### MVP-015 supplemental experience work (unnumbered)
 
-- **Status:** IMPLEMENTED; the owner accepted the latest changes within the documented manual scope. See the [closure evidence](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#functional-closure-evidence) for integrated validation and remaining acceptance checks. No additional increment number is created.
+- **Status:** Integrated through [PR #29](https://github.com/pabl-eks/dictatia/pull/29) after owner acceptance. See the [integration closure](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#integration-closure). This work has no separate increment number.
 - **Scope:** Complete the authorized Conversational Home context/voice/recording improvements and review the existing Login Experience implementation for compatibility with merged rate-limit and localization behavior. The provider returns structured semantic and temporal intent; the backend validates it, resolves calendar/rolling/relative/absolute/modified date ranges deterministically, resolves exact Customer filters and applies only supported authorized queries. Context refinements retain intent, scope, period, activity type, overdue state and Customer filter across successive questions without persistent conversation storage. Voice remains one multipart assistant operation and can return its bounded transcript only in a non-cacheable Problem Details response after transcription succeeds and a later phase fails. Preserve existing bootstrap, login, invitation, recovery and password-change flows. This work precedes MVP-015.3 and does not change its Release Readiness scope.
 - **Security/tests:** Provider context is minimal and structured, excludes CRM names/IDs and previous answers, and never determines SQL or authorization. Entity references and permissions are revalidated server-side. CSRF remains enabled for JSON and multipart requests; errors are localized and logs correlate sanitized processing phases without questions, transcripts, audio, provider output or CRM data. Login retains bounded abuse controls and localized feedback. The assistant performs read-only CRM queries and keeps conversation state in session memory.
-- **Integration note:** Home and Login shared `App.tsx` and `localization.tsx`; their changes were reconciled on `integration/mvp-015-final-validation`. The deterministic Invitation test improvement is included as an independent commit. The integration-preparation fetch confirmed HEAD matched its upstream at `842f7c0`, five commits ahead of `origin/main` at `526bcdc`. The assistant and the Activities timeline use owning-module read contracts. The [final architecture resolution](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#final-modular-architecture-resolution) records the shared idempotency store, transaction participation, passing boundary checks and local validation evidence. Consolidation still requires human review and merge. The local `.gitignore` change for `presentations/` is preserved outside the candidate. The earlier stash reference is absent in this clone.
+- **Integration note:** [PR #29](https://github.com/pabl-eks/dictatia/pull/29) integrated Home, Login, the deterministic Invitation test and the [final architecture resolution](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#final-modular-architecture-resolution) at `4c317cb796c1addfea980607433aff70bb0e44c3`. The assistant and the Activities timeline use owning-module read contracts.
 
 ### MVP-015.1 — Complete application localization
 
@@ -595,3 +595,4 @@ and concurrency rules.
 | 2026-11-26 | Integrated the approved unnumbered Conversational Home and Login Experience on `integration/mvp-015-final-validation` from `origin/main` `526bcdc`; Home, Login and deterministic Invitation test commits were cherry-picked in order. The integrated Release build, 311 unit, 273 PostgreSQL/Testcontainers integration, 24 contract and 290 frontend tests passed, along with format, lint, build, OpenAPI, dependency, credential and isolated Compose smoke checks. Manual acceptance and publication had not been recorded in that run. |
 | 2026-11-27 | The owner confirmed manual acceptance of the latest assistant changes, direct navigation, conversation continuity and reset, calendar return after cancellation, and notification cleanup at session end. The [closure evidence](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#functional-closure-evidence) records the completed scope and remaining gates. MVP-015.3 remains `PLANNED`. |
 | 2026-11-28 | Consolidated the [final integration evidence](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#final-candidate-closure-evidence) for eight resolved architecture findings and assistant v8.1. The owner confirmed eight manual regression checks and separately accepted the latest-call correction in the updated demo. Remote CI and merge remain pending. MVP-015.3 remains `PLANNED`. |
+| 2026-11-28 | The owner authorized the squash merge of [PR #29](https://github.com/pabl-eks/dictatia/pull/29). Backend, frontend and Compose passed in both final CI runs. MVP-012.2, MVP-012.3, MVP-012.4, MVP-013 and MVP-014 are `DONE`. See the [integration closure](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#integration-closure) for the squash SHA and validation links. MVP-015.3 remains `PLANNED`. |

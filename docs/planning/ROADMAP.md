@@ -7,9 +7,9 @@ Dictatia is delivered through small vertical slices, normally one focused Codex 
 
 The governing product boundaries remain in [SPECS.md](../../SPECS.md), and technical boundaries remain in [ARCHITECTURE.md](../../ARCHITECTURE.md). The collaborative workspace decision is recorded in [ADR-001](../adr/ADR-001-single-workspace-collaborative-crm.md).
 
-MVP-013 Shared Calendar and MVP-014 Map and Location Correction are implemented
-in parallel and are awaiting human review (`IN_REVIEW`); see the [backlog](BACKLOG.md)
-for their acceptance evidence and remaining manual verification.
+MVP-013 Shared Calendar and MVP-014 Map and Location Correction are `DONE`
+after owner acceptance and integration through [PR #29](https://github.com/pabl-eks/dictatia/pull/29).
+See the [backlog](BACKLOG.md) for acceptance evidence.
 
 ## Milestones
 
@@ -30,7 +30,7 @@ for their acceptance evidence and remaining manual verification.
 - MVP-015.1 Localization is DONE. It provides the English/Spanish interface and transactional email preferences; it does not close the global release gate.
 - MVP-015.2 Opt-in demo data is DONE. It is an explicit Admin action and is limited to an empty workspace.
 - Merged implementation follow-ups include PR #27 rate-limit hardening and PR #28 localization completion plus the AI Job retry idempotency CI correction. They do not change the MVP-015 slice numbers.
-- The approved unnumbered Conversational Home and Login Experience is implemented. Home keeps compact semantic context in authenticated-session memory, supports Visit/Call follow-ups and direct recording with a browser fallback. Login preserves the existing auth lifecycle, rate limits and localization. The [final integration evidence](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#final-candidate-closure-evidence) records resolution of the architecture findings, the owner's demo regression and acceptance of assistant v8.1. Review, remote CI and integration into main precede MVP-015.3.
+- The approved unnumbered Conversational Home and Login Experience is integrated. Home keeps compact semantic context in authenticated-session memory, supports Visit/Call follow-ups and direct recording with a browser fallback. Login preserves the existing auth lifecycle, rate limits and localization. The [integration closure](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#integration-closure) records the merge, final CI and owner acceptance.
 - MVP-015.3 deployment, backup/restore and release verification remains PLANNED and has not started.
 
 ### MVP essentials
@@ -65,12 +65,12 @@ Completed CRM foundation: MVP-001..009
   -> MVP-009.1 DONE -> MVP-010 DONE (fake-provider jobs)
       -> MVP-011 DONE (real provider) -> MVP-012 DONE (editable proposals and human-confirmed CRM writes)
           -> MVP-012.1 DONE (recording-aware dates and Customer resolution/creation)
-  -> MVP-012.2 IN_REVIEW bounded structured text/voice queries (CRM reads + intent interpretation)
+  -> MVP-012.2 DONE bounded structured text/voice queries (CRM reads + intent interpretation)
        + MVP-010/011 transcription for real voice queries; no MVP-012.1 dependency
-  -> MVP-012.3 IN_REVIEW progressive Home/dashboard (CRM baseline + 012.2 assistant integration)
-  -> MVP-012.4 IN_REVIEW offline audio capture (Recordings upload, no full Home dependency)
-MVP-007 Activities -> MVP-013 calendar
-MVP-007 Activities + MVP-005 Customers -> MVP-014 map
+  -> MVP-012.3 DONE progressive Home/dashboard (CRM baseline + 012.2 assistant integration)
+  -> MVP-012.4 DONE offline audio capture (Recordings upload, no full Home dependency)
+MVP-007 Activities -> MVP-013 DONE calendar
+MVP-007 Activities + MVP-005 Customers -> MVP-014 DONE map
 All mandatory MVP increments -> MVP-015 global release gate -> V1 -> V2
 ```
 
@@ -172,8 +172,7 @@ historical filename recovery is required.
 MVP-010 is `DONE`: it provides persistent jobs, narrow
 transcription/extraction ports, versioned recoverable results and deterministic
 fake providers without depending on the MVP-011 provider choice. MVP-011 is
-`DONE`; MVP-012 is also `DONE`, MVP-012.1 is `DONE`, and MVP-012.2 through
-MVP-012.4 are `IN_REVIEW` following implementation and automated verification.
+`DONE`. MVP-012 through MVP-012.4 are also `DONE`.
 Owner-private recording jobs require authenticated user ownership; current
 application-only integration credentials cannot access them. MVP-011 adds one
 approved real provider. MVP-012 delivers private, recoverable proposals and
