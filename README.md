@@ -2,7 +2,7 @@
 
 > **A CRM that remembers for you.** Open-source, voice-first customer visit management with privacy-conscious AI.
 
-**Status:** MVP-011 through MVP-014, MVP-015.1 English/Spanish Localization and MVP-015.2 Demo Data are `DONE`. [PR #29](https://github.com/pabl-eks/dictatia/pull/29) closed MVP functional and architectural validation. MVP-015.3 Release Readiness is `IN_PROGRESS` at the manual ARM64 pilot stage. See the [backlog](docs/planning/BACKLOG.md) for increment status and accepted residual limitations. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
+**Status:** MVP-011 through MVP-014, MVP-015.1 English/Spanish Localization and MVP-015.2 Demo Data are `DONE`. [PR #29](https://github.com/pabl-eks/dictatia/pull/29) closed MVP functional and architectural validation. MVP-015.3 Release Readiness remains `IN_PROGRESS`. Two private candidates passed native AMD64 and ARM64 CI. The owner verified the ARM64 pilot and coordinated recovery within the tested scenarios. See the [closure assessment](docs/planning/MVP-015.3-RELEASE-READINESS-PLAN.md#8-closure-assessment) for pending acceptance. **Name:** provisional; trademark application pending in Spain. See [TRADEMARKS.md](TRADEMARKS.md) for permitted use.
 
 ## Why
 Traditional CRMs require manual data entry after every customer interaction. Dictatia aims to capture a visit in seconds: dictate or upload audio, review a structured AI-generated summary, and save reliable follow-ups and customer context in a shared team workspace.
@@ -173,6 +173,8 @@ Copyright (c) 2026 Pablo Colón Simón for original Dictatia material in this re
 The source code is licensed under Apache License 2.0. The Dictatia name and branding are subject to a separate trademark policy.
 
 The distribution policy calls for public source under Apache License 2.0 and private official container images in GHCR, including after the public project release. Package permissions are independent of repository access. Authorized operators can pull official images, and users with a source checkout can [build the production images from source](deploy/production/README.md#build-from-source).
+
+Production operators can use the [installation and coordinated recovery guide](deploy/production/README.md#coordinated-backup-and-recovery). Backup scheduling, retention and infrastructure monitoring are operator responsibilities.
 
 See [TRADEMARKS.md](TRADEMARKS.md) for the current policy. The Dictatia trademark application is pending in Spain; this README does not claim a registered mark. See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution terms.
 

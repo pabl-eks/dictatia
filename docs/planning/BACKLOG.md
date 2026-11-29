@@ -486,8 +486,8 @@ and concurrency rules.
 
 ### MVP-015.3 — Release readiness and deployment operations
 
-- **Status:** IN_PROGRESS. Package 3 private candidate publication is validated. The operator confirmed initial ARM64 startup and sign-in. Pilot stabilization, remaining acceptance and an upgrade rehearsal are pending.
-- **Plan:** [Release Readiness Plan](MVP-015.3-RELEASE-READINESS-PLAN.md#5-first-installation-pilot-checklist) and [ARM64 pilot installation guide](MVP-015.3-ARM64-PILOT-INSTALLATION.md). Recovery and release validation follow the pilot under their existing approval gates.
+- **Status:** IN_PROGRESS. Two private candidates are validated in CI. The owner demonstrated the ARM64 pilot and a bounded update and rollback rehearsal. REC-2 recovery is verified under the revised MVP criteria. The remaining pilot checks, cross-version rollback scope and final-release evidence stay open.
+- **Plan:** [Closure assessment](MVP-015.3-RELEASE-READINESS-PLAN.md#8-closure-assessment) and [ARM64 pilot installation guide](MVP-015.3-ARM64-PILOT-INSTALLATION.md). The current approval gates still apply.
 - **Value:** A new operator can securely install, back up, restore and verify a production-oriented deployment.
 - **Scope:** Compose, reverse-proxy/HTTPS, persistent volumes, migrations, backup/restore drill, controlled Swagger, integration-credential walkthrough, fictional end-to-end flow, accessibility/mobile review and the final MVP acceptance matrix.
 - **Excludes:** Kubernetes and mandatory external observability.

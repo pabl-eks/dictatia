@@ -31,7 +31,7 @@ See the [backlog](BACKLOG.md) for acceptance evidence.
 - MVP-015.2 Opt-in demo data is DONE. It is an explicit Admin action and is limited to an empty workspace.
 - Merged implementation follow-ups include PR #27 rate-limit hardening and PR #28 localization completion plus the AI Job retry idempotency CI correction. They do not change the MVP-015 slice numbers.
 - The approved unnumbered Conversational Home and Login Experience is integrated. Home keeps compact semantic context in authenticated-session memory, supports Visit/Call follow-ups and direct recording with a browser fallback. Login preserves the existing auth lifecycle, rate limits and localization. The [integration closure](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#integration-closure) records the merge, final CI and owner acceptance.
-- MVP-015.3 is IN_PROGRESS. The private candidate publication is validated and the operator confirmed the first ARM64 startup. Stabilization, upgrade and recovery rehearsals, and release validation remain pending. See the [release readiness plan](MVP-015.3-RELEASE-READINESS-PLAN.md#5-first-installation-pilot-checklist).
+- MVP-015.3 is IN_PROGRESS. Two private candidates passed native AMD64 and ARM64 CI. The owner reported a working ARM64 pilot and a bounded update and rollback rehearsal. REC-2 is verified under the revised MVP criteria. The [closure assessment](MVP-015.3-RELEASE-READINESS-PLAN.md#8-closure-assessment) records the remaining pilot, cross-version rollback and final-release evidence.
 
 ### MVP essentials
 
