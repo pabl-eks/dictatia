@@ -7,7 +7,9 @@ WORKDIR /src
 # Keep the default image portable: the public CA bundle is always available,
 # while the optional corporate CA is supplied only by the corporate Compose
 # override through a BuildKit secret.
-RUN apt-get update \
+# Use the Ubuntu Azure archive for the AMD64 sources. ARM64 uses Ubuntu Ports.
+RUN sed -Ei 's@http://(archive|security)\.ubuntu\.com/ubuntu/@http://azure.archive.ubuntu.com/ubuntu/@g' /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && update-ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -30,7 +32,8 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime-base
 WORKDIR /app
 ENV ASPNETCORE_URLS=http://+:8080
 EXPOSE 8080
-RUN apt-get update \
+RUN sed -Ei 's@http://(archive|security)\.ubuntu\.com/ubuntu/@http://azure.archive.ubuntu.com/ubuntu/@g' /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
     && update-ca-certificates \
     && rm -rf /var/lib/apt/lists/*
