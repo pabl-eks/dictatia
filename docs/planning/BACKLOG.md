@@ -450,19 +450,19 @@ and concurrency rules.
 - **Dependencies:** MVP-005 Customers and MVP-007 Activities. Leaflet, optional tile provider behavior and coordinate snapshot semantics D2–D4 are approved in the implementation plan; no AI-processing dependency.
 - **Commit:** `feat(maps): add customer and visit map`
 
-### MVP-015 — MVP release hardening
+### MVP-015 — MVP development closure
 
-- **Status:** IN_PROGRESS
+- **Status:** `DONE` when MVP-015.3 is integrated through [PR #31](https://github.com/pabl-eks/dictatia/pull/31). Before integration, `IN_REVIEW`.
 - **Value:** A new operator can install, protect, back up and demonstrate Dictatia.
 - **Implementation plan:** [MVP-015 Bilingual Application, Demo Data and Release Readiness](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md).
-- **Delivery order:** MVP-015.1 localization and MVP-015.2 demo data are DONE. The [integration closure](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#integration-closure) records owner acceptance and successful CI for [PR #29](https://github.com/pabl-eks/dictatia/pull/29). MVP-015.3 is IN_PROGRESS at the manual ARM64 pilot stage. Rate-limit hardening and localization/AI retry idempotency follow-up are merged in PRs #27 and #28.
+- **Delivery order:** MVP-015.1 localization and MVP-015.2 demo data are DONE. The [integration closure](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#integration-closure) records owner acceptance and successful CI for [PR #29](https://github.com/pabl-eks/dictatia/pull/29). The owner accepted MVP-015.3 for technical closure after the private ARM64 pilot. Preparation of the first public release is a separate activity. Rate-limit hardening and localization/AI retry idempotency follow-up are merged in PRs #27 and #28.
 - **Security/tests:** Keep API codes and data locale-neutral; user language is not authorization. Demo seeding remains Admin-only, opt-in, atomic, version-marked and restricted to an empty workspace. No live providers or real customer data.
 - **Dependencies:** Accepted MVP-009.1, MVP-010, MVP-011, MVP-012, MVP-012.1, MVP-012.2, MVP-012.3, MVP-012.4, MVP-013 and MVP-014. MVP-015 remains the global MVP closure gate.
 
 ### MVP-015 supplemental experience work (unnumbered)
 
 - **Status:** Integrated through [PR #29](https://github.com/pabl-eks/dictatia/pull/29) after owner acceptance. See the [integration closure](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#integration-closure). This work has no separate increment number.
-- **Scope:** Complete the authorized Conversational Home context/voice/recording improvements and review the existing Login Experience implementation for compatibility with merged rate-limit and localization behavior. The provider returns structured semantic and temporal intent; the backend validates it, resolves calendar/rolling/relative/absolute/modified date ranges deterministically, resolves exact Customer filters and applies only supported authorized queries. Context refinements retain intent, scope, period, activity type, overdue state and Customer filter across successive questions without persistent conversation storage. Voice remains one multipart assistant operation and can return its bounded transcript only in a non-cacheable Problem Details response after transcription succeeds and a later phase fails. Preserve existing bootstrap, login, invitation, recovery and password-change flows. This work precedes MVP-015.3 and does not change its Release Readiness scope.
+- **Scope:** Complete the authorized Conversational Home context/voice/recording improvements and review the existing Login Experience implementation for compatibility with merged rate-limit and localization behavior. The provider returns structured semantic and temporal intent; the backend validates it, resolves calendar/rolling/relative/absolute/modified date ranges deterministically, resolves exact Customer filters and applies only supported authorized queries. Context refinements retain intent, scope, period, activity type, overdue state and Customer filter across successive questions without persistent conversation storage. Voice remains one multipart assistant operation and can return its bounded transcript only in a non-cacheable Problem Details response after transcription succeeds and a later phase fails. Preserve existing bootstrap, login, invitation, recovery and password-change flows. This work precedes MVP-015.3 and is part of the accepted functional baseline.
 - **Security/tests:** Provider context is minimal and structured, excludes CRM names/IDs and previous answers, and never determines SQL or authorization. Entity references and permissions are revalidated server-side. CSRF remains enabled for JSON and multipart requests; errors are localized and logs correlate sanitized processing phases without questions, transcripts, audio, provider output or CRM data. Login retains bounded abuse controls and localized feedback. The assistant performs read-only CRM queries and keeps conversation state in session memory.
 - **Integration note:** [PR #29](https://github.com/pabl-eks/dictatia/pull/29) integrated Home, Login, the deterministic Invitation test and the [final architecture resolution](MVP-015-BILINGUAL-APP-DEMO-DATA-AND-RELEASE-PLAN.md#final-modular-architecture-resolution) at `4c317cb796c1addfea980607433aff70bb0e44c3`. The assistant and the Activities timeline use owning-module read contracts.
 
@@ -486,11 +486,28 @@ and concurrency rules.
 
 ### MVP-015.3 — Release readiness and deployment operations
 
-- **Status:** IN_PROGRESS. Two private candidates are validated in CI. The owner demonstrated the ARM64 pilot and a bounded update and rollback rehearsal. REC-2 recovery is verified under the revised MVP criteria. The remaining pilot checks, cross-version rollback scope and final-release evidence stay open.
-- **Plan:** [Closure assessment](MVP-015.3-RELEASE-READINESS-PLAN.md#8-closure-assessment) and [ARM64 pilot installation guide](MVP-015.3-ARM64-PILOT-INSTALLATION.md). The current approval gates still apply.
+- **Status:** `DONE` upon merge of [PR #31](https://github.com/pabl-eks/dictatia/pull/31). Before integration, `IN_REVIEW` with owner acceptance of development and the private pilot.
+- **Plan:** [Closure assessment](MVP-015.3-RELEASE-READINESS-PLAN.md#8-closure-assessment) and [ARM64 pilot installation guide](MVP-015.3-ARM64-PILOT-INSTALLATION.md). The [first public release](#rel-pub-001--first-public-release-preparation) and [private pilot operations](#ops-pilot-001--private-pilot-operational-follow-up) have independent follow-up records.
 - **Value:** A new operator can securely install, back up, restore and verify a production-oriented deployment.
-- **Scope:** Compose, reverse-proxy/HTTPS, persistent volumes, migrations, backup/restore drill, controlled Swagger, integration-credential walkthrough, fictional end-to-end flow, accessibility/mobile review and the final MVP acceptance matrix.
-- **Excludes:** Kubernetes and mandatory external observability.
+- **Scope:** Digest-pinned private distribution, native AMD64/ARM64 smoke, restricted HTTPS deployment, migrations, persistence, representative functional pilot acceptance, coordinated recovery and documented evidence limits. REC-2 is verified. C3 upgrade succeeded and the rollback rehearsal covers earlier candidates.
+- **Excludes:** First public release qualification, expanded public exposure, Kubernetes and mandatory external observability.
+
+## Post-MVP release and operations
+
+### REL-PUB-001 — First public release preparation
+
+- **Status:** `PLANNED`. Begins after technical MVP closure and separate authorization. Official GHCR packages remain private with independent access. Repository visibility, release publication, tags and image publication each require explicit approval.
+- **First security priority (P1-1):** The C3 API image reports FFmpeg/FFprobe `6.1.1-3ubuntu5` on both architectures. Canonical documents later fixed revisions. Assess applicable advisories against the exact images and the authenticated media path, then document remediation or justified disposition. Exploitability in Dictatia is unverified. Keep exposure restricted and do not expand public access while this assessment or an applicable material risk remains open. [Canonical advisory](https://ubuntu.com/security/notices/USN-8915-1)
+- **Artifacts and ingress (P1-5/6, REL-1):** Assess OS/runtime, builder and base dependencies by digest. Verify provenance attestations and SBOM, exact native AMD64/ARM64 artifacts, both HTTPS modes and operational TLS renewal for the supported release config. Prepare version-to-digest mapping, installation bundle, release notes, support and security reporting. Keep the pre-publication audit of source, Git history, GitHub surfaces, secrets, licenses and trademarks within this separate activity.
+- **Functional and operational evidence (PILOT-2/3, P1-3/4/7, REL-2/3):** Reuse the existing [evidence matrix](MVP-015.3-RELEASE-READINESS-PLAN.md#functional-acceptance-evidence-map). Close remaining supported-browser, mobile/accessibility, offline retry, mail/OTP and AI-outage fallback gaps. Complete controlled Swagger and scoped credentials, OpenAPI warning disposition and the Assistant date fallback check. Qualify the supported release rollback, backup retention, resource baseline and recovery objectives using [OPS-PILOT-001](#ops-pilot-001--private-pilot-operational-follow-up) evidence where applicable.
+- **Acceptance:** Complete the [public release matrix](MVP-015.3-RELEASE-READINESS-PLAN.md#public-release-matrix) and obtain separate owner sign-off before publishing.
+
+### OPS-PILOT-001 — Private pilot operational follow-up
+
+- **Status:** `PLANNED`. Preserve the accepted REC-2 scope and restrict pilot access.
+- **Evidence to collect (PILOT-4, REC-3, OPS-1/2, REL-3):** Summarize existing resource measurements, verify a scheduled backup and safe retention behavior, check firewall persistence during approved maintenance, and exercise C3 rollback in isolation with the matching pre-update set. Record coverage for persisted proposals and audio. Keep the RTO and RPO targets separate from measured outcomes.
+- **Later improvements (OPS-3):** Independent-operator restore, monitoring beyond existing controls and broader resilience exercises are outside MVP closure. Coordinate any release dependencies with [REL-PUB-001](#rel-pub-001--first-public-release-preparation).
+
 ## V1
 
 | ID | Status | Value and scope | Security/tests and acceptance | Dependency / commit |
@@ -502,6 +519,7 @@ and concurrency rules.
 | V1-005 | PLANNED | Optional approved Google/Microsoft sync after directionality/conflict decisions. | PKCE/state, revocation, replay, conflict and redaction tests. | V1-004 / `feat(calendar): add approved provider sync` |
 | V1-006 | PLANNED | On-demand pre-visit briefing with links to source activities. | Adversarial text, missing evidence and restricted admin-data tests; no writes. | MVP-012 / `feat(ai): add cited pre-visit briefing` |
 | V1-007 | PLANNED | Retention, audio deletion, export and erase workflows. | Cascade, audit exception, backup/provider-disclosure and authorization tests. | V1-002 / `feat(privacy): add retention export and erasure controls` |
+| V1-008 | PLANNED | Investigate intermittent Home Assistant latency. Correlate browser, proxy and API timings, inspect HTTP/2 and persistent connections, compare service worker and development/production behavior, and add bounded internal timings only if needed. | Reproduce using fictional requests, redact telemetry, and establish the cause before proposing optimizations. | Coordinate with future observability and reuse V1-002 metrics where applicable. [Accepted MVP risk](MVP-015.3-RELEASE-READINESS-PLAN.md#accepted-assistant-latency-risk) |
 
 ## V2
 
