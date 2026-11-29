@@ -47,7 +47,9 @@ http://127.0.0.1:8081 {
 
 {$DICTATIA_SITE_ADDRESS} {
 	{$DICTATIA_CADDY_TLS_DIRECTIVE}
-	encode zstd gzip
+	# Keep the API's strong validators intact for If-Match.
+	@compressible not path /api /api/*
+	encode @compressible zstd gzip
 
 	route {
 		import {$DICTATIA_INGRESS_MODE:external-proxy}
