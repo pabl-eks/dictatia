@@ -1,5 +1,7 @@
 """Smoke the actual production images in a disposable, isolated Compose project."""
 
+import gzip
+import hashlib
 import http.client
 import http.cookiejar
 import io
@@ -168,6 +170,111 @@ def verify_browser(executable, origin, credentials, configure_tiles):
     print("Chromium smoke passed: HTTPS login, microphone capture, upload, runtime maps and English/Spanish navigation.", flush=True)
 
 
+def verify_optimistic_concurrency(send, sql_as_admin, csrf, note):
+    write = {"X-CSRF-TOKEN": csrf}
+    encodings = ("identity", "gzip", "zstd")
+    text = "Fictional packaging regression record. " * 32
+
+    def create(path, payload, etag=None):
+        headers = {**write, "Content-Type": "application/json", "Idempotency-Key": uuid.uuid4().hex}
+        if etag is not None:
+            headers["If-Match"] = etag
+        body, _ = send(path, 201, json.dumps(payload).encode(), headers)
+        return json.loads(body)["id"]
+
+    def get_versions(path):
+        return [send(path, headers={"Accept-Encoding": encoding}) for encoding in encodings]
+
+    def verify_versions(path, responses):
+        body, headers = responses[0]
+        etag = headers.get("ETag", "")
+        require(re.fullmatch(r'"[^"]+"', etag), f"{path}: missing strong ETag")
+        for encoding, (other_body, other_headers) in zip(encodings, responses):
+            require(other_headers.get("Content-Encoding") is None and other_body == body
+                    and other_headers.get("ETag") == etag,
+                    f"{path}: {encoding} transformed the API representation or its ETag")
+        return etag
+
+    def patch(path, payload, etag, expected=200, encoding="identity"):
+        return send(path, expected, json.dumps(payload).encode(), {
+            **write, "Content-Type": "application/merge-patch+json",
+            "If-Match": etag, "Accept-Encoding": encoding,
+        }, method="PATCH")
+
+    def update_twice(path, edit, read):
+        before = get_versions(path)
+        require(len(before[0][0]) > 512, f"{path}: response cannot exercise Caddy compression")
+        original = before[0][1]["ETag"]
+        # Try the negotiated validator first so the pre-fix image fails at the actual write.
+        body, headers = patch(path, edit("first edit"), before[2][1]["ETag"], encoding="zstd")
+        verify_versions(path, before)
+        updated = headers["ETag"]
+        require(updated and updated != original and read(json.loads(body)) == "first edit",
+                f"{path}: first edit did not return the new version")
+        body, headers = patch(path, edit("second edit"), updated, encoding="gzip")
+        require(headers.get("ETag") not in (None, original, updated) and read(json.loads(body)) == "second edit",
+                f"{path}: second edit did not return the new version")
+        error, _ = patch(path, edit("stale edit"), original, expected=412)
+        require(json.loads(error)["code"] == "precondition_failed", f"{path}: stale ETag was not rejected")
+        after = get_versions(path)
+        require(verify_versions(path, after) == headers["ETag"] and read(json.loads(after[0][0])) == "second edit",
+                f"{path}: stored value or ETag changed after the stale write")
+
+    customer = "/api/v1/customers/" + create("/api/v1/customers", {"legalName": "Fictional customer", "notes": text})
+    activities = customer + "/activities"
+    activity = activities + "/" + create(activities, {
+        "title": "Fictional activity", "type": "CALL", "startsAtUtc": "2030-01-02T10:00:00Z", "notes": text,
+    })
+    update_twice(activity, lambda title: {"title": title}, lambda body: body["title"])
+
+    # Seed only the provider outcome. Proposal creation and edits use the real versioned API.
+    note_id = str(uuid.UUID(note["id"]))
+    clip_id = str(uuid.UUID(note["audioClips"][0]["id"]))
+    job_id = str(uuid.uuid4())
+    fingerprint = hashlib.sha256(f"{uuid.UUID(note_id).hex}|{uuid.UUID(clip_id).hex}".encode()).hexdigest()
+    result = json.dumps({
+        "schemaVersion": 2, "status": "COMPLETED",
+        "source": {"privateNoteId": note_id, "clipIds": [clip_id], "sourceFingerprint": fingerprint},
+        "transcriptions": [{"clipId": clip_id, "transcript": text, "transcriptionProvider": "Fixture",
+                            "transcriptionModel": "Fixture"}],
+        "extraction": {"schemaVersion": 3, "summary": text, "keyPoints": [], "items": []},
+    })
+    sql_as_admin(f"""
+        INSERT INTO dictatia."AIJobs" ("Id", "OwnerUserId", "PrivateNoteId", "SourceClipIds",
+            "SourceFingerprint", "Status", "ResultJson", "CreatedAtUtc", "UpdatedAtUtc")
+        SELECT '{job_id}', "OwnerUserId", "Id", ARRAY['{clip_id}'::uuid],
+            '{fingerprint}', 'COMPLETED', $fixture${result}$fixture$::jsonb, now(), now()
+        FROM dictatia."PrivateNotes" WHERE "Id" = '{note_id}'
+    """)
+    proposal = "/api/v1/ai-proposals/" + create(f"/api/v1/ai-jobs/{job_id}/proposal", {"timeZoneId": "Etc/UTC"})
+    update_twice(proposal, lambda title: {"activity": {"title": title}}, lambda body: body["draft"]["activity"]["title"])
+
+    owner, _ = send("/api/v1/auth/me")
+    groups = "/api/v1/commercial-groups"
+    contacts = customer + "/contacts"
+    commitments = "/api/v1/commitments"
+    notes = "/api/v1/private-notes/" + note_id
+    for path, edit in (
+        (customer, {"tradeName": "Fictional trading name"}),
+        (groups + "/" + create(groups, {"name": "Fictional group", "description": text[:490]}), {"name": "Edited group"}),
+        (contacts + "/" + create(contacts, {"name": "Fictional contact"}), {"name": "Edited contact"}),
+        (commitments + "/" + create(commitments, {"description": text, "category": "TASK",
+                                                  "assignedUserId": json.loads(owner)["id"]}), {"description": "Edited task"}),
+        (notes, {"text": "Edited private note"}),
+    ):
+        etag = verify_versions(path, get_versions(path))
+        _, headers = patch(path, edit, etag, encoding="zstd")
+        require(headers.get("ETag") not in (None, etag), f"{path}: edit did not advance its version")
+
+    addresses = customer + "/addresses"
+    etag = verify_versions(customer, get_versions(customer))
+    address = create(addresses, {"label": "Fictional office", "addressLine1": "Fictional street"}, etag)
+    parent_etag = verify_versions(customer, get_versions(customer))
+    require(parent_etag != etag, "Address creation did not advance the parent version")
+    _, headers = patch(addresses + "/" + address, {"label": "Edited office"}, parent_etag, encoding="zstd")
+    require(headers.get("ETag") not in (None, parent_etag), "Address edit did not advance the parent version")
+
+
 def smoke(arch, api_image, web_image, mode):
     project = "dictatia-package-smoke-" + uuid.uuid4().hex[:12]
     with tempfile.TemporaryDirectory(prefix=project + "-") as folder:
@@ -253,9 +360,9 @@ def smoke(arch, api_image, web_image, mode):
             return run_service("postgres", "psql", "-X", "-U", "dictatia_admin", "-d", "dictatia",
                                "-Atqv", "ON_ERROR_STOP=1", "-c", sql)
 
-        def request(client, path, expected=200, data=None, headers=None):
+        def request(client, path, expected=200, data=None, headers=None, method=None):
             url = path if path.startswith("http") else origin + path
-            req = urllib.request.Request(url, data=data, headers=headers or {})
+            req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
             try:
                 response = client.open(req, timeout=20)
             except urllib.error.HTTPError as error:
@@ -415,8 +522,17 @@ ConnectionStrings__Postgres"
             require("microphone=(self)" in headers.get("Permissions-Policy", ""), "Microphone permission missing")
             asset = re.search(rb'src="(/assets/[^"]+\.js)"', html)
             require(asset, "No compiled script in SPA response")
-            _, headers = request(browser, asset.group(1).decode("ascii"))
+            asset_path = asset.group(1).decode("ascii")
+            asset_body, headers = request(browser, asset_path, headers={"Accept-Encoding": "identity"})
             require("immutable" in headers.get("Cache-Control", ""), "Asset cache policy missing")
+            require(len(asset_body) > 512, "Static fixture cannot exercise Caddy compression")
+            for encoding in ("gzip", "zstd"):
+                compressed, encoded = request(browser, asset_path, headers={"Accept-Encoding": encoding})
+                require(encoded.get("Content-Encoding") == encoding and len(compressed) < len(asset_body),
+                        f"Static asset was not compressed with {encoding}")
+                require("immutable" in encoded.get("Cache-Control", ""), "Encoded asset cache policy missing")
+                if encoding == "gzip":
+                    require(gzip.decompress(compressed) == asset_body, "Compressed static asset changed content")
             for path in ("/assets/missing.js", "/api/v1/missing", "/health/ready", "/health/live", "/openapi/v1.json", "/swagger/index.html"):
                 request(browser, path, 404)
             if external:
@@ -539,6 +655,11 @@ ConnectionStrings__Postgres"
             request(anonymous, audio_path, 401)
             mp3, headers = request(browser, audio_path + "?format=mp3")
             require(mp3 and headers.get_content_type() == "audio/mpeg", "FFmpeg conversion failed")
+            def signed_in_request(*args, **kwargs):
+                return request(browser, *args, **kwargs)
+
+            verify_optimistic_concurrency(signed_in_request, sql_as_admin, json.loads(token)["token"], json.loads(note))
+            print(f"Optimistic concurrency passed ({mode}): original ETags, consecutive edits and stale rejection.", flush=True)
             browser_path = os.environ.get("DICTATIA_SMOKE_BROWSER_EXECUTABLE")
             if external and browser_path:
                 verify_browser(browser_path, origin, json.loads(credentials), configure_tiles)
