@@ -3196,11 +3196,88 @@ describe('App', () => {
     expect(patchRequests).toHaveLength(0)
   })
 
+  it('loads the customer contact count on entry and ignores a response from the previous customer', async () => {
+    const first = { ...navigationCustomer('count-first', 'First fictional customer'), addresses: [{ id: 'fixture-address' }] }
+    const second = navigationCustomer('count-second', 'Second fictional customer')
+    const { fetchMock } = mockNavigationApi([first, second])
+    const fallback = fetchMock.getMockImplementation()!
+    const countRequests: string[] = []
+    let resolveFirst!: (response: Response) => void
+    const firstCount = new Promise<Response>(resolve => { resolveFirst = resolve })
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (!path.includes('/contacts?')) return fallback(input, init)
+      countRequests.push(path)
+      if (path === '/api/v1/customers/count-first/contacts?page=1&pageSize=1') {
+        if (countRequests.length === 1) return firstCount
+        return Response.json({ items: [{ id: 'fixture-contact' }], page: 1, pageSize: 1, total: 7 })
+      }
+      return Response.json({ items: [], page: 1, pageSize: 1, total: 0 })
+    })
+
+    window.history.replaceState({}, '', '/customers/count-first')
+    render(<App />)
+    await waitFor(() => expect(countRequests).toEqual(['/api/v1/customers/count-first/contacts?page=1&pageSize=1']))
+    expect(screen.getByRole('tab', { name: 'Contacts' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Addresses 1' })).toBeInTheDocument()
+    await screen.getByRole('button', { name: 'Back to customers' }).click()
+    fireEvent.click(await screen.findByRole('button', { name: 'Second fictional customer' }))
+    await screen.findByRole('tab', { name: 'Contacts 0' })
+    expect(screen.getByRole('tab', { name: 'Addresses 0' })).toBeInTheDocument()
+    await act(async () => { resolveFirst(Response.json({ items: [{ id: 'fixture-contact' }], page: 1, pageSize: 1, total: 7 })) })
+    expect(screen.getByRole('tab', { name: 'Contacts 0' })).toBeInTheDocument()
+
+    await screen.getByRole('button', { name: 'Back to customers' }).click()
+    fireEvent.click(await screen.findByRole('button', { name: 'First fictional customer' }))
+    await screen.findByRole('tab', { name: 'Contacts 7' })
+    expect(screen.queryByRole('heading', { name: 'Contacts' })).not.toBeInTheDocument()
+    expect(countRequests).toEqual([
+      '/api/v1/customers/count-first/contacts?page=1&pageSize=1',
+      '/api/v1/customers/count-second/contacts?page=1&pageSize=1',
+      '/api/v1/customers/count-first/contacts?page=1&pageSize=1',
+    ])
+  })
+
+  it.each([
+    { countStatus: 403, listStatus: 403 },
+    { countStatus: 200, listStatus: 500 },
+  ])('keeps a contact list failure ($listStatus) distinct from an empty collection', async ({ countStatus, listStatus }) => {
+    const customer = navigationCustomer('count-unavailable', 'Fictional customer with unavailable contacts')
+    const { fetchMock } = mockNavigationApi([customer])
+    const fallback = fetchMock.getMockImplementation()!
+    const contactRequests: string[] = []
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (!path.includes('/contacts?')) return fallback(input, init)
+      contactRequests.push(path)
+      if (path.endsWith('pageSize=1')) {
+        return countStatus === 200
+          ? Response.json({ items: [], page: 1, pageSize: 1, total: 0 })
+          : new Response(null, { status: countStatus })
+      }
+      return new Response(null, { status: listStatus })
+    })
+
+    window.history.replaceState({}, '', '/customers/count-unavailable')
+    render(<App />)
+    await waitFor(() => expect(contactRequests).toEqual(['/api/v1/customers/count-unavailable/contacts?page=1&pageSize=1']))
+    await (await screen.findByRole('tab', { name: countStatus === 200 ? 'Contacts 0' : 'Contacts' })).click()
+    await screen.findByRole('alert')
+    expect(screen.queryByText('No contacts found.')).not.toBeInTheDocument()
+    expect(screen.queryByText('0 contacts')).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Contacts' })).toBeInTheDocument()
+    expect(contactRequests).toEqual([
+      '/api/v1/customers/count-unavailable/contacts?page=1&pageSize=1',
+      '/api/v1/customers/count-unavailable/contacts?page=1&pageSize=10',
+    ])
+  })
+
   it('MVP-006 - loads, creates and edits shared contacts without leaving the customer route', async () => {
     const customerId = '00000000-0000-0000-0000-000000000201'
     const contactId = '00000000-0000-0000-0000-000000000202'
     const customer = navigationCustomer(customerId, 'Contact customer')
     const contact = { id: contactId, customerId, name: 'Alex Garcia', role: 'Manager', email: 'alex@example.com', phone: '+34 600 111 222', createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z', createdByUserId: 'member', createdByIntegrationId: null, updatedByUserId: 'member', updatedByIntegrationId: null }
+    const contacts = [contact]
     const contactRequests: Array<{ path: string; method?: string; body?: string }> = []
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = String(input)
@@ -3211,12 +3288,18 @@ describe('App', () => {
       if (path === `/api/v1/customers/${customerId}`) return new Response(JSON.stringify(customer), { status: 200, headers: { ETag: '"customer-contact-etag"' } })
       if (path.startsWith(`/api/v1/customers/${customerId}/contacts`) && (!init || init.method === undefined)) {
         if (path.includes(`/${contactId}`)) return new Response(JSON.stringify(contact), { status: 200, headers: { ETag: '"contact-etag"' } })
-        return new Response(JSON.stringify({ items: [contact], page: 1, pageSize: 25, total: 1 }), { status: 200 })
+        const params = new URLSearchParams(path.split('?')[1])
+        const pageSize = Number(params.get('pageSize') ?? '10')
+        const filter = params.get('q') ?? ''
+        const items = contacts.filter(value => value.name.includes(filter))
+        return Response.json({ items: items.slice(0, pageSize), page: 1, pageSize, total: items.length })
       }
       if (path === '/api/v1/auth/csrf') return new Response(JSON.stringify({ token: 'csrf-contact' }), { status: 200 })
       if (path === `/api/v1/customers/${customerId}/contacts` && init?.method === 'POST') {
         contactRequests.push({ path, method: init.method, body: String(init.body) })
-        return new Response(JSON.stringify({ ...contact, name: 'Created Contact' }), { status: 201, headers: { ETag: '"new-contact-etag"' } })
+        const created = { ...contact, id: 'created-fixture-contact', name: 'Created Contact' }
+        contacts.push(created)
+        return Response.json(created, { status: 201, headers: { ETag: '"new-contact-etag"' } })
       }
       if (path === `/api/v1/customers/${customerId}/contacts/${contactId}` && init?.method === 'PATCH') {
         contactRequests.push({ path, method: init.method, body: String(init.body) })
@@ -3229,6 +3312,7 @@ describe('App', () => {
     render(<App />)
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Contacts' })).toBeInTheDocument())
     await waitFor(() => expect(screen.getByText('Alex Garcia')).toBeInTheDocument())
+    expect(screen.getByRole('tab', { name: 'Contacts 1' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'alex@example.com' })).toHaveAttribute('href', 'mailto:alex@example.com')
     const readonlyGrid = screen.getByText('Alex Garcia').closest('li')?.querySelector('.form-grid')
     expect(readonlyGrid).toHaveClass('form-grid')
@@ -3261,6 +3345,8 @@ describe('App', () => {
     expect(screen.getByLabelText('Role / Job title').closest('.form-grid')).toHaveClass('contact-form-grid')
     await screen.getByRole('button', { name: 'Cancel' }).click()
     expect(screen.getByRole('button', { name: 'Add contact' })).toHaveFocus()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search contacts' }), { target: { value: 'Alex' } })
+    await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('q=Alex'))).toBe(true))
     await screen.getByRole('button', { name: 'Add contact' }).click()
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Created Contact' } })
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'created@example.com' } })
@@ -3269,7 +3355,10 @@ describe('App', () => {
     expect(window.location.pathname).toBe(`/customers/${customerId}`)
     expect(JSON.parse(contactRequests.find(request => request.method === 'POST')!.body!)).toEqual({ name: 'Created Contact', role: null, email: 'created@example.com', phone: null })
 
-    await screen.getByRole('button', { name: 'Edit contact' }).click()
+    await screen.findByRole('tab', { name: 'Contacts 2' })
+    expect(await screen.findByText('1 contact')).toBeInTheDocument()
+    expect(screen.queryByText('Created Contact')).not.toBeInTheDocument()
+    await within(screen.getByText('Alex Garcia').closest('li')!).getByRole('button', { name: 'Edit contact' }).click()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Customers' })).not.toBeDisabled())
     expect(screen.getByRole('tab', { name: 'General' })).not.toBeDisabled()
     expect(screen.getByRole('tab', { name: /Addresses/ })).not.toBeDisabled()
@@ -3458,6 +3547,8 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByText('Contact 1')).toBeInTheDocument())
     expect(screen.queryByText('Contact 11')).not.toBeInTheDocument()
     expect(screen.queryByRole('navigation', { name: 'Contact pagination' })).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Contacts 10' })).toBeInTheDocument()
+    expect(contactUrls.every(url => url.includes('pageSize=10'))).toBe(true)
   })
 
   it('MVP-006 - protects a contact save in flight before allowing navigation', async () => {
@@ -3600,6 +3691,7 @@ describe('App', () => {
       if (path.startsWith(`/api/v1/customers/${customerId}/contacts`) && (!init || init.method === undefined)) {
         contactUrls.push(path)
         if (contactUrls.length === 1) return initialResponse
+        if (path.endsWith('pageSize=1')) return Response.json({ items: [matchingContact], page: 1, pageSize: 1, total: 8 })
         return new Response(JSON.stringify({ items: [matchingContact], page: 1, pageSize: 10, total: 1 }), { status: 200 })
       }
       throw new Error(`Unexpected request: ${path}`)
@@ -3620,6 +3712,7 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByText('Alex Search')).toBeInTheDocument())
     expect(screen.queryByText('Stale result')).not.toBeInTheDocument()
     expect(contactUrls.at(-1)).toContain('q=alex')
+    await screen.findByRole('tab', { name: 'Contacts 8' })
   })
 
   it('MVP-006 - paginates Addresses locally at ten records', async () => {
