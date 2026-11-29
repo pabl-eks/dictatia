@@ -41,6 +41,40 @@ public sealed class IdentityPostgresFixture : IAsyncLifetime
 
 public sealed class IdentityAuthenticationTests(IdentityPostgresFixture postgres) : IClassFixture<IdentityPostgresFixture>
 {
+    [Theory]
+    [InlineData(12)]
+    [InlineData(128)]
+    public async Task Bootstrap_applies_password_complexity_and_inclusive_length_limits(int validLength)
+    {
+        await postgres.ResetAsync();
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        var csrf = await GetCsrfAsync(client);
+        var invalidPasswords = new[]
+        {
+            "Ab1!" + new string('a', 7),
+            "password123!",
+            "PASSWORD123!",
+            "Passwordword!",
+            "Password1234",
+            "Ab1!" + new string('a', 125)
+        };
+        for (var index = 0; index < invalidPasswords.Length; index++)
+        {
+            var password = invalidPasswords[index];
+            using var invalid = await PostAsync(client, "/api/v1/auth/bootstrap", csrf,
+                new BootstrapRequest($"candidate-{index}@example.test", "First Admin", password));
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+            var body = await invalid.Content.ReadAsStringAsync();
+            Assert.Contains("validation_error", body, StringComparison.Ordinal);
+            Assert.DoesNotContain(password, body, StringComparison.Ordinal);
+        }
+
+        using var valid = await PostAsync(client, "/api/v1/auth/bootstrap", csrf,
+            new BootstrapRequest("owner@example.test", "First Admin", "Ab1!" + new string('a', validLength - 4)));
+        Assert.Equal(HttpStatusCode.Created, valid.StatusCode);
+    }
+
     [Fact]
     public async Task Bootstrap_is_atomic_and_remains_closed_after_identity_rows_are_deleted()
     {

@@ -1,0 +1,1 @@
+{{ dict "tileUrl" (env "DICTATIA_PUBLIC_TILE_URL") "attribution" (env "DICTATIA_PUBLIC_TILE_ATTRIBUTION") "invalid" (eq (env "DICTATIA_PUBLIC_TILE_INVALID") "true") | toJson }}

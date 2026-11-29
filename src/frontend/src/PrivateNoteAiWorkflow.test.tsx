@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PrivateNoteAiWorkflow } from './PrivateNoteAiWorkflow'
+import { LanguageSelector, LocalizationProvider } from './localization'
 
 type JobFixture = { id: string; privateNoteId: string; sourceClipIds: string[]; status: string; result: { schemaVersion: number; transcriptions: { clipId: string; transcript: string }[]; extraction: { summary: string; keyPoints: string[] }; warnings?: string[] } | null }
 
@@ -131,9 +132,64 @@ function renderWorkflow() {
   return render(<PrivateNoteAiWorkflow note={{ id: noteId, audioClips: [{ id: clipId }] }} readProblem={async response => `Request failed (${response.status}).`} />)
 }
 
-afterEach(() => { cleanup(); vi.restoreAllMocks() })
+afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear() })
 
 describe('PrivateNoteAiWorkflow', () => {
+  it('localizes a persisted proposal, its access labels, and review dates without changing the original content', async () => {
+    const base = proposal(true, true)
+    const fixture = { ...base, draft: { ...base.draft,
+      commitments: [{ ...base.draft.commitments[1], selected: true, assignedUserId: userId, dueDate: '2026-11-05' }],
+      temporalSuggestions: [{ ...base.draft.temporalSuggestions[0], resolutionBasis: 'CONTEXTUAL_DATE',
+        contextualMonthYear: true, originalText: 'el día 5',
+        explanation: 'Legacy English explanation that should never render.',
+        explanationMessages: [{ code: 'contextual_calendar_components' }, { code: 'operational_follow_up_window', days: 14 }, { code: '__proto__' }],
+        warningCode: 'temporal_cue_conflict' }],
+    } }
+    window.localStorage.setItem('dictatia.preferredLanguage', 'en')
+    const calls = installApi(true, 'COMPLETED', undefined, true, false, [], fixture)
+    render(<LocalizationProvider><LanguageSelector /><PrivateNoteAiWorkflow note={{ id: noteId, audioClips: [{ id: clipId }] }} readProblem={async () => 'Request failed.'} /></LocalizationProvider>)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process and review' }))
+    expect((await screen.findAllByText(/Missing parts of the date were inferred/)).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/next 14 calendar days/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Review the proposed date or time together with its source evidence.').length).toBeGreaterThan(0)
+    expect(screen.getByRole('combobox', { name: 'Category for Send the fictional offer' })).toBeInTheDocument()
+    expect(screen.queryByText(/Legacy English explanation|__proto__/)).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Language' }), { target: { value: 'es-ES' } })
+    expect(screen.getAllByText(/Los datos que faltaban se han deducido/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/próximos 14 días naturales/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Revisa la fecha o la hora propuesta junto con la evidencia original.').length).toBeGreaterThan(0)
+    expect(screen.getByRole('combobox', { name: 'Categoría de Send the fictional offer' })).toBeInTheDocument()
+    expect(screen.getByText(/Hay referencias temporales contradictorias/)).toHaveAttribute('role', 'status')
+    expect(screen.getByDisplayValue('Fictional customer visit')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('Send the fictional offer')).toBeInTheDocument()
+    expect(screen.getAllByText('I visited a fictional customer on 2026-11-05.', { selector: 'blockquote' }).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/Missing parts of the date|Legacy English explanation/)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirmar actividad/ }))
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getAllByText(/5 nov 2026/).length).toBeGreaterThan(0)
+    expect(within(dialog).getByText('10:30:00')).toBeInTheDocument()
+    expect(calls.every(call => call.method === 'GET')).toBe(true)
+  })
+
+  it('uses metadata to review historical contextual dates without showing persisted English prose', async () => {
+    const base = proposal(true, true)
+    const fixture = { ...base, draft: { ...base.draft, temporalSuggestions: [
+      { ...base.draft.temporalSuggestions[0], resolutionBasis: 'CONTEXTUAL_DATE', contextualMonthYear: true,
+        explanation: 'Missing calendar components were completed in a legacy draft.' },
+    ] } }
+    window.localStorage.setItem('dictatia.preferredLanguage', 'en')
+    installApi(true, 'COMPLETED', undefined, true, false, [], fixture)
+    render(<LocalizationProvider><LanguageSelector /><PrivateNoteAiWorkflow note={{ id: noteId, audioClips: [{ id: clipId }] }} readProblem={async () => 'Request failed.'} /></LocalizationProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Process and review' }))
+    expect((await screen.findAllByText(/Missing parts of the date were inferred/)).length).toBeGreaterThan(0)
+    fireEvent.change(screen.getByRole('combobox', { name: 'Language' }), { target: { value: 'es-ES' } })
+    expect(screen.getAllByText(/Los datos que faltaban se han deducido/).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/completed in a legacy draft/)).not.toBeInTheDocument()
+  })
+
   it.each(['HIGH', 'MEDIUM'])('preloads an approximate date with accessible %s confidence and keeps the edited value in final confirmation', async confidence => {
     const base = proposal(true, true)
     const fixture = { ...base, draft: { ...base.draft,
@@ -506,7 +562,7 @@ describe('PrivateNoteAiWorkflow', () => {
 
     await waitFor(() => expect(calls.filter(call => call.path.endsWith('/confirm'))).toHaveLength(1))
     expect(await screen.findByText(/Created Activity/)).toBeInTheDocument()
-    expect(screen.getByText(/Activity date confirmed: Nov 5, 2026 \(manually entered by the owner\); start time confirmed: 10:30:00\./)).toBeInTheDocument()
+    expect(screen.getByText(/Activity date confirmed: Nov 5, 2026 \(manually entered by the owner\); start time confirmed: 10:30:00 AM\./)).toBeInTheDocument()
     expect(screen.getByText(/Confirmed from “2026-11-05”: Nov 5, 2026/)).toBeInTheDocument()
     expect(calls.some(call => call.path.includes('/activities') || call.path.includes('/commitments'))).toBe(false)
   })

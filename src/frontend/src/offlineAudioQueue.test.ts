@@ -142,8 +142,8 @@ describe('offline audio queue', () => {
     const records = Array.from({ length: OFFLINE_AUDIO_LIMITS.maxItems + 1 }, () => createRecord())
     await expect(enqueueOfflineAudioBatch(records)).rejects.toMatchObject({ code: 'limit' })
     expect(await listOfflineAudio(ownerA)).toEqual([])
-    await expect(enqueueOfflineAudio(createRecord({ byteLength: OFFLINE_AUDIO_LIMITS.maxBytesPerItem + 1 }))).rejects.toMatchObject({ code: 'limit' })
-    await expect(enqueueOfflineAudio(createRecord({ durationSeconds: OFFLINE_AUDIO_LIMITS.maxDurationSeconds + 1 }))).rejects.toMatchObject({ code: 'limit' })
+    await expect(enqueueOfflineAudio(createRecord({ byteLength: OFFLINE_AUDIO_LIMITS.maxBytesPerItem + 1 }))).rejects.toMatchObject({ code: 'invalidRecording' })
+    await expect(enqueueOfflineAudio(createRecord({ durationSeconds: OFFLINE_AUDIO_LIMITS.maxDurationSeconds + 1 }))).rejects.toMatchObject({ code: 'invalidRecording' })
   })
 
   it('surfaces browser quota errors without losing a retryable local item', async () => {

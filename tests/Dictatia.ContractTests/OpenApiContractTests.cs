@@ -273,6 +273,32 @@ public sealed class OpenApiContractTests
     }
 
     [Fact]
+    public void New_password_policy_is_shared_by_bootstrap_registration_recovery_and_change()
+    {
+        var schemas = Mapping(Mapping(LoadContract(), "components"), "schemas");
+        var policy = Mapping(schemas, "NewPassword");
+        Assert.Equal("12", Scalar(policy, "minLength"));
+        Assert.Equal("128", Scalar(policy, "maxLength"));
+        var pattern = Assert.IsType<string>(Scalar(policy, "pattern"));
+        Assert.Matches(pattern, "Password12!a");
+        Assert.DoesNotMatch(pattern, "password123!");
+        Assert.DoesNotMatch(pattern, "PASSWORD123!");
+        Assert.DoesNotMatch(pattern, "Passwordword!");
+        Assert.DoesNotMatch(pattern, "Password1234");
+        foreach (var (schema, property) in new[]
+                 {
+                     ("BootstrapRequest", "password"),
+                     ("InvitationRegistrationRequest", "password"),
+                     ("PasswordRecoveryConfirmationRequest", "newPassword"),
+                     ("ChangePasswordRequest", "newPassword")
+                 })
+        {
+            Assert.Equal("#/components/schemas/NewPassword",
+                Scalar(Mapping(Mapping(Mapping(schemas, schema), "properties"), property), "$ref"));
+        }
+    }
+
+    [Fact]
     public void Mvp004_contract_exposes_only_the_approved_identity_surface()
     {
         var document = LoadContract();
@@ -933,12 +959,20 @@ public sealed class OpenApiContractTests
         Assert.Contains("timeRole", proposalTemporalProperties.Children.Keys.Select(key => key.ToString()));
         Assert.Contains("confirmedDateLocal", proposalTemporalProperties.Children.Keys.Select(key => key.ToString()));
         Assert.Contains("confirmedLocalTime", proposalTemporalProperties.Children.Keys.Select(key => key.ToString()));
-        foreach (var property in new[] { "warningCode", "alternativeDateLocal", "referenceDateLocal", "contextualMonthYear", "confidence", "dateKind", "explanation", "referenceSource" })
+        foreach (var property in new[] { "warningCode", "alternativeDateLocal", "referenceDateLocal", "contextualMonthYear", "confidence", "dateKind", "explanation", "explanationMessages", "referenceSource" })
         {
             Assert.Contains(property, proposalTemporalProperties.Children.Keys.Select(key => key.ToString()));
             Assert.Equal("true", Scalar(Mapping(proposalTemporalProperties, property), "readOnly"));
             Assert.DoesNotContain(property, Sequence(proposalTemporal, "required").Children.Select(node => node.ToString()));
         }
+        var explanationMessages = Mapping(proposalTemporalProperties, "explanationMessages");
+        Assert.Equal("4", Scalar(explanationMessages, "maxItems"));
+        Assert.Equal("#/components/schemas/AiProposalTemporalExplanation", Scalar(Mapping(explanationMessages, "items"), "$ref"));
+        var explanation = Mapping(schemas, "AiProposalTemporalExplanation");
+        Assert.Equal("false", Scalar(explanation, "additionalProperties"));
+        Assert.Equal("code", Sequence(explanation, "required").Children.Single().ToString());
+        Assert.Equal(new[] { "7", "14", "null" }, Sequence(Mapping(Mapping(explanation, "properties"), "days"), "enum")
+            .Children.Select(node => node.ToString()).ToArray());
         Assert.Contains("temporal_link_unresolved", Sequence(Mapping(schemas, "AiJobResultWarningCode"), "enum").Children.Select(node => node.ToString()));
         var proposalResultSchemaVersion = Mapping(Mapping(Mapping(schemas, "AiProposal"), "properties"), "resultSchemaVersion");
         Assert.Equal(new[] { "1", "2", "3" }, Sequence(proposalResultSchemaVersion, "enum")

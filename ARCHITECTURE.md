@@ -551,6 +551,7 @@ Reverse proxy / HTTPS
 
 - Compose deployment includes API, frontend/static hosting, PostgreSQL and persistent volumes. Worker can run in the API process initially if leases/recovery are implemented; split into a separate process when long jobs or load justify it.
 - Configure all secrets through environment/secret mounts, never commit `.env` or provider keys. Protect backups and restore procedures.
+- Recover database state and roles, private audio, Data Protection keys, ingress state and matching configuration/secrets as one coordinated recovery point. Keep exact image references and verify recovery in an isolated deployment. The operator owns backup automation, retention and infrastructure monitoring. See the [production recovery guide](deploy/production/README.md#coordinated-backup-and-recovery).
 - Provide `/health/live` and `/health/ready` without exposing sensitive internals. Use structured logs, correlation IDs and basic metrics for API latency, job queues, provider errors and cost.
 - Set reverse-proxy body limits, HTTPS, secure headers and network isolation. Do not expose PostgreSQL or private storage publicly.
 - Document upgrade steps, database migrations, backup/restore and provider configuration.

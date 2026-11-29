@@ -9,6 +9,15 @@
 **/.vite
 **/coverage
 **/.env
+**/.env.*
+**/api.env
+**/secrets
+**/secrets.json
+**/bootstrap-owner.json
+**/*.key
+**/*.pfx
+**/*.p12
+presentations
 **/appsettings.*.local.json
 **/uploads
 **/recordings

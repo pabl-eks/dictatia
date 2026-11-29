@@ -20,12 +20,29 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Net;
 
-var builder = WebApplication.CreateBuilder(args);
+var migrateOnly = args is ["--migrate-only"];
+var builder = WebApplication.CreateBuilder(migrateOnly ? [] : args);
+
+// The deployment supplies this directory through an explicit configuration setting.
+if (builder.Configuration["Secrets:Directory"] is { Length: > 0 } secretsDirectory)
+    builder.Configuration.AddKeyPerFile(secretsDirectory, optional: false);
 
 // Multipart Private Note Saves may contain the approved aggregate audio
 // limit. Endpoint-level checks still reject requests outside that boundary.
+const long privateNoteRequestLimit = Dictatia.Api.Recordings.Application.PrivateNoteAudioStorage.MaxAggregateBytes + 1_048_576;
 builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(options =>
-    options.MultipartBodyLengthLimit = Dictatia.Api.Recordings.Application.PrivateNoteAudioStorage.MaxAggregateBytes + 1_048_576);
+    options.MultipartBodyLengthLimit = privateNoteRequestLimit);
+var productionIngress = builder.Configuration.GetValue("Ingress:Production", false);
+if (productionIngress)
+{
+    if (!Uri.TryCreate(builder.Configuration["PublicAppUrl"], UriKind.Absolute, out var publicOrigin) ||
+        publicOrigin.Scheme != Uri.UriSchemeHttps || publicOrigin.AbsolutePath != "/" ||
+        publicOrigin.UserInfo.Length != 0 || publicOrigin.Query.Length != 0 || publicOrigin.Fragment.Length != 0 ||
+        !string.Equals(publicOrigin.Authority, builder.Configuration["Ingress:PublicAuthority"], StringComparison.OrdinalIgnoreCase))
+        throw new InvalidOperationException("Production ingress requires an HTTPS public origin matching the configured public authority.");
+
+    builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = privateNoteRequestLimit);
+}
 
 builder.Services.AddOpenApi("v1", options =>
 {
@@ -1446,6 +1463,11 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
     // when the deployment explicitly lists the proxy IPs or CIDR networks
     // that are allowed to send them.
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    if (productionIngress)
+    {
+        options.ForwardLimit = 1;
+        options.RequireHeaderSymmetry = true;
+    }
     options.KnownProxies.Clear();
     options.KnownIPNetworks.Clear();
 
@@ -1477,6 +1499,12 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 });
 
 builder.Logging.ClearProviders();
+if (migrateOnly)
+{
+    // The one-shot task reports classified failures itself, without database exception details or SQL.
+    builder.Logging.AddFilter("Microsoft.EntityFrameworkCore", LogLevel.None);
+    builder.Logging.AddFilter("Npgsql", LogLevel.None);
+}
 builder.Logging.AddSimpleConsole(options =>
 {
     options.IncludeScopes = true;
@@ -1490,12 +1518,32 @@ var hasExplicitForwardedHeaderTrust =
     app.Configuration.GetSection("ForwardedHeaders:KnownNetworks").GetChildren()
         .Any(child => !string.IsNullOrWhiteSpace(child.Value));
 
-if (builder.Configuration.GetValue("Database:ApplyMigrations", true))
+if (migrateOnly || builder.Configuration.GetValue("Database:ApplyMigrations", true))
 {
-    await using var migrationScope = app.Services.CreateAsyncScope();
-    await migrationScope.ServiceProvider.GetRequiredService<DatabaseMigrationRunner>()
-        .ApplyAsync(CancellationToken.None);
+    try
+    {
+        await using var migrationScope = app.Services.CreateAsyncScope();
+        await migrationScope.ServiceProvider.GetRequiredService<DatabaseMigrationRunner>()
+            .ApplyAsync(CancellationToken.None, restrictHistoryAccess: migrateOnly);
+    }
+    catch (Exception exception) when (migrateOnly)
+    {
+        if (exception is Npgsql.PostgresException postgresException)
+            app.Logger.LogError("Database migration failed (SQLSTATE {SqlState}). Check the migration credentials and schema privileges.", postgresException.SqlState);
+        else
+            app.Logger.LogError("Database migration failed ({FailureType}). Check the migration configuration and PostgreSQL connectivity.", exception.GetType().Name);
+        Environment.ExitCode = 1;
+    }
 }
+
+if (migrateOnly)
+{
+    await app.DisposeAsync();
+    return;
+}
+
+if (productionIngress)
+    app.UseLoopbackBootstrap();
 
 if (!hasExplicitForwardedHeaderTrust)
 {

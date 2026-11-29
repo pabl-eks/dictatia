@@ -94,6 +94,13 @@ public sealed class InvitationIntegrationTests(IdentityPostgresFixture postgres)
             Assert.True(challenge.SentAtUtc is not null, $"sent={challenge.SentAtUtc}, failed={challenge.DeliveryFailedAtUtc}, code={code}");
         }
 
+        using var weakPassword = await PostAsync(publicClient, "/api/v1/auth/invitations/accept", await GetCsrfAsync(publicClient),
+            new InvitationRegistrationRequest("member@example.com", code, "Member User", "Password1234"));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, weakPassword.StatusCode);
+        var weakPasswordBody = await weakPassword.Content.ReadAsStringAsync();
+        Assert.Contains("invitation_unavailable", weakPasswordBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("Password1234", weakPasswordBody, StringComparison.Ordinal);
+
         var registration = await PostAsync(publicClient, "/api/v1/auth/invitations/accept", await GetCsrfAsync(publicClient), new InvitationRegistrationRequest("member@example.com", code, "Member User", "Password123!"));
         Assert.True(registration.IsSuccessStatusCode, await registration.Content.ReadAsStringAsync());
         Assert.Equal("MEMBER", (await registration.Content.ReadFromJsonAsync<AuthenticatedUserResponse>())?.Role);

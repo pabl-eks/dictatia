@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Dictatia.Api.AIProcessing.Application;
 using Xunit;
 
@@ -64,6 +65,7 @@ public sealed class AiTemporalPlanningTests
         Assert.Equal("CALCULATED", fileBased.DateKind);
         Assert.Equal("FILE_METADATA_HINT", fileBased.ReferenceSource);
         Assert.Contains("unverified", fileBased.Explanation, StringComparison.Ordinal);
+        Assert.Equal(new[] { "calendar_day_calculation", "unverified_file_metadata" }, fileBased.ExplanationMessages!.Select(message => message.Code));
         const string absolute = "9 de diciembre de 2026";
         var spoken = AiProposalTemporalResolver.Resolve(absolute, absolute, "EXPLICIT", ClipId, "Europe/Madrid", [],
             activityDateReference: reference, activityDateReferenceSource: "FILE_METADATA_HINT");
@@ -73,6 +75,37 @@ public sealed class AiTemporalPlanningTests
         var uncertain = AiProposalTemporalResolver.Resolve(absolute, absolute, "UNCERTAIN", ClipId, "Europe/Madrid", []);
         Assert.Equal(spoken.Date, uncertain.Date);
         Assert.Equal("MEDIUM", uncertain.Confidence);
+        Assert.Equal(new[] { "stated_in_source", "uncertain_interpretation" }, uncertain.ExplanationMessages!.Select(message => message.Code));
+    }
+
+    [Theory]
+    [InlineData("el día 15", "contextual_calendar_components", null)]
+    [InlineData("el día 9 del mes que viene", "day_in_following_month", null)]
+    [InlineData("a principios del mes que viene", "early_next_month", null)]
+    [InlineData("durante las próximas dos semanas", "operational_follow_up_window", 14)]
+    [InlineData("durante la primera semana de diciembre", "first_week_of_month", null)]
+    public void Localizable_messages_describe_the_existing_date_resolution(string text, string code, int? days)
+    {
+        var result = Resolve(text);
+
+        Assert.NotNull(result.Date);
+        Assert.Equal(new AiProposalTemporalExplanation(code, days), Assert.Single(result.ExplanationMessages!));
+        Assert.False(string.IsNullOrWhiteSpace(result.Explanation));
+    }
+
+    [Fact]
+    public void Historical_proposals_keep_their_serialized_shape_when_saved_without_message_codes()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var historical = new AiProposalTemporalSuggestion(Guid.NewGuid(), "day 15", "Fictional visit on day 15.", "EXPLICIT",
+            ClipId, "ACTIVITY", null, new DateOnly(2026, 11, 15), "EXACT", null, "CONTEXTUAL_DATE", "PROPOSED",
+            Explanation: "Historical English explanation.");
+
+        var json = JsonSerializer.SerializeToElement(historical, options);
+
+        Assert.False(json.TryGetProperty("explanationMessages", out _));
+        Assert.Equal(historical.Explanation, json.GetProperty("explanation").GetString());
+        Assert.Null(json.Deserialize<AiProposalTemporalSuggestion>(options)!.ExplanationMessages);
     }
 
     private static AiProposalTemporalResolution Resolve(string text, DateOnly? reference = null) =>

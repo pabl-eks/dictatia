@@ -4,7 +4,7 @@ import { EntityFormDialog } from './EntityFormDialog'
 import { SearchableSelect, type SearchableSelectOption } from './SearchableSelect'
 import { cacheContextKey, queryKey, serverStateCache, ServerQueryError } from './serverStateCache'
 import { PrivateNoteAiWorkflow } from './PrivateNoteAiWorkflow'
-import { claimOfflineAudioUpload, deleteOfflineAudio, deleteAcknowledgedOfflineAudio, enqueueOfflineAudioBatch, getRecordedAtUtcForUpload, markOfflineAudioRequestStarted, OFFLINE_AUDIO_LIMITS, recoverOfflineAudio, releaseOfflineAudioUpload, type OfflineAudioRecord } from './offlineAudioQueue'
+import { claimOfflineAudioUpload, deleteOfflineAudio, deleteAcknowledgedOfflineAudio, enqueueOfflineAudioBatch, getRecordedAtUtcForUpload, markOfflineAudioRequestStarted, OFFLINE_AUDIO_LIMITS, OfflineAudioQueueError, recoverOfflineAudio, releaseOfflineAudioUpload, type OfflineAudioRecord } from './offlineAudioQueue'
 import { localizedFailureMessage, PageCount, Phrase, useLocalization } from './localization'
 
 type AudioClip = {
@@ -105,6 +105,12 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
 }) {
   const { t, phrase, formatDate, formatNumber } = useLocalization()
   const localizedError = (reason: unknown) => localizedFailureMessage(reason, t)
+  const recordingError = (reason: unknown) => reason instanceof OfflineAudioQueueError ? reason : localizedError(reason)
+  const recordingErrorText = (error: string | OfflineAudioQueueError) => typeof error === 'string'
+    ? error
+    : t(`notes.deviceAudioError.${error.code}`, error.code === 'limit'
+      ? { count: formatNumber(OFFLINE_AUDIO_LIMITS.maxItems), size: formatNumber(OFFLINE_AUDIO_LIMITS.maxBytesPerItem / 1024 ** 2) }
+      : undefined)
   const context = cacheContextKey(currentUserId, 'private-notes')
   const initialList = serverStateCache.getState<PageResponse>(queryKey(context, 'private-notes:list', { page: 1, pageSize: PAGE_SIZE, q: '' }))
   const [items, setItems] = useState<PrivateNote[]>(initialList.data?.items ?? [])
@@ -127,7 +133,7 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
   const [etag, setEtag] = useState<string | null>(null)
   const [formText, setFormText] = useState('')
   const [formCustomerId, setFormCustomerId] = useState('')
-  const [formError, setFormError] = useState<string | null>(null)
+  const [formError, setFormError] = useState<string | OfflineAudioQueueError | null>(null)
   const [concurrencyConflict, setConcurrencyConflict] = useState(false)
   const [concurrencyPopupOpen, setConcurrencyPopupOpen] = useState(false)
   const [formDirty, setFormDirty] = useState(false)
@@ -135,7 +141,7 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
   const [pendingClipRemovals, setPendingClipRemovals] = useState<Set<string>>(new Set())
   const [deviceAudio, setDeviceAudio] = useState<OfflineAudioRecord[]>([])
   const [deviceAudioVisible, setDeviceAudioVisible] = useState(false)
-  const [deviceAudioError, setDeviceAudioError] = useState<string | null>(null)
+  const [deviceAudioError, setDeviceAudioError] = useState<string | OfflineAudioQueueError | null>(null)
   const [deviceAudioMessage, setDeviceAudioMessage] = useState<string | null>(null)
   const [deviceAudioBusyId, setDeviceAudioBusyId] = useState<string | null>(null)
   const [deviceAudioDeleteTarget, setDeviceAudioDeleteTarget] = useState<OfflineAudioRecord | null>(null)
@@ -330,7 +336,7 @@ export function PrivateNotesPage({ currentUserId, readProblem, onEditingChange, 
   const persistCapturedAudioAfterOfflineCapture = (clip: PendingAudioClip) => {
     setDeviceAudioVisible(true); setDeviceAudioError(null); setDeviceAudioMessage(phrase("Saving the recording on this device…"))
     void persistCapturedAudio([clip]).then(() => setFormError(null)).catch(reason => {
-      const message = localizedError(reason)
+      const message = recordingError(reason)
       setDeviceAudioError(message); setDeviceAudioMessage(null); setFormError(message)
     })
   }
@@ -614,7 +620,7 @@ const closeForm = () => {
     } catch (reason) {
       if (showError && currentUserIdRef.current === ownerId) {
         setDeviceAudioVisible(true)
-        setDeviceAudioError(localizedError(reason))
+        setDeviceAudioError(recordingError(reason))
       }
       return []
     }
@@ -630,7 +636,7 @@ const closeForm = () => {
       return
     }
     try { await persistCapturedAudio(captured) }
-    catch (reason) { setDeviceAudioError(localizedError(reason)) }
+    catch (reason) { setDeviceAudioError(recordingError(reason)) }
   }
   const uploadDeviceAudio = async (record: OfflineAudioRecord) => {
     if (deviceAudioBusy.current) return
@@ -716,7 +722,7 @@ const closeForm = () => {
       setDeviceAudioDeleteTarget(null)
       setDeviceAudioMessage(phrase("The device-only recording was deleted from this browser."))
     } catch (reason) {
-      setDeviceAudioError(localizedError(reason))
+      setDeviceAudioError(recordingError(reason))
     }
   }
 
@@ -795,7 +801,7 @@ const closeForm = () => {
     <div className="page-header"><div><p className="eyebrow"><Phrase source={"Workspace"} /></p><h2 id="private-notes-title"><Phrase source={"Private Notes"} /></h2><p className="page-description"><Phrase source={"Notes visible only to you."} /></p></div><button type="button" onClick={event => openCreate(event.currentTarget)} disabled={mutation || formOpen}><Phrase source={"New private note"} /></button></div>
     {deviceAudioVisible && <section className="private-note-pending-clips private-note-device-audio" aria-labelledby="device-audio-title">
       <div className="private-note-pending-heading"><h4 id="device-audio-title"><Phrase source={"Device-only recordings"} /></h4><p>{t('notes.deviceOnlyAudioNotice')}</p></div>
-      {deviceAudioError && <p role="alert" className="feedback error-feedback">{deviceAudioError}</p>}
+      {deviceAudioError && <p role="alert" className="feedback error-feedback">{recordingErrorText(deviceAudioError)}</p>}
       {deviceAudioMessage && <p role="status" className="feedback">{deviceAudioMessage}</p>}
       {deviceAudio.filter(record => record.ownerId === currentUserId).map(record => {
         const firstAttempt = record.firstAttemptAtUtc ? Date.parse(record.firstAttemptAtUtc) : null
@@ -838,7 +844,7 @@ const captureTimeOutsideWindow = getRecordedAtUtcForUpload(record) === null
           <div className="record-actions"><button type="button" onClick={() => void startRecording()} disabled={!canAddAudio}><Phrase source={"Start recording"} /></button>{recording && <button type="button" onClick={stopRecording}><Phrase source={"Stop recording"} /></button>}{recording && <div className="recording-status" role="status" aria-label={t('notes.recordingElapsed', { seconds: formatNumber(recordingSeconds) })}><span className="recording-led" aria-hidden="true" /><strong><Phrase source={"Recording"} /></strong><span>{formatRecordingTime(recordingSeconds)} / 10:00</span><span className="recording-level-meter" aria-hidden="true">{Array.from({ length: RECORDING_BAR_COUNT }, (_, index) => <span className="recording-level-bar" key={index} ref={bar => { meterBars.current[index] = bar }} />)}</span></div>}</div>
       {deviceAudioMessage && formOpen && <p role="status" className="feedback">{deviceAudioMessage}</p>}{pendingClips.length > 0 && <div className="private-note-pending-clips"><div className="private-note-pending-heading"><h4>{t('notes.pendingAudioClips', { count: formatNumber(pendingClips.length) })}</h4><p><Phrase source={"These clips will be added when you save the note."} /></p></div>{pendingClips.map((clip, index) => { const clipNumber = formatNumber(index + 1); return <div className="private-note-clip pending-audio-clip" key={clip.id}><audio controls src={clip.objectUrl} aria-label={pendingClips.length === 1 ? t('notes.audio.previewLabel') : t('notes.audio.previewClipLabel', { index: clipNumber })} /><small className="private-note-clip-meta" title={clip.file.name}><span className="private-note-clip-name">{clip.file.name}</span><span aria-hidden="true">·</span><span>{clip.durationSeconds === null ? t('notes.durationPending') : `${formatNumber(Math.round(clip.durationSeconds))} s`} · {formatNumber(Math.round(clip.file.size / 1024))} KiB</span></small><div className="private-note-clip-actions"><button type="button" className="secondary-button" onClick={() => removePendingClip(clip.id)}>{pendingClips.length === 1 ? t('notes.audio.discard') : t('notes.audio.discardClip', { index: clipNumber })}</button></div></div>})}</div>}
         </div>
-      </fieldset>{formError && <p role="alert" className="feedback error-feedback">{formError}</p>}</form>
+      </fieldset>{formError && <p role="alert" className="feedback error-feedback">{recordingErrorText(formError)}</p>}</form>
       {concurrencyConflict && concurrencyPopupOpen && <div role="alert" aria-live="assertive" className="feedback error-feedback private-note-concurrency-popup"><h3><Phrase source={"This note has changed"} /></h3><p>{t('notes.updatedElsewhere')}</p><p><Phrase source={"Your draft is still open. Reloading the latest version will discard pending changes."} /></p><div className="private-note-concurrency-actions"><button type="button" onClick={requestLatestReload} disabled={mutation}><Phrase source={"Reload latest version"} /></button><button type="button" className="secondary-button" onClick={() => { setConcurrencyPopupOpen(false); closeForm() }} disabled={mutation}><Phrase source={"Cancel"} /></button></div></div>}
     </EntityFormDialog>
     <EntityFormDialog open={downloadTarget !== null} size="sm" className="audio-download-dialog" title={phrase('Download audio')} description={downloadTarget ? t('notes.originalFormat', { format: downloadTarget.clip.contentType }) : undefined} isSubmitting={downloadLoading} returnFocus={downloadTrigger.current} onRequestClose={closeDownload}>{downloadTarget && <div className="audio-download-options"><p>{downloadTarget.clip.originalFileName}</p><button type="button" onClick={() => void downloadAudio('original')} disabled={downloadLoading}><Phrase source={"Original audio"} /></button><p><Phrase source={"Download the original recording without conversion."} /></p><button type="button" onClick={() => void downloadAudio('mp3')} disabled={downloadLoading}>{downloadLoading ? t('notes.convertingMp3') : 'MP3'}</button><p><Phrase source={"Download a converted MP3 for wider compatibility."} /></p>{downloadError && <p role="alert" className="feedback error-feedback">{downloadError}</p>}<div className="record-actions"><button type="button" className="secondary-button" onClick={closeDownload} disabled={downloadLoading}><Phrase source={"Cancel"} /></button></div></div>}</EntityFormDialog>

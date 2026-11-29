@@ -3,6 +3,7 @@ import FullCalendar, { type CalendarRef } from '@fullcalendar/react'
 import dayGridPlugin from '@fullcalendar/react/daygrid'
 import interactionPlugin from '@fullcalendar/react/interaction'
 import listPlugin from '@fullcalendar/react/list'
+import esLocale from '@fullcalendar/react/locales/es'
 import timeGridPlugin from '@fullcalendar/react/timegrid'
 import '@fullcalendar/react/skeleton.css'
 import './CalendarPage.css'
@@ -111,6 +112,7 @@ export type CalendarPageProps = {
 }
 
 const PAGE_SIZE = 100
+const CALENDAR_LOCALES = [esLocale]
 const VIEW_OPTIONS = [
   { value: 'dayGridMonth', labelKey: 'calendar.viewMonth' },
   { value: 'timeGridWeek', labelKey: 'calendar.viewWeek' },
@@ -686,7 +688,10 @@ export function CalendarPage({ onOpenActivity, onCreateActivity, initialState }:
           plugins={[dayGridPlugin, timeGridPlugin, listPlugin, interactionPlugin]}
           initialView={initialView}
           initialDate={initialState?.date}
+          locales={CALENDAR_LOCALES}
           locale={locale}
+          timedText={t('calendar.timed')}
+          viewChangeHint={t('calendar.changeViewHint')}
           firstDay={1}
           timeZone="local"
           dayCellClass={arg => [

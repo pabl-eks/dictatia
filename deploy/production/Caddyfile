@@ -1,0 +1,121 @@
+{
+	admin off
+	http_port 8080
+	https_port 8443
+	auto_https disable_redirects
+	skip_install_trust
+	servers {
+		trusted_proxies static {$DICTATIA_TRUSTED_PROXY_CIDRS:192.0.2.1/32}
+		client_ip_headers X-Forwarded-For
+		trusted_proxies_strict
+	}
+}
+
+http://127.0.0.1:8081 {
+	bind 127.0.0.1
+	respond /ready 200
+}
+
+(external-proxy) {
+	@untrustedPeer not remote_ip {$DICTATIA_TRUSTED_PROXY_CIDRS:192.0.2.1/32}
+	respond @untrustedPeer 403
+	@missingTls not header X-Forwarded-Proto https
+	respond @missingTls 403
+	@missingClient not header_regexp X-Forwarded-For ^[0-9A-Fa-f:.]+$
+	respond @missingClient 403
+	@invalidClient expression `{http.request.header.X-Forwarded-For} != {client_ip}`
+	respond @invalidClient 403
+	vars approved_client_ip {client_ip}
+}
+
+(caddy-tls) {
+	@cleartext not protocol https
+	respond @cleartext 403
+	vars approved_client_ip {remote_host}
+}
+
+(api_proxy) {
+	reverse_proxy api:8080 {
+		header_up Host {$DICTATIA_PUBLIC_AUTHORITY}
+		header_up X-Forwarded-For {http.vars.approved_client_ip}
+		header_up X-Forwarded-Proto https
+		header_up -X-Forwarded-Host
+		header_up -Forwarded
+		header_up -X-Original-*
+	}
+}
+
+{$DICTATIA_SITE_ADDRESS} {
+	{$DICTATIA_CADDY_TLS_DIRECTIVE}
+	# Keep the API's strong validators intact for If-Match.
+	@compressible not path /api /api/*
+	encode @compressible zstd gzip
+
+	route {
+		import {$DICTATIA_INGRESS_MODE:external-proxy}
+		@wrongAuthority not header Host {$DICTATIA_PUBLIC_AUTHORITY}
+		respond @wrongAuthority 421
+		header {
+			Strict-Transport-Security "max-age=31536000"
+			X-Content-Type-Options nosniff
+			Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'; img-src 'self' data: {$DICTATIA_PUBLIC_TILE_ORIGIN:}"
+			Referrer-Policy strict-origin-when-cross-origin
+			Permissions-Policy "microphone=(self), camera=(), geolocation=(self)"
+		}
+		@bootstrap path /api/v1/auth/bootstrap /api/v1/auth/bootstrap/
+		handle @bootstrap {
+			header {
+				Content-Type application/problem+json
+				X-Correlation-Id {http.request.uuid}
+			}
+			respond `{"type":"about:blank","title":"Resource Not Found","status":404,"code":"not_found","correlationId":"{http.request.uuid}"}` 404
+		}
+		@api path /api /api/*
+		handle @api {
+			@noteWrite {
+				method POST PATCH
+				path /api/v1/private-notes /api/v1/private-notes/*
+			}
+			handle @noteWrite {
+				request_body {
+					max_size 210763776
+				}
+				import api_proxy
+			}
+			handle {
+				request_body {
+					max_size 28311552
+				}
+				import api_proxy
+			}
+		}
+
+		@technical path /health /health/* /openapi /openapi/* /swagger /swagger/*
+		handle @technical {
+			respond 404
+		}
+
+		handle /map-tiles.json {
+			header Cache-Control "no-store"
+			templates {
+				mime application/json
+			}
+			root * /etc/caddy/public
+			file_server
+		}
+
+		handle /assets/* {
+			root * /srv
+			@existingAsset file
+			header @existingAsset Cache-Control "public, max-age=31536000, immutable"
+			file_server
+		}
+
+		handle {
+			root * /srv
+			header Cache-Control "no-cache"
+			try_files {path} /index.html
+			file_server
+		}
+	}
+}

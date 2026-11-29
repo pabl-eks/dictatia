@@ -334,10 +334,10 @@ export function CommitmentsSection({
   const assignedOptions = useMemo(() => {
     const availableUsers = activeUserSearchOptions.length > 0 ? activeUserSearchOptions : activeUsers
     if (draft.assignedUserId && !availableUsers.some(user => user.id === draft.assignedUserId)) {
-      return [...availableUsers, { id: draft.assignedUserId, displayName: editingCommitment?.assignedUserDisplayName ?? 'Unknown user', email: '' }]
+      return [...availableUsers, { id: draft.assignedUserId, displayName: editingCommitment?.assignedUserDisplayName ?? phrase('Unknown user'), email: '' }]
     }
     return availableUsers
-  }, [activeUsers, activeUserSearchOptions, draft.assignedUserId, editingCommitment?.assignedUserDisplayName])
+  }, [activeUsers, activeUserSearchOptions, draft.assignedUserId, editingCommitment?.assignedUserDisplayName, phrase])
 
   return <section className="commitments-section" aria-labelledby={`commitments-${activityId}-title`}>
     <div className="commitments-heading">
